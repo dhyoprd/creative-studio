@@ -331,7 +331,7 @@ fn build_proxy(
     readable(source)?;
     let spec = match probe_original(source, decoding)? {
         MediaSpec::Video(spec) => spec,
-        MediaSpec::Image(_) | MediaSpec::Audio(_) => {
+        _ => {
             cache.mark_non_video(*blob);
             return Ok(());
         }

@@ -347,6 +347,7 @@ pub(crate) fn port_color(ty: PortType) -> Color32 {
         PortType::PoseTrack => Color32::from_rgb(0xE8, 0x6A, 0x8D),
         PortType::Camera => Color32::from_rgb(0xC6, 0xD1, 0x4E),
         PortType::Words => Color32::from_rgb(0xE8, 0x8B, 0x5A),
+        PortType::ThreeD => Color32::from_rgb(0xD0, 0x6B, 0x4A),
     }
 }
 

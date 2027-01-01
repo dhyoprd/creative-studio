@@ -227,7 +227,7 @@ impl ControlLimits {
         let taken = |wish: &ControlWish| match wish.media {
             MediaKind::Image => self.images.contains(&wish.kind),
             MediaKind::Video => self.videos.contains(&wish.kind),
-            MediaKind::Audio => false,
+            MediaKind::Audio | MediaKind::Mesh | MediaKind::Splat => false,
         };
         if let Some(wish) = wished.iter().find(|wish| !taken(wish)) {
             let (kind, media) = (wish.kind, wish.media);

@@ -116,6 +116,7 @@ impl Value {
             MediaKind::Video => PortType::Video,
             MediaKind::Image => PortType::Image,
             MediaKind::Audio => PortType::Audio,
+            MediaKind::Mesh | MediaKind::Splat => PortType::ThreeD,
         })
     }
 }

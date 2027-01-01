@@ -88,7 +88,11 @@ impl<'a> SeenAndHeard<'a> {
     }
 
     fn of_asset(project: &'a Project, asset: AssetId) -> Result<SeenAndHeard<'a>, Error> {
-        let asset = project.asset(asset)?;
+        let id = asset;
+        let asset = project.asset(id)?;
+        if asset.kind().is_three_d() {
+            return Err(Error::AssetIsThreeD { asset: id });
+        }
         Ok(SeenAndHeard {
             picture: Some(asset).filter(|asset| asset.kind().has_picture()),
             sound: Some(asset).filter(|asset| asset.spec.sound().is_some()),

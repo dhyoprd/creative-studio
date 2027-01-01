@@ -9,10 +9,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::blobs::BlobHash;
+use crate::camera::Millionths;
 use crate::time::Rational;
 
-/// What kind of media an Asset holds. Image sequences and 3D join with their
-/// milestones.
+/// What kind of media an Asset holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MediaKind {
@@ -20,16 +20,25 @@ pub enum MediaKind {
     Image,
     /// Sound with no picture. A video with a sound track is a video.
     Audio,
+    /// Surfaces of triangles, in 3D.
+    Mesh,
+    /// A cloud of Gaussians, in 3D.
+    Splat,
 }
 
 impl MediaKind {
     /// Whether media of this kind has a picture to show. Only what has one
-    /// can be played or placed on the Timeline until audio Tracks arrive.
+    /// can be placed on a video Track.
     pub fn has_picture(self) -> bool {
         match self {
             MediaKind::Video | MediaKind::Image => true,
-            MediaKind::Audio => false,
+            MediaKind::Audio | MediaKind::Mesh | MediaKind::Splat => false,
         }
+    }
+
+    /// Whether it is placed in a Set, and has neither picture nor sound.
+    pub fn is_three_d(self) -> bool {
+        matches!(self, MediaKind::Mesh | MediaKind::Splat)
     }
 }
 
@@ -41,15 +50,28 @@ pub enum MediaSpec {
     Video(VideoSpec),
     Image(ImageSpec),
     Audio(AudioSpec),
+    Mesh(MeshSpec),
+    Splat(SplatSpec),
 }
 
 impl MediaSpec {
-    /// Video, image or audio.
+    /// The kind of media it is of.
     pub fn kind(&self) -> MediaKind {
         match self {
             MediaSpec::Video(_) => MediaKind::Video,
             MediaSpec::Image(_) => MediaKind::Image,
             MediaSpec::Audio(_) => MediaKind::Audio,
+            MediaSpec::Mesh(_) => MediaKind::Mesh,
+            MediaSpec::Splat(_) => MediaKind::Splat,
+        }
+    }
+
+    /// The box that 3D media fills. `None` for any other.
+    pub fn space(&self) -> Option<&Space> {
+        match self {
+            MediaSpec::Mesh(mesh) => Some(&mesh.space),
+            MediaSpec::Splat(splat) => Some(&splat.space),
+            MediaSpec::Video(_) | MediaSpec::Image(_) | MediaSpec::Audio(_) => None,
         }
     }
 
@@ -61,7 +83,10 @@ impl MediaSpec {
                 sound: Some(VideoSound::Heard(sound)),
                 ..
             }) => Some(sound),
-            MediaSpec::Video(_) | MediaSpec::Image(_) => None,
+            MediaSpec::Video(_)
+            | MediaSpec::Image(_)
+            | MediaSpec::Mesh(_)
+            | MediaSpec::Splat(_) => None,
         }
     }
 
@@ -93,12 +118,12 @@ impl MediaSpec {
         }
     }
 
-    /// The coded frame size in pixels, or `None` for audio, which has none.
+    /// The coded frame size in pixels, or `None` for what has no picture.
     pub fn size(&self) -> Option<(u32, u32)> {
         match self {
             MediaSpec::Video(video) => Some((video.width, video.height)),
             MediaSpec::Image(image) => Some((image.width, image.height)),
-            MediaSpec::Audio(_) => None,
+            MediaSpec::Audio(_) | MediaSpec::Mesh(_) | MediaSpec::Splat(_) => None,
         }
     }
 }
@@ -160,6 +185,39 @@ pub struct AudioSpec {
     pub channels: u32,
     /// How long it plays, in seconds, without any padding its encoder added.
     pub duration: Rational,
+}
+
+/// A box along the axes, in metres, in which the whole of some 3D media lies.
+/// It is as the file has it, before any correction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct Space {
+    /// The corner with the least x, y and z.
+    pub from: [Millionths; 3],
+    /// The one with the most.
+    pub to: [Millionths; 3],
+}
+
+/// Surfaces of triangles, such as a `.glb` holds.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct MeshSpec {
+    /// How many are drawn: what the file places twice counts twice.
+    pub triangles: u64,
+    pub materials: u32,
+    pub space: Space,
+    /// Whether the file moves or bends them. That is ignored.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub animated: bool,
+}
+
+/// A cloud of Gaussians.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct SplatSpec {
+    pub gaussians: u64,
+    /// The degree of the spherical harmonics that say how its colour changes
+    /// with the direction it is seen from, from 0 for not at all to 3.
+    pub degree: u8,
+    /// Where the Gaussians' middles are.
+    pub space: Space,
 }
 
 /// The pixel layout a consumer asks a reader for (ADR-0015: the consumer
@@ -421,7 +479,10 @@ pub trait MediaReader: Send + Sync {
         let _ = cancelled;
         match self.probe(file)? {
             MediaSpec::Video(video) => Ok(video.sound),
-            MediaSpec::Image(_) | MediaSpec::Audio(_) => Ok(None),
+            MediaSpec::Image(_)
+            | MediaSpec::Audio(_)
+            | MediaSpec::Mesh(_)
+            | MediaSpec::Splat(_) => Ok(None),
         }
     }
 

@@ -64,6 +64,9 @@ pub(super) fn estimate(
         MediaSpec::Image(_) => 1,
         MediaSpec::Video(video) => video.frames,
         MediaSpec::Audio(_) => return Err(invalid("sound shows nobody").into()),
+        MediaSpec::Mesh(_) | MediaSpec::Splat(_) => {
+            return Err(invalid("3D media has no Frames").into());
+        }
     };
     if expected > PoseTrack::MOST_FRAMES as u64 {
         return Err(too_long().into());

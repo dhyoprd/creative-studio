@@ -4,18 +4,23 @@
 //!
 //! Ticket #245: nor do those of M4's, with a directed camera, Control Maps and
 //! Characters. Their list was taken before a Cue could own a graph too.
+//!
+//! Ticket #326: nor those of M5's, with speech, sound and lip-sync. Their list
+//! was taken before there was 3D media.
 
 mod common;
 
 use std::collections::BTreeMap;
 
 use common::TestRoot;
+use common::spoken::{half_seconds, recording};
 use studio_core::api::{Command, Reply};
 use studio_core::{
     CameraFit, CameraForm, CameraMove, Capability, CharacterLimits, CharacterReference,
     Circumstances, ControlKind, ControlLimits, Crop, Date, EndpointDescriptor, Machine, Millionths,
     MoveDirection, NodeId, NodeRegistry, ParamValue, PortDecl, PortType, ProjectId, Rational,
-    Resolution, ResolutionChoice, Share, ShotId, Strength, StrengthRange, compile,
+    Resolution, ResolutionChoice, Share, ShotId, Strength, StrengthRange, VoiceChoice,
+    VoiceReference, compile,
 };
 
 /// An Endpoint for every Capability of M1 to M3, each with the id and the
@@ -370,6 +375,200 @@ const GOLDEN_OF_M4: [(&str, &str); 7] = [
     ),
 ];
 
+/// An Endpoint for every Capability that M5's graph asks for, the one of speech
+/// able to go by a recording.
+fn endpoints_of_m5() -> Vec<EndpointDescriptor> {
+    let every = [
+        ("speech", Capability::TextToSpeech),
+        ("alignment", Capability::Alignment),
+        ("lip-sync", Capability::LipSync),
+        ("talking", Capability::TalkingVideo),
+        ("foley", Capability::VideoToAudio),
+        ("music", Capability::TextToMusic),
+    ];
+    let added = every.map(|(id, capability)| {
+        let mut endpoint =
+            EndpointDescriptor::new(&format!("golden/{id}"), "golden", id, "1", &[capability]);
+        endpoint.limits.speech.references = 2;
+        endpoint
+    });
+    let mut all = endpoints_of_m4();
+    all.extend(added);
+    all
+}
+
+/// A project whose one Shot has a directed camera and Nodes of every type of
+/// M5, and the names they have here.
+fn graph_of_m5(root: &TestRoot) -> (ProjectId, ShotId, Vec<(&'static str, NodeId)>) {
+    let (project, _, _) = root.create("Golden M5", "");
+    let scene = root.create_scene(project, "Shore").unwrap();
+    let shot = root
+        .create_shot(project, Some(scene), "Lighthouse")
+        .unwrap();
+    let still =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lighthouse.png");
+    let still = root.import(project, still);
+    let recording = root.import(project, recording(root.bundles()));
+    root.send(Command::ApplyCameraMoves {
+        project,
+        shot,
+        moves: vec![CameraMove {
+            direction: MoveDirection::PanLeft,
+            amount: Millionths::new(20.0).unwrap(),
+            start: Rational::ZERO,
+            end: Rational::whole(2),
+        }],
+    })
+    .unwrap();
+    let created = root.send(Command::CreateVoice {
+        project,
+        name: "Mara".to_owned(),
+    });
+    let Ok(Reply::VoiceCreated { voice, .. }) = created else {
+        panic!("expected VoiceCreated, got {created:?}");
+    };
+    root.send(Command::SetVoiceReferences {
+        project,
+        voice,
+        references: vec![VoiceReference {
+            asset: recording,
+            range: half_seconds([0, 3]),
+        }],
+    })
+    .unwrap();
+
+    let add = |node_type, params: &[(&str, ParamValue)]| {
+        let node = root.add_node(project, shot, node_type, []);
+        for (name, value) in params {
+            root.send(Command::SetParam {
+                project,
+                owner: shot.into(),
+                node,
+                name: (*name).to_owned(),
+                value: Some(value.clone()),
+            })
+            .unwrap();
+        }
+        node
+    };
+    let text = ParamValue::Text("The light is out".to_owned());
+    let prompt = add("prompt", &[("text", text)]);
+    let picture = add("asset_source", &[("asset", ParamValue::Asset(still))]);
+    let set = add("set_source", &[]);
+    let voice = ParamValue::Voice(Some(VoiceChoice::Voice(voice)));
+    let speech = add("text_to_speech", &[("voice", voice)]);
+    let alignment = add("alignment", &[]);
+    let gain = add("gain", &[]);
+    let fade = add("fade", &[]);
+    let trim = add("trim_pad_offset", &[]);
+    let loudness = add("loudness_normalize", &[]);
+    let silence = add("silence_trim", &[]);
+    let music = add("text_to_music", &[]);
+    let mix = add("mix", &[]);
+    let directed = add("text_to_video", &[]);
+    let foley = add("video_to_audio", &[]);
+    let lips = add("lip_sync", &[]);
+    let talking = add("talking_video", &[]);
+    for (from, to) in [
+        ((prompt, "text"), (speech, "text")),
+        ((speech, "audio"), (alignment, "audio")),
+        ((prompt, "text"), (alignment, "text")),
+        ((speech, "audio"), (gain, "audio")),
+        ((gain, "audio"), (fade, "audio")),
+        ((fade, "audio"), (trim, "audio")),
+        ((trim, "audio"), (loudness, "audio")),
+        ((loudness, "audio"), (silence, "audio")),
+        ((prompt, "text"), (music, "prompt")),
+        ((silence, "audio"), (mix, "audio_1")),
+        ((music, "audio"), (mix, "audio_2")),
+        ((prompt, "text"), (directed, "prompt")),
+        ((set, "camera"), (directed, "camera")),
+        ((directed, "video"), (foley, "video")),
+        ((directed, "video"), (lips, "video")),
+        ((speech, "audio"), (lips, "audio")),
+        ((picture, "media"), (talking, "image")),
+        ((speech, "audio"), (talking, "audio")),
+    ] {
+        root.connect(project, shot, from, to);
+    }
+    let nodes = vec![
+        ("set source", set),
+        ("speech by a recording", speech),
+        ("alignment", alignment),
+        ("gain", gain),
+        ("fade", fade),
+        ("trim, pad and offset", trim),
+        ("loudness", loudness),
+        ("silence trim", silence),
+        ("music", music),
+        ("mix", mix),
+        ("text to video with a camera", directed),
+        ("foley", foley),
+        ("lip-sync", lips),
+        ("talking video", talking),
+    ];
+    (project, shot, nodes)
+}
+
+const GOLDEN_OF_M5: [(&str, &str); 14] = [
+    (
+        "set source",
+        "096a5ea2cf0b963af116067a6e3a959ebf706469d0b0eafa6ca3c7b77a1a0f54",
+    ),
+    (
+        "speech by a recording",
+        "6a44c8bb4ef5a15e5c14779e000d44601469bd57fb3e2f5d324930833237aa55",
+    ),
+    (
+        "alignment",
+        "0c48ec69306320ad3f8c6a3600c26cfc0c247e40ea4b8e0ac5ab3b5d4e0049b6",
+    ),
+    (
+        "gain",
+        "1fcfac16debd263276be0bfca6decae39450a7402fed7d0fe1b253560b1414f8",
+    ),
+    (
+        "fade",
+        "013a2d16f4f23cbedcbf3345a5ef58b91c684861018b92f8df165130016fbd44",
+    ),
+    (
+        "trim, pad and offset",
+        "03603c38ece34e7da597b170f95c1ca48ca037e2f3b57cb64649105c60aba05f",
+    ),
+    (
+        "loudness",
+        "80979808bf20e2062e9dc15a8ec2c703b8706d9091526af4718114f295edba03",
+    ),
+    (
+        "silence trim",
+        "96920b0f731f34578a65aad35579c7d3e4c488a9279104db6b802e2d0d30e139",
+    ),
+    (
+        "music",
+        "13e9d86edb99942387926b95629b9e8b0328173d3aaae9cf8479bf7ee365c881",
+    ),
+    (
+        "mix",
+        "9249e4b3ab46f89519d67d9bc896ae0d63a933e592c0e06b635ba81d1784a5c8",
+    ),
+    (
+        "text to video with a camera",
+        "02ab69c9d424895e21078149c2a166aadbfba2a7990933a77c8ce6a17d41cf1b",
+    ),
+    (
+        "foley",
+        "f73bcd21d3a7757601dbe8da60a4f9178a8673e694401f252277bc05ccc456b3",
+    ),
+    (
+        "lip-sync",
+        "1e712fa3507207011ac1fbc2f7e8cee6f15a0852d6b147ba8eaed84c47db5854",
+    ),
+    (
+        "talking video",
+        "71944322790854c99b45bbfb445f79fec0544a1aea788325a8f21156f0388c16",
+    ),
+];
+
 fn golden() -> Vec<(&'static str, String)> {
     GOLDEN.map(|(name, key)| (name, key.to_owned())).into()
 }
@@ -389,6 +588,17 @@ fn every_key_of_a_graph_of_m4_is_as_it_was() {
     let keys = keys_of(&root, graph_of_m4(&root), &node_types, &endpoints_of_m4());
 
     let golden = GOLDEN_OF_M4.map(|(name, key)| (name, key.to_owned()));
+    assert_eq!(keys, golden);
+}
+
+#[test]
+fn every_key_of_a_graph_of_m5_is_as_it_was() {
+    let root = TestRoot::new();
+    let node_types = studio_app::nodes::node_types();
+
+    let keys = keys_of(&root, graph_of_m5(&root), &node_types, &endpoints_of_m5());
+
+    let golden = GOLDEN_OF_M5.map(|(name, key)| (name, key.to_owned()));
     assert_eq!(keys, golden);
 }
 

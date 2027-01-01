@@ -203,6 +203,10 @@ impl Fal {
                             let link = self.storage.link(&client, media, "", picture, workspace);
                             unless_cancelled(workspace, link).await?
                         }
+                        MediaSpec::Mesh(_) | MediaSpec::Splat(_) => {
+                            let reason = "no Endpoint here is sent 3D media".to_owned();
+                            return Err(ProviderError::Unsupported { reason });
+                        }
                     };
                     links.push(link);
                     continue;

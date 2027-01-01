@@ -9,7 +9,7 @@
 use egui::{Align, Layout, RichText, Sense, Ui, UiBuilder, vec2};
 use studio_core::{
     Asset, AssetId, DriftSource, MediaKind, MediaSpec, NodeTypeDescriptor, NodeTypeId, Project,
-    Rational, VideoSound,
+    Rational, Space, VideoSound,
 };
 
 use crate::Panel;
@@ -52,7 +52,7 @@ pub(crate) fn show(ui: &mut Ui, project: &Project, scores: &mut Scores) -> Outco
                 let source = DriftSource::Asset { asset: asset.id };
                 row(ui, asset, |ui| {
                     let name = &asset.name;
-                    let plays = asset.kind() != MediaKind::Image;
+                    let plays = matches!(asset.kind(), MediaKind::Video | MediaKind::Audio);
                     if plays && action(ui, "Play", &format!("Play {name}")).clicked() {
                         out.play = Some(asset.id);
                     }
@@ -93,10 +93,10 @@ fn row(ui: &mut Ui, asset: &Asset, buttons: impl FnOnce(&mut Ui)) {
         ui.shrink_clip_rect(ui.max_rect());
         what(ui, asset);
     });
-    response.on_hover_text(if asset.kind().has_picture() {
-        "Drag into the Node Graph or onto a Track"
-    } else {
-        "Drag into the Node Graph or onto an audio Track"
+    response.on_hover_text(match asset.kind() {
+        MediaKind::Video | MediaKind::Image => "Drag into the Node Graph or onto a Track",
+        MediaKind::Audio => "Drag into the Node Graph or onto an audio Track",
+        MediaKind::Mesh | MediaKind::Splat => "3D media is seen in a Set",
     });
 }
 
@@ -136,6 +136,20 @@ fn what(ui: &mut Ui, asset: &Asset) {
             ui.label(channels_text(audio.channels));
         }
         MediaSpec::Image(_) => {}
+        MediaSpec::Mesh(mesh) => {
+            ui.label(count_text(mesh.triangles, "triangle"));
+            ui.label(count_text(mesh.materials.into(), "material"));
+            ui.label(space_text(&mesh.space));
+            if mesh.animated {
+                ui.weak("Doesn't move here")
+                    .on_hover_text("The file has an animation, which is ignored");
+            }
+        }
+        MediaSpec::Splat(splat) => {
+            ui.label(count_text(splat.gaussians, "Gaussian"));
+            ui.label(format!("degree {}", splat.degree));
+            ui.label(space_text(&splat.space));
+        }
     }
 }
 
@@ -159,7 +173,29 @@ fn kind_text(kind: MediaKind) -> &'static str {
         MediaKind::Video => "Video",
         MediaKind::Image => "Image",
         MediaKind::Audio => "Audio",
+        MediaKind::Mesh => "Mesh",
+        MediaKind::Splat => "Splat",
     }
+}
+
+/// So many of `what`, with its thousands set apart.
+fn count_text(count: u64, what: &str) -> String {
+    let digits = count.to_string();
+    let mut text = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{text} {what}{plural}")
+}
+
+/// How wide, high and deep `space` is, in metres.
+fn space_text(space: &Space) -> String {
+    let side = |axis: usize| space.to[axis].value() - space.from[axis].value();
+    format!("{:.2} × {:.2} × {:.2} m", side(0), side(1), side(2))
 }
 
 fn size_text(width: u32, height: u32) -> String {
@@ -200,6 +236,8 @@ fn value(rational: Rational) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use studio_core::Millionths;
+
     use super::*;
 
     fn rational(num: i64, den: u32) -> Rational {
@@ -225,6 +263,18 @@ mod tests {
         assert_eq!(channels_text(1), "Mono");
         assert_eq!(channels_text(2), "Stereo");
         assert_eq!(channels_text(6), "6 channels");
+    }
+
+    #[test]
+    fn a_mesh_is_described_by_its_count_and_its_size() {
+        assert_eq!(count_text(1, "material"), "1 material");
+        assert_eq!(count_text(999, "triangle"), "999 triangles");
+        assert_eq!(count_text(1_234_567, "triangle"), "1,234,567 triangles");
+        let space = Space {
+            from: [Millionths::ZERO; 3],
+            to: [0.45, 0.9, 1.0].map(|metres| Millionths::new(metres).unwrap()),
+        };
+        assert_eq!(space_text(&space), "0.45 × 0.90 × 1.00 m");
     }
 
     #[test]

@@ -69,6 +69,9 @@ pub(crate) fn of(
             });
         }
         MediaSpec::Audio(_) => return Err(ExecError::failed("audio has no Frames")),
+        MediaSpec::Mesh(_) | MediaSpec::Splat(_) => {
+            return Err(ExecError::failed("3D media has no Frames"));
+        }
     };
     // Dropped with everything in it, however this ends.
     let workspace = blobs.workspace().map_err(failed("make a workspace"))?;

@@ -530,5 +530,7 @@ fn kind_of_no_recording(asset: &Asset) -> Option<&'static str> {
         MediaKind::Audio => None,
         MediaKind::Video => Some("a video"),
         MediaKind::Image => Some("an image"),
+        MediaKind::Mesh => Some("a mesh"),
+        MediaKind::Splat => Some("a splat"),
     }
 }

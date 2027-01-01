@@ -993,6 +993,8 @@ pub(crate) fn kind_name(kind: MediaKind) -> &'static str {
         MediaKind::Video => "video",
         MediaKind::Image => "image",
         MediaKind::Audio => "audio",
+        MediaKind::Mesh => "mesh",
+        MediaKind::Splat => "splat",
     }
 }
 

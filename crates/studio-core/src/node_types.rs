@@ -73,6 +73,9 @@ pub enum PortType {
     FaceEmbedding,
     /// When each word is said. It flows by value and is not media.
     Words,
+    /// A mesh or a splat: the media itself says which. It is media, but no
+    /// Output Node can deliver it, as it is seen in a Set only.
+    ThreeD,
 }
 
 impl PortType {
@@ -87,6 +90,11 @@ impl PortType {
                 | PortType::FaceEmbedding
                 | PortType::Words
         )
+    }
+
+    /// Whether an Output Node can deliver a value of this type.
+    pub fn is_deliverable(self) -> bool {
+        self.is_media() && self != PortType::ThreeD
     }
 
     /// Whether an output of type `from` may feed an input of this type. One
@@ -117,6 +125,7 @@ impl fmt::Display for PortType {
             PortType::Faces => "faces",
             PortType::FaceEmbedding => "face embedding",
             PortType::Words => "word timings",
+            PortType::ThreeD => "3D",
         })
     }
 }
@@ -350,6 +359,7 @@ fn asset_port_type(kind: MediaKind) -> PortType {
         MediaKind::Video => PortType::Video,
         MediaKind::Image => PortType::Image,
         MediaKind::Audio => PortType::Audio,
+        MediaKind::Mesh | MediaKind::Splat => PortType::ThreeD,
     }
 }
 
