@@ -42,6 +42,17 @@ pub(super) fn open_graph(
     opened(weights, name, tier, Ok)
 }
 
+/// [`open_graph`], but the network also gives `output`, which it only works out
+/// on its way.
+pub(super) fn open_graph_with(
+    weights: &Lease,
+    name: &str,
+    tier: DeviceTier,
+    output: &str,
+) -> Result<Session, NoResult> {
+    opened(weights, name, tier, |graph| Ok(graph.with_output(output)?))
+}
+
 /// [`open_graph`], but what the network would draw by itself is an input
 /// instead, each as it is listed.
 pub(super) fn open_graph_without_chance(

@@ -286,7 +286,7 @@ names in one folder, and then
 ```sh
 CHATTERBOX_BUILD=local/chatterbox-turbo-q4 CHATTERBOX_WEIGHTS=<that folder> \
     CHATTERBOX_VOICE=<somebody speaking for six seconds or more.wav> \
-    CHATTERBOX_TEXT="Nobody had lit the lamp for eleven years." \
+    CHATTERBOX_TEXT="Nobody had lit the lamp for eleven years." CHATTERBOX_LANGUAGE=en \
     CHATTERBOX_MADE=<where the sound goes.wav> \
     cargo test -p studio-app --test local_speech -- --ignored --nocapture
 ```

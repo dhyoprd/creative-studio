@@ -712,6 +712,9 @@ pub enum LimitUnmet {
     /// It doesn't speak the language, a tag such as `en`.
     #[error("it doesn't speak {asked}, only {}", list(offered))]
     Language { asked: String, offered: Vec<String> },
+    /// It can't tell the language by the text, and the Node names none.
+    #[error("it has to be told which language the text is in")]
+    LanguageNeeded,
     /// The text is longer than it takes, in characters. No text is ever split.
     #[error("it takes at most {most} characters of text, not {given}")]
     TextLength { given: u32, most: u32 },

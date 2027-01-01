@@ -1,5 +1,5 @@
 //! Changes to an ONNX graph that has to be read before ONNX Runtime gets it:
-//! where its tensors are, and what its random operators draw.
+//! where its tensors are, what its random operators draw and what it gives.
 //!
 //! The store has checked the file by then ([`crate::weights`]). Where a graph
 //! can have tensors is found by the list of messages that it goes by too.
@@ -47,6 +47,27 @@ impl Graph {
     /// called where the graph was made.
     pub fn with_tensors_in(self, name: &str) -> Result<Graph, Malformed> {
         relocated(Message::Model, &self.0, name.as_bytes()).map(Graph)
+    }
+
+    /// Makes an output of `value`, which a node of the graph gives to others.
+    pub fn with_output(self, value: &str) -> Result<Graph, Malformed> {
+        let (mut named, mut found) = (Vec::new(), false);
+        put(&mut named, VALUE_NAME, value.as_bytes());
+        let mut model = Vec::new();
+        for part in parts(&self.0)? {
+            if part.number != MODEL_GRAPH {
+                model.extend(part.whole);
+                continue;
+            }
+            for node in parts(part.content)? {
+                let gives = || text(node.content, NODE_OUTPUT);
+                found |= node.number == GRAPH_NODE && gives()? == value.as_bytes();
+            }
+            let mut graph = part.content.to_vec();
+            put(&mut graph, GRAPH_OUTPUT, &named);
+            put(&mut model, MODEL_GRAPH, &graph);
+        }
+        found.then_some(Graph(model)).ok_or(Malformed)
     }
 
     /// Makes an input of the numbers of each random operator, in the order of
@@ -363,6 +384,27 @@ mod tests {
         let (operators, inputs) = summary(&model);
         assert_eq!(operators, ["Neg", "If", "Sum"]);
         assert_eq!(inputs, ["x", "noise", "phase"]);
+    }
+
+    #[test]
+    fn what_goes_on_inside_can_be_an_output() {
+        let value = message(&[(VALUE_NAME, b"y")]);
+        let nodes = [node("Neg", &["x"], "inside"), node("Abs", &["inside"], "y")];
+        let graph = message(&[
+            (GRAPH_NODE, &nodes[0]),
+            (GRAPH_NODE, &nodes[1]),
+            (GRAPH_OUTPUT, &value),
+        ]);
+        let model = || Graph::new(message(&[(MODEL_GRAPH, &graph)]));
+
+        let told = model().with_output("inside").unwrap();
+
+        let graph = text(told.bytes(), MODEL_GRAPH).unwrap();
+        let outputs = parts(graph).unwrap().into_iter();
+        let outputs = outputs.filter(|part| part.number == GRAPH_OUTPUT);
+        let names = outputs.map(|part| text(part.content, VALUE_NAME).unwrap());
+        assert_eq!(Vec::from_iter(names), [&b"y"[..], b"inside"]);
+        assert!(model().with_output("elsewhere").is_err());
     }
 
     #[test]

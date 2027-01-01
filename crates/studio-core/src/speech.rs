@@ -54,6 +54,10 @@ pub struct SpeechLimits {
     /// it doesn't say.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub languages: Vec<String>,
+    /// Whether it has to be told which of them a text is in, as it can't tell
+    /// by the text.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_language: bool,
     /// The longest text it takes, in characters. Any without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub longest_text: Option<u32>,
@@ -276,13 +280,15 @@ impl SpeechLimits {
         let voice = voice
             .map(|wish| self.speak_in(provider, wish))
             .transpose()?;
-        if let Some(asked) = &wished.language
-            && !self.speaks(asked)
-        {
-            return Err(LimitUnmet::Language {
-                asked: asked.clone(),
-                offered: self.languages.clone(),
-            });
+        match &wished.language {
+            Some(asked) if !self.speaks(asked) => {
+                return Err(LimitUnmet::Language {
+                    asked: asked.clone(),
+                    offered: self.languages.clone(),
+                });
+            }
+            None if self.needs_language => return Err(LimitUnmet::LanguageNeeded),
+            _ => {}
         }
         if wished.words && !self.words {
             return Err(LimitUnmet::Words);
@@ -782,6 +788,24 @@ mod tests {
         assert_eq!(spoken(&more, voice.clone()), by(2), "it never gets a third");
         assert_eq!(spoken(&fewer, voice.clone()), by(1));
         assert_eq!(spoken(&by_id, voice), Err(VoiceGap::OtherVoice));
+    }
+
+    #[test]
+    fn what_cannot_tell_the_language_has_to_be_told() {
+        let limits = SpeechLimits {
+            needs_language: true,
+            ..SpeechLimits::default()
+        };
+        let fits = |language: Option<&str>| {
+            let language = language.map(str::to_owned);
+            let wished = SpeechWish {
+                language,
+                ..SpeechWish::default()
+            };
+            limits.fit(&provider("test"), &wished)
+        };
+        assert_eq!(fits(None), Err(LimitUnmet::LanguageNeeded));
+        assert_eq!(fits(Some("fr")), Ok(None));
     }
 
     #[test]

@@ -8456,6 +8456,19 @@
           "type": "object"
         },
         {
+          "description": "It can't tell the language by the text, and the Node names none.",
+          "properties": {
+            "limit": {
+              "const": "language_needed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "limit"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The text is longer than it takes, in characters. No text is ever split.",
           "properties": {
             "given": {
@@ -16935,6 +16948,10 @@
             "integer",
             "null"
           ]
+        },
+        "needs_language": {
+          "description": "Whether it has to be told which of them a text is in, as it can't tell\nby the text.",
+          "type": "boolean"
         },
         "own_voices": {
           "anyOf": [

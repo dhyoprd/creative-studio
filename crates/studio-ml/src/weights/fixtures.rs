@@ -44,6 +44,9 @@ pub const POSE: &str = "test/dwpose-noise";
 /// Small networks that stand in for those of Chatterbox Turbo, which the local
 /// Provider serves.
 pub const SPEECH: &str = "test/chatterbox-noise";
+/// Three other networks, and two of those, that stand in for Chatterbox
+/// Multilingual's.
+pub const MULTILINGUAL: &str = "test/chatterbox-multilingual-noise";
 /// How many tokens of speech [`SPEECH`] says each token of a text with. Each is
 /// a twenty-fifth of a second.
 pub use speech::EACH as SPEECH_TOKENS;
@@ -152,7 +155,7 @@ pub fn speech_manifest() -> WeightManifest {
         ),
         (
             "language_model.onnx",
-            "cd24a3f0c7a49aecf95ed661fa393f2af01ab19192521ca54524e57ec625c6aa",
+            "718c5889d20f5673ce8874c5522f7c6e78d46904436af0d7340409723983f880",
         ),
         (
             "language_model.onnx_data",
@@ -172,6 +175,53 @@ pub fn speech_manifest() -> WeightManifest {
         model: ModelId("test-chatterbox".to_owned()),
         files: files.map(|(name, sha256)| file(name, sha256)).into(),
         note: Some("What it says is noise.".to_owned()),
+    }
+}
+
+/// The manifest of [`MULTILINGUAL`]. It reads and hears with the files of
+/// [`SPEECH`].
+pub fn multilingual_manifest() -> WeightManifest {
+    let file = |name: &str, sha256| {
+        let rights = OutputRights::Commercial;
+        file(name, speech_format(name), sha256, &open_licence(), rights)
+    };
+    let of_speech = speech_manifest().files.into_iter();
+    let shared = of_speech.filter(|file| {
+        file.name.starts_with("tokenizer") || file.name.starts_with("speech_encoder")
+    });
+    let own = [
+        (
+            "embed_tokens_multilingual.onnx",
+            "061095dd222e70c7eed972beb9cf2bcdc8ff14790efe4d8ab61fd8a3cbbb3611",
+        ),
+        (
+            "embed_tokens_multilingual.onnx_data",
+            "0ae646c7e61484e93d7e7041f546aaad43d4eacddb63472542c16d6c507fb862",
+        ),
+        (
+            "language_model_multilingual.onnx",
+            "afefa1983218fd30bc62422b0222993ac99673c3cbfcddabf1f83403f688c8e3",
+        ),
+        (
+            "language_model_multilingual.onnx_data",
+            "6f4d10728d3442534272feea66d73e9f1c87a8d3118030ca4d0a2692f2eca3bb",
+        ),
+        (
+            "conditional_decoder_multilingual.onnx",
+            "aeca1c2a70f6679581807c3bec58bd9b3c1cc48a66303e41b3381b89a1e98ad1",
+        ),
+        (
+            "conditional_decoder_multilingual.onnx_data",
+            "a48515f7515fbf58ce83c6affbd99904ba89214020ca4ce36e3c8509b4d6de31",
+        ),
+    ];
+    WeightManifest {
+        endpoint: EndpointId(MULTILINGUAL.to_owned()),
+        model: ModelId("test-chatterbox-multilingual".to_owned()),
+        files: shared
+            .chain(own.map(|(name, sha256)| file(name, sha256)))
+            .collect(),
+        note: None,
     }
 }
 
@@ -295,6 +345,7 @@ pub fn manifests() -> Vec<WeightManifest> {
         face_manifest(),
         pose_manifest(),
         speech_manifest(),
+        multilingual_manifest(),
     ];
     all.extend(z_image_manifests());
     all

@@ -92,6 +92,11 @@ pub const Z_IMAGE_TURBO: [&str; 3] = [Z_IMAGE_TURBO_BF16, Z_IMAGE_TURBO_Q8_0, Z_
 pub const CHATTERBOX_TURBO_Q4: &str = "local/chatterbox-turbo-q4";
 /// The same Model in 16-bit floats, on an NVIDIA GPU.
 pub const CHATTERBOX_TURBO_FP16: &str = "local/chatterbox-turbo-fp16";
+/// Chatterbox Multilingual, whose language network has its numbers quantized to
+/// about 4 bits: `Capability::TextToSpeech` on a CPU.
+pub const CHATTERBOX_MULTILINGUAL_Q4: &str = "local/chatterbox-multilingual-q4";
+/// The same Model with that network in 16-bit floats, on an NVIDIA GPU.
+pub const CHATTERBOX_MULTILINGUAL_FP16: &str = "local/chatterbox-multilingual-fp16";
 
 /// How long a poll waits for a Job to finish before it says how far it is.
 const POLL: Duration = Duration::from_millis(50);
@@ -414,11 +419,22 @@ impl Task {
                 dwpose::estimate(self, &weights, media)
             }
             (
-                Network::Chatterbox(working),
+                Network::Chatterbox { kind, working },
                 JobRequest::TextToSpeech {
-                    text, voice, seed, ..
+                    text,
+                    voice,
+                    language,
+                    seed,
                 },
-            ) => speech::speak(self, *working, &weights, (text, voice, *seed)),
+            ) => {
+                let line = speech::Line {
+                    text,
+                    language: language.as_deref(),
+                    voice,
+                    seed: *seed,
+                };
+                speech::speak(self, (*kind, *working), &weights, &line)
+            }
             (_, other) => {
                 Err(JobFailure::other(format!("nothing here runs {}", other.capability())).into())
             }

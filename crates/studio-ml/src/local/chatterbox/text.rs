@@ -1,10 +1,9 @@
-//! A text as Chatterbox is given it: cut into what it says in one go, and
-//! written as it learnt to read.
+//! A text cut into what a Chatterbox Model says in one go.
 
 use icu_segmenter::SentenceSegmenter;
 use icu_segmenter::options::SentenceBreakInvariantOptions;
 
-/// The most characters it is given at once. That is some twenty seconds of
+/// The most letters it is given at once. That is some twenty seconds of
 /// speech: half of what it can say in one go, as some say less in a second.
 const LONGEST: usize = 300;
 /// The fewest. It learnt from sentences, and of a word alone it makes
@@ -34,8 +33,7 @@ pub(in crate::local) fn pieces(text: &str) -> Vec<String> {
     if !text.contains(char::is_alphanumeric) {
         return Vec::new();
     }
-    let pieces = pieces.iter().flat_map(|piece| cut(piece));
-    pieces.map(|piece| cleaned(&piece)).collect()
+    pieces.iter().flat_map(|piece| cut(piece)).collect()
 }
 
 /// Two pieces that say what `piece` does, if it is long enough for two.
@@ -43,12 +41,21 @@ pub(in crate::local) fn halves(piece: &str) -> Option<[String; 2]> {
     let all = length(piece);
     (all >= 2 * SHORTEST).then(|| {
         let (first, second) = cut_between(piece, all / 3, all * 2 / 3);
-        [first, second].map(cleaned)
+        [first, second].map(str::to_owned)
     })
 }
 
-fn length(text: &str) -> usize {
-    text.chars().count()
+/// About how long `text` takes to say, in letters.
+pub(in crate::local) fn length(text: &str) -> usize {
+    text.chars().map(letters).sum()
+}
+
+/// How many letters `character` is. A Korean one is a syllable of two or three.
+fn letters(character: char) -> usize {
+    match character {
+        '\u{ac00}'..='\u{d7a3}' => 3,
+        _ => 1,
+    }
 }
 
 /// The sentences of `text`, without what only lays it out.
@@ -107,14 +114,19 @@ fn cut(sentence: &str) -> Vec<String> {
     pieces
 }
 
-/// `text` in two, of which the first has from `least` to `most` characters: cut
+/// `text` in two, of which the first has from `least` to `most` letters: cut
 /// after the last clause that ends there, or else after the last word, or else
 /// at the last of them.
 fn cut_between(text: &str, least: usize, most: usize) -> (&str, &str) {
+    // Where there are `count` letters before, or one syllable fewer.
     let to = |count| {
-        text.char_indices()
-            .nth(count)
-            .map_or(text.len(), |(at, _)| at)
+        let mut before = 0;
+        let mut characters = text.char_indices();
+        let over = characters.find(|(_, character)| {
+            before += letters(*character);
+            before > count
+        });
+        over.map_or(text.len(), |(at, _)| at)
     };
     let (from, fits) = (to(least), &text[..to(most)]);
     let late = |at: &usize| *at >= from;
@@ -123,35 +135,6 @@ fn cut_between(text: &str, least: usize, most: usize) -> (&str, &str) {
     let word = || fits.rfind(' ').filter(late);
     let (first, second) = text.split_at(clause.or_else(word).unwrap_or(fits.len()));
     (first.trim(), second.trim())
-}
-
-/// A piece of a text with the marks it learnt, as the publisher's `punc_norm`
-/// writes them:
-/// <https://github.com/resemble-ai/chatterbox/blob/cc812d31d4a9b05452a1b906b086f5417a4cbd4a/src/chatterbox/tts_turbo.py#L30>.
-fn cleaned(piece: &str) -> String {
-    let mut piece = piece.to_owned();
-    for (mark, known) in [
-        ("…", ", "),
-        (":", ","),
-        ("—", "-"),
-        ("–", "-"),
-        (" ,", ","),
-        ("“", "\""),
-        ("”", "\""),
-        ("‘", "'"),
-        ("’", "'"),
-    ] {
-        piece = piece.replace(mark, known);
-    }
-    let mut piece = piece.trim_end().to_owned();
-    if !piece.ends_with(['.', '!', '?', '-', ',']) {
-        piece.push('.');
-    }
-    let mut letters = piece.chars();
-    match letters.next() {
-        Some(first) if first.is_lowercase() => first.to_uppercase().chain(letters).collect(),
-        _ => piece,
-    }
 }
 
 #[cfg(test)]
@@ -199,8 +182,8 @@ mod tests {
                 "The lamp was turning when the\r\nkeeper came down\r\n\r\nNobody saw him go out"
             ),
             [
-                "The lamp was turning when the keeper came down.",
-                "Nobody saw him go out.",
+                "The lamp was turning when the keeper came down",
+                "Nobody saw him go out",
             ]
         );
     }
@@ -228,11 +211,11 @@ mod tests {
         let halves = |piece: &str| super::halves(piece).map(|[a, b]| format!("{a}|{b}"));
         assert_eq!(
             halves("Call me on 555 0142 0199, or else on 555 0177 0123 after six.").unwrap(),
-            "Call me on 555 0142 0199,|Or else on 555 0177 0123 after six."
+            "Call me on 555 0142 0199,|or else on 555 0177 0123 after six."
         );
         assert_eq!(
             halves("Nobody has lit the lamp of this house for years.").unwrap(),
-            "Nobody has lit the lamp of this.|House for years."
+            "Nobody has lit the lamp of this|house for years."
         );
         assert_eq!(halves("Nobody has lit the lamp."), None);
     }
@@ -269,11 +252,15 @@ mod tests {
     }
 
     #[test]
-    fn it_is_written_as_the_model_learnt_to_read() {
-        assert_eq!(
-            pieces("she said: “wait…  here” — and he didn’t"),
-            ["She said, \"wait,  here\" - and he didn't."]
-        );
+    fn a_korean_syllable_is_as_long_as_its_letters() {
+        assert_eq!(length("등대 a"), 8);
+        let all = pieces(&["등대"; 60].join(" "));
+        assert_eq!(all.len(), 2);
+        assert!(all.iter().all(|piece| length(piece) <= LONGEST), "{all:?}");
+    }
+
+    #[test]
+    fn nothing_is_said_of_what_has_no_letter() {
         for nothing in [" \n\t ", "", "…", "?! - ..."] {
             assert_eq!(pieces(nothing), Vec::<String>::new());
         }
