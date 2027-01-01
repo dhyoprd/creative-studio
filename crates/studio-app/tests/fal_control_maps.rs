@@ -7,8 +7,8 @@ use std::path::Path;
 
 use common::TestRoot;
 use common::fal::{
-    CONTROLLED_ENDPOINT, PROMPT, RESTYLE_ENDPOINT, animation, fal, footage, picture, steered,
-    upload_of_a_video, uploads,
+    CONTROLLED_ENDPOINT, PROMPT, RESTYLE_ENDPOINT, animation, copies, fal, footage, grey, picture,
+    steered, upload_of_a_video, uploads, write_greys,
 };
 use common::film::Film;
 use common::jobs::{Workspace, decode};
@@ -16,50 +16,12 @@ use common::secrecy::{KEY, set};
 use common::studio::{InProcess, Studio};
 use studio_core::api::{Command, Reply, Request};
 use studio_core::{
-    CameraForm, CameraLoss, CameraMove, ColorMeta, ColorRange, CompileWarning, ControlKind,
-    DagNode, EditRate, Estimate, Frame, JobRequest, MediaKind, MediaReader, MediaSpec, MediaWriter,
-    Millionths, MoveDirection, NodeId, ParamValue, PixelFormat, Provider, Rational, Resolution,
-    ResolutionChoice, VideoCodec, VideoEncoding, YuvMatrix,
+    CameraForm, CameraLoss, CameraMove, CompileWarning, ControlKind, DagNode, EditRate, Estimate,
+    JobRequest, MediaKind, MediaReader, MediaSpec, Millionths, MoveDirection, NodeId, ParamValue,
+    PixelFormat, Provider, Rational, Resolution, ResolutionChoice,
 };
-use studio_media::{Decoding, Reader, Writer};
+use studio_media::{Decoding, Reader};
 use studio_ml::loopback::{Fault, Loopback};
-
-/// Writes a map of Frames that start when `starts` says, in thousandths of a
-/// second, and end at `end`. Each is brighter than the one before it.
-fn write_map(file: &Path, starts: &[i64], end: i64) {
-    let at = |millis| Rational::new(millis, 1000).unwrap();
-    let color = ColorMeta {
-        matrix: YuvMatrix::Bt709,
-        range: ColorRange::Full,
-    };
-    let encoding = VideoEncoding {
-        codec: VideoCodec::Ffv1,
-        width: 64,
-        height: 48,
-        frame_rate: Rational::whole(10),
-        format: PixelFormat::Rgb8,
-        color,
-    };
-    let sink = Writer::new().create_timed(file, &encoding, at(end));
-    let mut sink = sink.unwrap();
-    for (index, start) in starts.iter().enumerate() {
-        sink.write_frame(&Frame {
-            pts: at(*start),
-            width: 64,
-            height: 48,
-            format: PixelFormat::Rgb8,
-            color,
-            data: vec![grey(index); PixelFormat::Rgb8.frame_len(64, 48)],
-        })
-        .unwrap();
-    }
-    sink.finish().unwrap();
-}
-
-/// How bright the Frame at `index` of [`write_map`]'s maps is.
-fn grey(index: usize) -> u8 {
-    40 + 50 * index as u8
-}
 
 /// `frames` Frames of video, `rate` a second, from [`picture`] by `map`.
 fn restyled(map: &Path, frames: i64, rate: u32) -> JobRequest {
@@ -82,14 +44,6 @@ async fn submit(provider: &dyn Provider, vendor: &Loopback, request: &JobRequest
     assert!(refused.await.is_err());
 }
 
-/// The videos that were uploaded, in order.
-fn copies(vendor: &Loopback) -> Vec<Vec<u8>> {
-    let requests = vendor.requests().into_iter();
-    let videos =
-        requests.filter(|r| r.method == "PUT" && r.header("content-type") == Some("video/webm"));
-    videos.map(|upload| upload.body).collect()
-}
-
 /// A server that takes [`picture`] and any number of videos.
 fn vendor() -> Loopback {
     let picture = std::fs::read(picture()).unwrap();
@@ -102,7 +56,7 @@ fn vendor() -> Loopback {
 async fn a_copy_of_a_map_has_the_frames_of_its_clip() {
     let dir = tempfile::tempdir().unwrap();
     let map = dir.path().join("map.mkv");
-    write_map(&map, &[0, 100, 350], 500);
+    write_greys(&map, &[0, 100, 350], 500);
     let vendor = vendor();
     let provider = fal(vendor.port());
 
@@ -186,7 +140,7 @@ fn footage_is_restyled_by_its_depth() {
     let film = &mut Film::new(studio, root.bundles(), 24, (1280, 720));
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("footage.mkv");
-    write_map(&file, &[0, 1000, 2000, 3000], 5000);
+    write_greys(&file, &[0, 1000, 2000, 3000], 5000);
 
     let text = ParamValue::Text(PROMPT.to_owned());
     let prompt = film.add("prompt", [("text", text)]);

@@ -154,10 +154,14 @@ fn words_on<'a>(port: &str, inputs: &'a Values) -> Option<&'a str> {
     text.filter(|text| !text.trim().is_empty())
 }
 
-/// The text on the `text` input, if it has any words. One that wasn't known at
+/// The text on the input `port`, if it has any words. One that wasn't known at
 /// compile is only now held against what the Endpoint takes.
-fn text_taken<'a>(ctx: &ExecCtx<'_>, inputs: &'a Values) -> Result<Option<&'a str>, ExecError> {
-    let text = words_on("text", inputs);
+fn text_taken<'a>(
+    port: &str,
+    ctx: &ExecCtx<'_>,
+    inputs: &'a Values,
+) -> Result<Option<&'a str>, ExecError> {
+    let text = words_on(port, inputs);
     if let Some(text) = text {
         let length = text_length(text);
         ctx.hold_to_limits(|limits| limits.speech.take_text(length))?;
@@ -169,7 +173,7 @@ fn text_taken<'a>(ctx: &ExecCtx<'_>, inputs: &'a Values) -> Result<Option<&'a st
 /// resolved, its language, if it has one, and its seed.
 fn text_to_speech_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobRequest, ExecError> {
     let missing = |what| ExecError::failed(format!("the {TEXT_TO_SPEECH} Node has no {what}"));
-    let text = text_taken(ctx, inputs)?.ok_or_else(|| missing("text to speak"))?;
+    let text = text_taken("text", ctx, inputs)?.ok_or_else(|| missing("text to speak"))?;
     Ok(JobRequest::TextToSpeech {
         text: text.to_owned(),
         voice: ctx.voice()?,

@@ -2400,8 +2400,8 @@ async fn driving_audio_endpoints_and_plain_endpoints_refuse_each_others_requests
 }
 
 contract_suite!(fal_composing, fal_making_music());
-contract_suite!(fal_sounding_out_a_video, fal_making_foley());
-input_suite!(fal_given_a_video_to_sound_out, fal_making_foley());
+contract_suite!(fal_making_foley_for_a_video, fal_making_foley());
+input_suite!(fal_given_a_video_for_foley, fal_making_foley());
 contract_suite!(elevenlabs_composing, elevenlabs_making_music());
 contract_suite!(elevenlabs_making_sounds, elevenlabs_sounds());
 contract_suite!(elevenlabs_cloning_a_voice, elevenlabs_cloning());

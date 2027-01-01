@@ -14,7 +14,7 @@ use common::fal::{
 use common::film::Film;
 use common::headless::Headless;
 use common::secrecy::{KEY, set};
-use common::sounds::{RATE, compiled, refusals, write};
+use common::sounds::{RATE, compiled, refusals, why_not, write};
 use common::spoken::{cast, in_16_bits, needs, refer, take};
 use common::studio::{InProcess, Studio};
 use serde_json::{Value, json};
@@ -197,20 +197,6 @@ fn unmet(film: &mut Film<'_>) -> LimitUnmet {
         [CompileError::LimitUnmet { unmet, .. }] => unmet.clone(),
         other => panic!("expected LimitUnmet, got {other:?}"),
     }
-}
-
-/// Why `endpoint` was ruled out for the only Node, which no Endpoint can run.
-fn why_not(film: &mut Film<'_>, endpoint: &str) -> RejectionReason {
-    let refused = refusals(film);
-    let [error] = &refused[..] else {
-        panic!("expected one error, got {refused:?}");
-    };
-    let mut rejected = error.rejected().iter();
-    let rejected = rejected.find(|rejected| rejected.endpoint.0 == endpoint);
-    rejected
-        .unwrap_or_else(|| panic!("{error:?}"))
-        .reason
-        .clone()
 }
 
 fn a_recording_has_to_be_as_long_as_it_says(

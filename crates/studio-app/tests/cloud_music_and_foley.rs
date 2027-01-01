@@ -9,18 +9,22 @@ use std::path::Path;
 
 use common::TestRoot;
 use common::elevenlabs;
-use common::fal::{FOLEY_ENDPOINT, MUSIC_ENDPOINT, PROMPT, footage, recordings};
+use common::fal::{
+    FOLEY_ENDPOINT, MUSIC_ENDPOINT, PROMPT, copies, fal, foleys, footage, grey, recordings,
+    write_greys,
+};
 use common::film::Film;
 use common::headless::Headless;
+use common::jobs::{Workspace, decode, media};
 use common::secrecy::{KEY, set};
-use common::sounds::{compiled, refusals, source};
+use common::sounds::{compiled, source, why_not};
 use common::spoken::{agreeing_to, needs};
 use common::studio::{InProcess, Studio};
 use serde_json::{Value, json};
 use studio_core::api::{Command, Request, RunOutcome};
 use studio_core::{
-    EndpointId, LimitUnmet, MediaSpec, NodeId, ParamValue, ProviderId, Rational, RejectionReason,
-    RoutingPolicy, RunNeed, UsageTerms,
+    EndpointId, JobRequest, LimitUnmet, MediaSpec, NodeId, ParamValue, PixelFormat, ProviderId,
+    Rational, RejectionReason, RoutingPolicy, RunNeed, UsageTerms,
 };
 use studio_ml::loopback::{Loopback, Received, Recording};
 use studio_ml::{ELEVENLABS, FAL};
@@ -48,11 +52,13 @@ fn film<'a>(studio: &'a mut dyn Studio, bundles: &Path, provider: &str) -> Film<
     Film::new(studio, bundles, 24, (1080, 1920))
 }
 
-/// Turns to a new Cue of so many seconds of music.
-fn music(film: &mut Film<'_>, prompt: &str, seconds: i64) -> NodeId {
+/// Turns to a new Cue of music that lasts `seconds`.
+fn music(film: &mut Film<'_>, prompt: &str, seconds: Rational) -> NodeId {
     film.owner = film.create_cue(prompt, None).into();
-    let length = ParamValue::Rational(Rational::whole(seconds));
-    let music = film.add("text_to_music", [("duration", length)]);
+    let music = film.add(
+        "text_to_music",
+        [("duration", ParamValue::Rational(seconds))],
+    );
     prompted(film, music, prompt);
     film.set_output(music);
     music
@@ -70,25 +76,10 @@ fn foley(film: &mut Film<'_>) -> NodeId {
 }
 
 /// Feeds a Prompt Node that says `text` to `node`.
-fn prompted(film: &mut Film<'_>, node: NodeId, text: &str) {
+fn prompted(film: &mut Film<'_>, node: NodeId, text: &str) -> NodeId {
     let prompt = film.add("prompt", [("text", ParamValue::Text(text.to_owned()))]);
     film.connect((prompt, "text"), (node, "prompt"));
-}
-
-/// Why `endpoint` was ruled out for the owner's only Job, which no Endpoint can
-/// do, and that in words.
-fn why_not(film: &mut Film<'_>, endpoint: &str) -> (RejectionReason, String) {
-    let refused = refusals(film);
-    let [error] = &refused[..] else {
-        panic!("expected one error, got {refused:?}");
-    };
-    let mut rejected = error.rejected().iter();
-    let rejected = rejected.find(|rejected| rejected.endpoint.0 == endpoint);
-    let reason = rejected
-        .unwrap_or_else(|| panic!("{error:?}"))
-        .reason
-        .clone();
-    (reason, error.to_string())
+    prompt
 }
 
 fn no_key_of(provider: &str) -> RejectionReason {
@@ -121,11 +112,11 @@ fn submitted(server: &Loopback, endpoint: &str) -> Value {
 
 fn with_a_key_of_elevenlabs(studio: &mut dyn Studio, bundles: &Path, server: &Loopback) {
     let film = &mut film(studio, bundles, ELEVENLABS);
-    let node = music(film, STRINGS, 3);
+    let node = music(film, STRINGS, Rational::new(10, 3).unwrap());
     film.set_param(node, "instrumental", Some(ParamValue::Bool(true)));
     let chosen = compiled(film, node);
     assert_eq!(chosen.endpoint.unwrap().id.0, elevenlabs::MUSIC_ENDPOINT);
-    assert_eq!(chosen.cost.unwrap().to_string(), "$0.009");
+    assert_eq!(chosen.cost.unwrap().to_string(), "$0.01");
 
     // Its terms have exceptions, which are told.
     let policy = |commercial_only| Command::SetRoutingPolicy {
@@ -137,7 +128,7 @@ fn with_a_key_of_elevenlabs(studio: &mut dyn Studio, bundles: &Path, server: &Lo
     };
     let [strict, given] = [true, false].map(policy);
     film.send(strict);
-    let (reason, _) = why_not(film, elevenlabs::MUSIC_ENDPOINT);
+    let reason = why_not(film, elevenlabs::MUSIC_ENDPOINT);
     let RejectionReason::NotCommercial {
         terms: Some(UsageTerms::Restricted { note }),
         ..
@@ -152,7 +143,8 @@ fn with_a_key_of_elevenlabs(studio: &mut dyn Studio, bundles: &Path, server: &Lo
     film.send(given);
 
     assert_eq!(film.run(), RunOutcome::Succeeded);
-    assert_eq!(made_length(film), Rational::whole(3));
+    // It takes thousandths, and the music may not be shorter than asked for.
+    assert_eq!(made_length(film), Rational::new(3334, 1000).unwrap());
     let [request] = &server.requests()[..] else {
         panic!("expected one request");
     };
@@ -160,16 +152,16 @@ fn with_a_key_of_elevenlabs(studio: &mut dyn Studio, bundles: &Path, server: &Lo
         "prompt": STRINGS,
         "model_id": "music_v2_5",
         "force_instrumental": true,
-        "music_length_ms": 3000,
+        "music_length_ms": 3334,
     });
     let asked: Value = serde_json::from_slice(&request.body).unwrap();
     assert_eq!(asked, expected);
 
     // It makes nothing for a video.
     foley(film);
-    let (reason, told) = why_not(film, FOLEY_ENDPOINT);
+    let reason = why_not(film, FOLEY_ENDPOINT);
     assert_eq!(reason, no_key_of(FAL));
-    assert!(told.contains("fal has no key"), "{told}");
+    assert!(reason.to_string().contains("fal has no key"), "{reason}");
     assert_eq!(server.requests().len(), 1);
 }
 
@@ -194,7 +186,7 @@ fn a_refused_prompt_is_told_with_the_one_suggested(
     server: &Loopback,
 ) {
     let film = &mut film(studio, bundles, ELEVENLABS);
-    music(film, "Slow strings by somebody famous", 3);
+    music(film, "Slow strings by somebody famous", Rational::whole(3));
 
     let told = film.run_in_vain();
 
@@ -227,12 +219,12 @@ fn a_refused_prompt_is_told_with_the_one_suggested_over_json_rpc() {
 
 fn with_a_key_of_fal(studio: &mut dyn Studio, bundles: &Path, server: &Loopback) {
     let film = &mut film(studio, bundles, FAL);
-    let node = music(film, PROMPT, 1);
+    let node = music(film, PROMPT, Rational::whole(1));
     film.set_param(node, "instrumental", Some(ParamValue::Bool(true)));
-    let (reason, _) = why_not(film, MUSIC_ENDPOINT);
+    let reason = why_not(film, MUSIC_ENDPOINT);
     let unmet = LimitUnmet::Instrumental;
     assert_eq!(reason, RejectionReason::LimitUnmet { unmet });
-    let (reason, _) = why_not(film, elevenlabs::MUSIC_ENDPOINT);
+    let reason = why_not(film, elevenlabs::MUSIC_ENDPOINT);
     assert_eq!(reason, no_key_of(ELEVENLABS));
 
     film.set_param(node, "instrumental", None);
@@ -246,7 +238,15 @@ fn with_a_key_of_fal(studio: &mut dyn Studio, bundles: &Path, server: &Loopback)
 
     // The video is the user's own.
     let node = foley(film);
-    prompted(film, node, PROMPT);
+    let prompt = prompted(film, node, &"a gull, ".repeat(300));
+    let unmet = LimitUnmet::TextLength {
+        given: 2400,
+        most: 2000,
+    };
+    let reason = RejectionReason::LimitUnmet { unmet };
+    assert_eq!(why_not(film, FOLEY_ENDPOINT), reason);
+    let text = ParamValue::Text(PROMPT.to_owned());
+    film.set_param(prompt, "text", Some(text));
     let chosen = compiled(film, node);
     assert_eq!(chosen.cost.unwrap().to_string(), "$0.02");
     let asked = needs(film);
@@ -287,4 +287,43 @@ fn with_a_key_of_fal_in_process() {
 #[test]
 fn with_a_key_of_fal_over_json_rpc() {
     over_json_rpc(fal_alone(), with_a_key_of_fal);
+}
+
+/// A recording of a phone or a screen has many Frames a second at times and few
+/// at others. What is heard goes with what is seen then, so the copy has every
+/// Frame at its own time.
+#[tokio::test]
+async fn a_video_whose_rate_varies_is_seen_as_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("phone.mkv");
+    write_greys(&video, &[0, 500, 540, 580], 1000);
+    let server = Loopback::replay(foleys());
+    let provider = fal(server.port());
+    let workspace = Workspace::with_inputs(&[&video]);
+    let endpoint = common::local::endpoint(&*provider, FOLEY_ENDPOINT);
+    let request = JobRequest::VideoToAudio {
+        video: media(&video),
+        prompt: Some(PROMPT.to_owned()),
+        seed: 0,
+    };
+
+    let submitted = provider.submit(&endpoint, &request, &workspace.workspace);
+    submitted.await.unwrap();
+
+    let copy = dir.path().join("copy.webm");
+    std::fs::write(&copy, copies(&server).remove(0)).unwrap();
+    let (_, frames) = decode(&copy, PixelFormat::Rgb8);
+    assert_eq!(frames.len(), 24);
+    for (index, frame) in frames.iter().enumerate() {
+        // A Frame starts every 24th of a second.
+        let shown = match index * 1000 / 24 {
+            0..500 => 0,
+            500..540 => 1,
+            540..580 => 2,
+            _ => 3,
+        };
+        let middle = frame.data[(24 * 64 + 32) * 3];
+        let off = middle.abs_diff(grey(shown));
+        assert!(off <= 4, "Frame {index} is {middle}, not {}", grey(shown));
+    }
 }

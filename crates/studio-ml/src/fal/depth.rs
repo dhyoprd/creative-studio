@@ -100,7 +100,7 @@ impl Source {
             shows,
         };
         if !source.is_sound(most) {
-            return Err(unsupported("its video has no Frames".to_owned()));
+            return Err(unsupported("its video has no Frames to map".to_owned()));
         }
         Ok(source)
     }
@@ -406,7 +406,7 @@ fn copy(
     }
     match sink {
         Some(sink) => sink.finish().map_err(not_written),
-        None => Err(unsupported("its video has no Frames".to_owned())),
+        None => Err(unsupported("its video has no Frames to map".to_owned())),
     }
 }
 

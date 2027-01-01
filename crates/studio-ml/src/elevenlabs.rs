@@ -22,6 +22,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use reqwest::Method;
+use reqwest::header::{CONTENT_TYPE, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use studio_core::{
@@ -73,7 +75,7 @@ const JOBS_AT_ONCE: u32 = 3;
 const MEDIA_TERMS: &str = "By default, ElevenLabs keeps what it is sent, by its Privacy Policy, \
                            to improve its services and to keep them working and secure";
 
-/// The most of ElevenLabs' words that are passed on.
+/// The most of what ElevenLabs says of a failure that is passed on.
 const LONGEST_MESSAGE: usize = 500;
 
 /// The ElevenLabs adapter.
@@ -194,6 +196,31 @@ impl ElevenLabs {
         workspace.phases.enter(JobPhase::Running);
         let made = self.make(call, workspace).await;
         made.map_err(|error| not_made(error, action))
+    }
+
+    /// Has the MP3 made that `body` asks `url` for, and saves it. `call` adds
+    /// how long that may take, and anything else there is to say.
+    async fn make_mp3(
+        &self,
+        url: &'static str,
+        body: &Value,
+        call: impl FnOnce(Call) -> Call,
+        action: &str,
+        workspace: &JobWorkspace,
+    ) -> Result<JobHandle, ProviderError> {
+        let key = self.key().await.map_err(ProviderError::Failed)?;
+        let request = Call::new(Method::POST, url)
+            .map_err(|error| not_made(error, action))?
+            .header(CONTENT_TYPE, HeaderValue::from_static("application/json"))
+            .body(body.to_string().into_bytes())
+            .key(KEY, key)
+            .busy_is_final();
+        let sound = self.run(&call(request), action, workspace).await?;
+        let file_name = self.save(&sound.body, "mp3", workspace).await?;
+        Ok(self.done(Made::Sound {
+            file_name,
+            words: Vec::new(),
+        }))
     }
 
     /// Saves `sound` as a file of the type `extension`, and gives its name.
@@ -357,16 +384,8 @@ struct Detail {
     status: Option<String>,
     /// For people.
     message: Option<String>,
-    data: Option<Data>,
-}
-
-/// What ElevenLabs tells of a prompt it refuses.
-/// <https://elevenlabs.io/docs/eleven-api/guides/cookbooks/music#prompts-with-copyrighted-material>
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct Data {
-    /// One that it would take in its place.
-    prompt_suggestion: Option<String>,
+    /// Whatever else there is to say, which differs by error.
+    data: Value,
 }
 
 impl Detail {
@@ -455,32 +474,33 @@ impl Detail {
             .any(|code| code.as_deref() == Some("bad_prompt"))
     }
 
+    /// The prompt that it would take in place of the one it refuses.
+    /// <https://elevenlabs.io/docs/eleven-api/guides/cookbooks/music#prompts-with-copyrighted-material>
+    fn suggested_prompt(&self) -> Option<&str> {
+        self.data["prompt_suggestion"].as_str()
+    }
+
     /// `ours`, and then ElevenLabs' own words, or at least its code, and the
     /// prompt that it suggests, if it does.
     fn words(&self, ours: &str, status: u16) -> String {
         let code = self.code();
         let mut words = match (&self.message, code) {
-            (Some(message), _) => format!("{ours}. It says: {}", no_longer(message, 1)),
+            (Some(message), _) => {
+                let mut said: String = message.chars().take(LONGEST_MESSAGE).collect();
+                if said.len() < message.len() {
+                    said.push('…');
+                }
+                format!("{ours}. It says: {said}")
+            }
             (None, Some(code)) if is_plain(code) => format!("{ours} ({code})"),
             (None, _) => format!("{ours} (status {status})"),
         };
-        let data = self.data.as_ref();
-        if let Some(suggested) = data.and_then(|data| data.prompt_suggestion.as_deref()) {
-            // This is to be copied, so more of it is passed on.
-            let suggested = no_longer(suggested, 8);
+        if let Some(suggested) = self.suggested_prompt() {
+            // This is to be copied, so all of it is passed on.
             words.push_str(&format!(". It suggests this prompt: {suggested}"));
         }
         words
     }
-}
-
-/// `text`, or the beginning of one that is longer than `times` the most.
-fn no_longer(text: &str, times: usize) -> String {
-    let mut told: String = text.chars().take(times * LONGEST_MESSAGE).collect();
-    if told.len() < text.len() {
-        told.push('…');
-    }
-    told
 }
 
 /// What it means that a call failed with `error`. Only where ElevenLabs
@@ -814,7 +834,7 @@ mod tests {
 
     #[test]
     fn a_prompt_that_is_refused_comes_with_the_one_suggested() {
-        let suggested = "An epic rock ballad. ".repeat(50);
+        let suggested = "An epic rock ballad. ".repeat(250);
         let detail = |told: Value| json!({ "detail": told }).to_string();
         let of_an_artist = json!({
             "status": "bad_prompt",
@@ -834,6 +854,12 @@ mod tests {
         let without = detail(json!({ "status": "bad_prompt", "message": "No.", "data": {} }));
         let why = refusal(422, &without).to_string();
         assert!(!why.contains("suggests"), "{why}");
+        // Nobody says what else may be there.
+        for data in [json!("x"), json!(null), json!({ "prompt_suggestion": {} })] {
+            let told = json!({ "status": "bad_prompt", "message": "No.", "data": data });
+            let why = refusal(400, &detail(told)).to_string();
+            assert!(why.ends_with("It says: No."), "{why}");
+        }
     }
 
     /// Core sends what is unavailable or overloaded again, so neither may be

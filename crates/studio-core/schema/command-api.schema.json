@@ -8552,7 +8552,7 @@
         },
         "speech": {
           "$ref": "#/$defs/SpeechLimits",
-          "description": "What it takes of Voices and text, if it speaks. No Voice unless it says\notherwise."
+          "description": "What it takes of Voices, if it speaks, and how much text. No Voice\nunless it says otherwise."
         }
       },
       "type": "object"
@@ -16751,7 +16751,7 @@
       "type": "object"
     },
     "SpeechLimits": {
-      "description": "What an Endpoint that speaks takes. The default is no Voice at all.",
+      "description": "What an Endpoint that speaks takes, and how much text any takes. The default\nis no Voice at all.",
       "properties": {
         "languages": {
           "description": "The languages it speaks, each a tag such as `en` or `pt-BR`. Empty if\nit doesn't say.",

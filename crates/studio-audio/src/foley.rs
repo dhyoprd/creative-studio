@@ -4,10 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use studio_core::{
     Capability, CostClass, ExecCtx, ExecError, Extent, JobRequest, NodeTypeDescriptor, NodeTypeId,
-    NodeVersion, PortDecl, PortType, Values, text_length,
+    NodeVersion, PortDecl, PortType, Values,
 };
 
-use crate::{media_on, words_on};
+use crate::{media_on, text_taken};
 
 /// A generic Job Node for `Capability::VideoToAudio`: the effects and ambience
 /// that go with its `video` input, on its `audio` output, as long as that is.
@@ -42,10 +42,7 @@ pub(crate) fn request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobRequest, 
     if let Some(length) = Extent::of(&video.spec).duration {
         ctx.hold_to_limits(|limits| limits.take_length(length))?;
     }
-    let prompt = words_on("prompt", inputs);
-    if let Some(length) = prompt.map(text_length) {
-        ctx.hold_to_limits(|limits| limits.speech.take_text(length))?;
-    }
+    let prompt = text_taken("prompt", ctx, inputs)?;
     Ok(JobRequest::VideoToAudio {
         video: video.clone(),
         prompt: prompt.map(str::to_owned),

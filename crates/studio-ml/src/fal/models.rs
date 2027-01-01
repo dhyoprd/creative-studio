@@ -77,8 +77,8 @@ pub(super) enum Takes {
         /// The largest picture, in bytes, if fal says.
         largest: Option<u64>,
     },
-    /// A video to go by, as the copy that [`super::depth`] makes, which has no
-    /// sound.
+    /// A video to make a sound for, as the copy of all of it that
+    /// [`super::steady`] makes, which has none.
     Video {
         /// The field of its input that takes the link to it.
         field: &'static str,
@@ -302,7 +302,8 @@ const CHECKED: Date = Date::new(2026, 12, 24).expect("a day in December");
 /// Maps, and the ratings of these.
 const CHECKED_M4: Date = Date::new(2026, 12, 31).expect("a day in December");
 
-/// The day those were read that came with speech, and the ratings of these.
+/// The day those were read that came with speech, music and foley, and the
+/// ratings of these.
 const CHECKED_M5: Date = Date::new(2027, 1, 1).expect("New Year's Day");
 
 /// Z-Image Turbo by Tongyi-MAI.
@@ -1511,6 +1512,7 @@ fn chatterbox_input(request: &JobRequest) -> Result<Value, ProviderError> {
 /// - It doesn't say that nobody sings in what it makes.
 /// - Use: fal's registry has it as "commercial".
 /// - Seed: it takes one, and says nothing of what the same one gives.
+/// - Text: no page says how long it may be.
 ///
 /// Read 2027-01-01.
 fn stable_audio() -> EndpointDescriptor {

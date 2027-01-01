@@ -4,15 +4,13 @@
 
 use std::time::Duration;
 
-use reqwest::Method;
-use reqwest::header::{CONTENT_TYPE, HeaderValue};
 use serde_json::json;
 use studio_core::{
     Capability, Date, Durations, EndpointDescriptor, JobHandle, JobRequest, JobWorkspace, Limits,
     OutputRights, Price, PriceUnit, ProviderError, Rational, UsageTerms, Usd,
 };
 
-use super::{ElevenLabs, KEY, Made, not_made, not_offered};
+use super::{ElevenLabs, not_offered};
 use crate::ELEVENLABS;
 use crate::http::Call;
 
@@ -72,27 +70,12 @@ pub(super) async fn submit(
         "force_instrumental": instrumental,
     });
     if let Some(duration) = duration {
-        let millis = i128::from(duration.num()) * 1000;
         // No shorter than asked for.
-        let millis = millis.div_euclid(i128::from(duration.den()))
-            + i128::from(millis % i128::from(duration.den()) != 0);
+        let millis = (i128::from(duration.num()) * 1000 - 1) / i128::from(duration.den()) + 1;
         body["music_length_ms"] = json!(millis);
     }
-    let key = adapter.key().await.map_err(ProviderError::Failed)?;
-    let call = Call::new(Method::POST, URL)
-        .map_err(|error| not_made(error, ACTION))?
-        .header(CONTENT_TYPE, HeaderValue::from_static("application/json"))
-        .body(body.to_string().into_bytes())
-        .key(KEY, key)
-        .timeout(PATIENCE)
-        .limit(LONGEST_ANSWER)
-        .busy_is_final();
-    let music = adapter.run(&call, ACTION, workspace).await?;
-    let file_name = adapter.save(&music.body, "mp3", workspace).await?;
-    Ok(adapter.done(Made::Sound {
-        file_name,
-        words: Vec::new(),
-    }))
+    let call = |call: Call| call.timeout(PATIENCE).limit(LONGEST_ANSWER);
+    adapter.make_mp3(URL, &body, call, ACTION, workspace).await
 }
 
 /// Music v2.5 by ElevenLabs.
@@ -107,6 +90,7 @@ pub(super) async fn submit(
 /// - Length: "between 3000ms and 600000ms".
 /// - `force_instrumental` "guarantees that the generated song will be
 ///   instrumental".
+/// - Text: no page says how long it may be.
 /// - Quality: rated 999 for music without a voice, 2027-01-01, on
 ///   <https://artificialanalysis.ai/music/leaderboard/instrumental>. What a
 ///   rating comes to is as for fal's Models.

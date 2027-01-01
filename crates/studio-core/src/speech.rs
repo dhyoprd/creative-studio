@@ -34,7 +34,8 @@ pub enum VoiceChoice {
     Character(CharacterId),
 }
 
-/// What an Endpoint that speaks takes. The default is no Voice at all.
+/// What an Endpoint that speaks takes, and how much text any takes. The default
+/// is no Voice at all.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 pub struct SpeechLimits {
     /// The set of its Provider's voices that it speaks in, for a Voice that is
