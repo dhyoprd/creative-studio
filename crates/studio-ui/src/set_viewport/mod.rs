@@ -17,7 +17,7 @@ use egui::{
     Sense, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 use studio_core::{CameraKey, CameraPath, Owner, Project, Rational, ResolvedSet, Shot, ShotId};
-use studio_render::{Eye, Orbit, PieceState, SetView, View};
+use studio_render::{DrawState, Eye, Orbit, SetView, View};
 
 pub(crate) use clip::longest_fed;
 use controls::MoveForm;
@@ -43,6 +43,7 @@ const TURN: f64 = 0.01;
 const OUTSIDE: &str = "Drag the camera's handles to move and turn it. Anywhere else, drag to look \
      around, drag with the right button to move, and scroll to come nearer. With the keyboard: \
      the arrows, with Shift to move, and + and \u{2212}.";
+const UNLIT: &str = "Nothing lights this Set, so it is lit evenly";
 const LENS: &str = "What the camera films, in the project's primary Format";
 
 /// From where the Shot's Set is looked at, and when.
@@ -298,7 +299,7 @@ fn picture(ui: &mut Ui, area: Rect, view: &SetView, screen: &mut Screen, files: 
         Ok(texture) => {
             let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
             ui.painter().image(texture, at, whole, Color32::WHITE);
-            missing(ui, at, screen);
+            notes(ui, at, &view.set, screen);
         }
         Err(error) => {
             let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(area));
@@ -313,21 +314,32 @@ fn undrawn(ui: &mut Ui, error: &dyn std::error::Error) -> Response {
     ui.colored_label(colour, format!("The Set can't be drawn: {error}"))
 }
 
-/// Names each Set Piece that can't be shown, and why, in the picture's corner.
-fn missing(ui: &mut Ui, picture: Rect, screen: &Screen) {
-    let refused = screen.drawn().filter_map(|(placed, state)| match state {
-        PieceState::Refused(why) => Some(format!("{} can't be shown: {why}", placed.piece.name)),
-        PieceState::Waiting | PieceState::Drawn => None,
-    });
+/// Names in the picture's corner what of `set` can't be shown, and why, and says if
+/// nothing lights it.
+fn notes(ui: &mut Ui, picture: Rect, set: &ResolvedSet, screen: &Screen) {
+    let refused = |what: &str, state: &DrawState| match state {
+        DrawState::Refused(why) => Some(format!("{what} can't be shown: {why}")),
+        DrawState::Waiting | DrawState::Drawn => None,
+    };
+    let pieces = screen.drawn();
+    let pieces = pieces.filter_map(|(placed, state)| refused(&placed.piece.name, state));
+    let environment = screen.environment();
+    let environment = environment.and_then(|state| refused("The environment", state));
     let room = picture.shrink(ui.spacing().item_spacing.x);
     let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(room));
     inside.shrink_clip_rect(room);
-    for line in refused {
-        let colour = legible::error(inside.visuals());
+    let mut note = |line: &str, colour| {
         let behind = inside.visuals().panel_fill;
         let text = RichText::new(line).color(colour).background_color(behind);
         // The pointer works the view here as everywhere else.
         inside.add(egui::Label::new(text).selectable(false));
+    };
+    for line in pieces.chain(environment) {
+        note(&line, legible::error(ui.visuals()));
+    }
+    // Without anything in it there is nothing to light.
+    if !set.is_lit() && !set.set_pieces.is_empty() {
+        note(UNLIT, ui.visuals().text_color());
     }
 }
 

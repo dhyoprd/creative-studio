@@ -55,7 +55,7 @@ _Avoid_: prop, instance, object, placement
 
 **Environment**:
 What surrounds a Location and lights it from all sides: one flat colour, or an image Asset of all directions. It is no Set Item, and a Shot can hide it.
-_Avoid_: HDRI, panorama, skybox, backdrop
+_Avoid_: HDRI, skybox, backdrop; panorama (right for the image itself, not for what surrounds the Location)
 
 **Set Item**:
 Anything that a Location or a Set holds and that a Shot can hide if it inherits it: a Set Piece or a light.

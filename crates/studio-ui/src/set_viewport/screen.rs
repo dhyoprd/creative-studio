@@ -3,16 +3,19 @@
 //! one.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use eframe::egui_wgpu::{RenderState, wgpu};
 use egui::TextureId;
-use studio_core::{BlobHash, ResolvedSetPiece};
-use studio_render::{PieceState, RenderError, SetRenderer, SetView};
+use studio_core::{BlobHash, MediaReader, ResolvedSetPiece};
+use studio_render::{DrawState, RenderError, SetRenderer, SetView};
 
 /// The hold on the renderer, and on egui for the texture it draws into.
 pub(crate) struct Screen {
     /// `None` where egui has no GPU renderer of its own to register with.
     render_state: Option<RenderState>,
+    /// Reads the pictures of environments.
+    media: Arc<dyn MediaReader>,
     /// Made when a Set is first shown.
     renderer: Option<SetRenderer>,
     registered: Option<(TextureId, wgpu::Texture)>,
@@ -21,9 +24,10 @@ pub(crate) struct Screen {
 }
 
 impl Screen {
-    pub(crate) fn new(render_state: Option<RenderState>) -> Screen {
+    pub(crate) fn new(render_state: Option<RenderState>, media: Arc<dyn MediaReader>) -> Screen {
         Screen {
             render_state,
+            media,
             renderer: None,
             registered: None,
             is_shown: false,
@@ -49,7 +53,8 @@ impl Screen {
             Some(renderer) => renderer,
             none => {
                 let ctx = ctx.clone();
-                none.insert(SetRenderer::new(move || ctx.request_repaint())?)
+                let media = self.media.clone();
+                none.insert(SetRenderer::new(media, move || ctx.request_repaint())?)
             }
         };
         let texture = renderer.draw(view, size, file)?;
@@ -73,8 +78,14 @@ impl Screen {
     }
 
     /// The Set Pieces in the last picture, and what is to be seen of each.
-    pub(super) fn drawn(&self) -> impl Iterator<Item = (&ResolvedSetPiece, &PieceState)> {
+    pub(super) fn drawn(&self) -> impl Iterator<Item = (&ResolvedSetPiece, &DrawState)> {
         self.renderer.iter().flat_map(SetRenderer::drawn)
+    }
+
+    /// What is to be seen of the picture of the environment in the last picture, if
+    /// it has one.
+    pub(super) fn environment(&self) -> Option<&DrawState> {
+        self.renderer.as_ref()?.environment()
     }
 
     /// Keeps nothing of the picture on the GPU if it wasn't in this frame.

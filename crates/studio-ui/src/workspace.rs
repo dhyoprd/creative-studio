@@ -12,9 +12,9 @@ use egui::{Key, KeyboardShortcut, Modifiers, RichText, TextStyle};
 use egui_tiles::{Behavior, SimplificationOptions, TileId, UiResponse};
 use studio_core::api::{Command, EngineEvent, Event, Reply, Request};
 use studio_core::{
-    Capability, ClipId, DriftSource, EndpointId, Engine, Error, FrameStreamId, ModelState, NodeId,
-    NodeTypeDescriptor, Owner, PlaybackSource, Project, ProjectId, Rational, Revision,
-    RoutingPolicy, RunAcceptance, ShotId, SimpleShape, Timestamp,
+    Capability, ClipId, DriftSource, EndpointId, Engine, Error, FrameStreamId, MediaReader,
+    ModelState, NodeId, NodeTypeDescriptor, Owner, PlaybackSource, Project, ProjectId, Rational,
+    Revision, RoutingPolicy, RunAcceptance, ShotId, SimpleShape, Timestamp,
 };
 use studio_render::TextureRegistry;
 
@@ -262,11 +262,13 @@ pub struct Workspace {
 
 impl Workspace {
     /// The workspace as this user last left it, a client of `engine`, whose
-    /// previews are shown from `previews` (ADR-0011).
+    /// previews are shown from `previews` (ADR-0011). `media` reads the pictures
+    /// that this window draws with by itself.
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         engine: Engine,
         previews: Arc<TextureRegistry>,
+        media: Arc<dyn MediaReader>,
         dialogs: Box<dyn Dialogs>,
     ) -> Workspace {
         fonts::install(&cc.egui_ctx);
@@ -301,7 +303,7 @@ impl Workspace {
             selection: Selection::Nothing,
             timeline_focused: false,
             viewport: Viewport::new(previews, cc.wgpu_render_state.clone(), &cc.egui_ctx),
-            screen: Screen::new(cc.wgpu_render_state.clone()),
+            screen: Screen::new(cc.wgpu_render_state.clone(), media),
             notice: None,
             new_project: None,
             settings: Settings::new(),

@@ -31,7 +31,7 @@ impl View {
     pub fn through(camera: &Camera, format: Format) -> View {
         let focal_length = camera.focal_length.value();
         View {
-            at: camera.position.map(Millionths::value),
+            at: values(camera.position),
             axes: camera.axes(),
             half: camera.framed(format).map(|side| side / 2.0 / focal_length),
             near: LENS_REACH.0,
@@ -88,6 +88,17 @@ impl View {
         (clip[2] >= 0.0).then(|| [clip[0] / clip[3], clip[1] / clip[3]])
     }
 
+    /// From the eye to the middle of the picture, 1 away, and from there to its right
+    /// and its upper edge.
+    pub(crate) fn towards(&self) -> [[f64; 3]; 3] {
+        let [right, up, back] = self.axes;
+        [
+            back.map(|part| -part),
+            right.map(|part| part * self.half[0]),
+            up.map(|part| part * self.half[1]),
+        ]
+    }
+
     /// Half of what is seen `distance` away, across and up, in metres.
     pub(crate) fn half_at(&self, distance: f64) -> [f64; 2] {
         self.half.map(|half| half * distance)
@@ -96,7 +107,7 @@ impl View {
     /// How far `point` is from the eye.
     pub(crate) fn distance(&self, point: [f64; 3]) -> f64 {
         let away = [0, 1, 2].map(|i| point[i] - self.at[i]);
-        dot(away, away).sqrt()
+        length(away)
     }
 }
 
@@ -190,6 +201,21 @@ pub(crate) fn after(matrix: &Matrix, other: &Matrix) -> Matrix {
 
 pub(crate) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+pub(crate) fn length(vector: [f64; 3]) -> f64 {
+    dot(vector, vector).sqrt()
+}
+
+/// `vector` with a length of 1.
+pub(crate) fn unit(vector: [f64; 3]) -> [f64; 3] {
+    let length = length(vector);
+    vector.map(|x| x / length)
+}
+
+/// The numbers that a Set keeps of a place, a direction or a colour.
+pub(crate) fn values(numbers: [Millionths; 3]) -> [f64; 3] {
+    numbers.map(Millionths::value)
 }
 
 pub(crate) fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {

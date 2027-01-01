@@ -25,19 +25,19 @@ struct Material {
     offsets: array<vec4<f32>, 5>,
 }
 
-@group(0) @binding(0) var<uniform> eye: Eye;
+@group(1) @binding(0) var<uniform> eye: Eye;
 
-@group(1) @binding(0) var<uniform> material: Material;
-@group(1) @binding(1) var color_picture: texture_2d<f32>;
-@group(1) @binding(2) var color_sampler: sampler;
-@group(1) @binding(3) var metallic_roughness_picture: texture_2d<f32>;
-@group(1) @binding(4) var metallic_roughness_sampler: sampler;
-@group(1) @binding(5) var bumps_picture: texture_2d<f32>;
-@group(1) @binding(6) var bumps_sampler: sampler;
-@group(1) @binding(7) var occlusion_picture: texture_2d<f32>;
-@group(1) @binding(8) var occlusion_sampler: sampler;
-@group(1) @binding(9) var emissive_picture: texture_2d<f32>;
-@group(1) @binding(10) var emissive_sampler: sampler;
+@group(2) @binding(0) var<uniform> material: Material;
+@group(2) @binding(1) var color_picture: texture_2d<f32>;
+@group(2) @binding(2) var color_sampler: sampler;
+@group(2) @binding(3) var metallic_roughness_picture: texture_2d<f32>;
+@group(2) @binding(4) var metallic_roughness_sampler: sampler;
+@group(2) @binding(5) var bumps_picture: texture_2d<f32>;
+@group(2) @binding(6) var bumps_sampler: sampler;
+@group(2) @binding(7) var occlusion_picture: texture_2d<f32>;
+@group(2) @binding(8) var occlusion_sampler: sampler;
+@group(2) @binding(9) var emissive_picture: texture_2d<f32>;
+@group(2) @binding(10) var emissive_sampler: sampler;
 
 struct Corner {
     @location(0) position: vec3<f32>,
@@ -143,28 +143,64 @@ fn mirrored_share(roughness: f32, facing: f32) -> vec2<f32> {
     return vec2<f32>(-1.04, 1.04) * a + r.zw;
 }
 
-// What a surface gives back of the light around it: `irradiance` from the side it
-// faces, and `mirrored` from where it mirrors. None is lost, however often it
-// bounces about in the roughness (Fdez-Aguera 2019).
-fn lit_around(
+// What gives back light, at one point.
+struct Surface {
     color: vec3<f32>,
     metallic: f32,
     roughness: f32,
-    facing: f32,
-    irradiance: vec3<f32>,
-    mirrored: vec3<f32>,
-) -> vec3<f32> {
-    let head_on = mix(vec3<f32>(0.04), color, metallic);
-    let share = mirrored_share(roughness, facing);
+    // What it mirrors when it is seen head-on.
+    head_on: vec3<f32>,
+    // Where it is from the eye, which way it faces, and the way back to the eye.
+    at: vec3<f32>,
+    normal: vec3<f32>,
+    away: vec3<f32>,
+}
+
+// What a surface gives back of the light around it: `irradiance` from the side it
+// faces, and `mirrored` from where it mirrors. None is lost, however often it
+// bounces about in the roughness (Fdez-Aguera 2019).
+fn lit_around(surface: Surface, irradiance: vec3<f32>, mirrored: vec3<f32>) -> vec3<f32> {
+    let head_on = surface.head_on;
+    let facing = clamp(dot(surface.normal, surface.away), 0.0, 1.0);
+    let share = mirrored_share(surface.roughness, facing);
     let once = head_on * share.x + share.y;
     let lost = 1.0 - (share.x + share.y);
     let average = head_on + (1.0 - head_on) / 21.0;
     let again = once * average / (1.0 - lost * average) * lost;
-    let spread = color * (1.0 - metallic) * (1.0 - once - again);
+    let spread = surface.color * (1.0 - surface.metallic) * (1.0 - once - again);
     return once * mirrored + (again + spread) * irradiance;
 }
 
-// Linear light, and how solid it is. Lit evenly from all sides by 1.
+// What a surface gives back of one light.
+fn lit_by(light: Light, surface: Surface) -> vec3<f32> {
+    let normal = surface.normal;
+    let away = surface.away;
+    let from_light = surface.at - light.position;
+    let squared = max(dot(from_light, from_light), 1e-8);
+    let along = select(light.direction, from_light * inverseSqrt(squared), light.is_somewhere > 0.5);
+    let nearness = select(1.0, 1.0 / squared, light.is_somewhere > 0.5);
+    let towards = -along;
+    let falls = dot(normal, towards);
+    let seen = max(dot(normal, away), 1e-4);
+    if falls <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    let cone = clamp(dot(along, light.direction) * light.fades + light.fades_from, 0.0, 1.0);
+    // A perfect mirror would show a light that has no size as nothing at all.
+    let alpha = max(surface.roughness * surface.roughness, 0.002);
+    let between = normalize(towards + away);
+    let head_on = surface.head_on;
+    let slant = 1.0 - clamp(dot(away, between), 0.0, 1.0);
+    let share = head_on + (1.0 - head_on) * pow(slant, 5.0);
+    let square = alpha * alpha;
+    let hidden = falls * sqrt(seen * seen * (1.0 - square) + square)
+        + seen * sqrt(falls * falls * (1.0 - square) + square);
+    let mirrors = share * spread(alpha, clamp(dot(normal, between), 0.0, 1.0)) * 0.5 / hidden;
+    let scatters = (1.0 - share) * surface.color * (1.0 - surface.metallic) / PI;
+    return (mirrors + scatters) * falls * light.color * nearness * cone * cone;
+}
+
+// Linear light, and how solid it is.
 @fragment
 fn paint(in: Drawn, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
     let covered = textureSample(color_picture, color_sampler, laid(0u, in.uvs));
@@ -184,11 +220,17 @@ fn paint(in: Drawn, @builtin(front_facing) is_front: bool) -> @location(0) vec4<
     // A mirror turns front and back.
     let side = select(-1.0, 1.0, is_front == (in.mirrors > 0.0));
     let normal = bumpy * side;
-    let facing = clamp(dot(normal, -normalize(in.at)), 0.0, 1.0);
+    let away = -normalize(in.at);
     let metallic = clamp(material.metallic * metallic_roughness.b, 0.0, 1.0);
     let roughness = clamp(material.roughness * metallic_roughness.g, 0.0, 1.0);
-    let even = vec3<f32>(1.0);
-    let around = lit_around(color.rgb, metallic, roughness, facing, even, even);
-    let light = around * mix(1.0, shaded, material.occlusion);
-    return vec4<f32>(light + material.emissive * emitted, alpha);
+    let fallen = light_fallen(normal);
+    let mirrors = light_mirrored(reflect(-away, normal), roughness);
+    let head_on = mix(vec3<f32>(0.04), color.rgb, metallic);
+    let surface = Surface(color.rgb, metallic, roughness, head_on, in.at, normal, away);
+    let around = lit_around(surface, fallen, mirrors);
+    var light = around * mix(1.0, shaded, material.occlusion) + material.emissive * emitted;
+    for (var i = 0u; i < u32(surroundings.lights); i++) {
+        light += lit_by(lights[i], surface);
+    }
+    return vec4<f32>(min(light, vec3<f32>(BRIGHTEST)), alpha);
 }

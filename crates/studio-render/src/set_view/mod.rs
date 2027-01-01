@@ -10,16 +10,18 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use studio_core::{
-    BlobHash, ColorMeta, ColorRange, Format, Frame, MediaSpec, PixelFormat, Rational, ResolvedSet,
-    ResolvedSetPiece,
+    BlobHash, ColorMeta, ColorRange, Format, Frame, MediaReader, MediaSpec, PixelFormat, Rational,
+    ResolvedSet, ResolvedSetPiece,
 };
 
 use crate::compositor::{CANVAS, check_size, extent};
 use crate::display::{Display, canvas_texture, display_texture};
+use crate::light::Lighting;
 use crate::meshes::{MeshRenderer, Placed};
 use crate::preview::read_pixels;
 use crate::renderer::{Gpu, RenderError};
-use crate::uploads::{State, Wake};
+use crate::sky::{Sky, SkyMaker};
+use crate::uploads::{State, Uploads, Wake};
 use crate::view::{Orbit, View, after};
 use drawing::Drawing;
 use place::{bounds, placed};
@@ -36,6 +38,9 @@ const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SAMPLES: u32 = 4;
 /// How far the grid is seen, in metres.
 const GRID_SEEN: f32 = 40.0;
+/// How much of the GPU's memory panoramas may take, in bytes, as long as they aren't
+/// all shown at once.
+const MAX_SKIES: u64 = 1 << 28;
 
 /// From where a Set is looked at.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -74,18 +79,22 @@ impl SetView {
             drawing.path(&self.set.camera);
             drawing.keys(&self.set.camera, self.time, view);
             drawing.camera(&self.set.camera.at(self.time), self.format);
+            for light in &self.set.lights {
+                drawing.light(light, view);
+            }
         }
         drawing
     }
 }
 
-/// What is to be seen of a Set Piece in a picture.
+/// What is to be seen of something in a picture that is read from an Asset.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PieceState {
-    /// Its box, until its Asset is read.
+pub enum DrawState {
+    /// Nothing yet, but the box of a Set Piece, until its Asset is read.
     Waiting,
     Drawn,
-    /// Its box, as its Asset can't be drawn, for this reason.
+    /// The same, as its Asset can't be shown, for this reason. It may be tried
+    /// again.
     Refused(String),
 }
 
@@ -102,7 +111,10 @@ pub struct SetRenderer {
     faint_lines: wgpu::RenderPipeline,
     solids: wgpu::RenderPipeline,
     eye: wgpu::BindGroupLayout,
+    lighting: Lighting,
     meshes: MeshRenderer,
+    /// The pictures of environments, by their bytes.
+    skies: Arc<Uploads<Sky>>,
     /// Told when an Asset was read that a picture had to do without.
     wake: Wake,
     targets: Option<Targets>,
@@ -113,9 +125,16 @@ pub struct SetRenderer {
 struct Drawn {
     view: SetView,
     /// Of each Set Piece in the view, in the same order.
-    pieces: Vec<PieceState>,
+    pieces: Vec<DrawState>,
+    environment: Option<DrawState>,
     /// Kept for as long as they are shown.
-    _meshes: Vec<Placed>,
+    _held: Held,
+}
+
+/// What of a Set is on the GPU for a picture.
+struct Held {
+    meshes: Vec<Placed>,
+    sky: Option<Arc<Sky>>,
 }
 
 /// What a picture of one size is drawn into.
@@ -127,9 +146,13 @@ struct Targets {
 }
 
 impl SetRenderer {
-    /// `wake` is called, on a thread of its own, whenever a picture that had to do
-    /// without an Asset can be drawn again with it.
-    pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Result<SetRenderer, RenderError> {
+    /// `media` reads the pictures of environments. `wake` is called, on a thread of
+    /// its own, whenever a picture that had to do without an Asset can be drawn
+    /// again with it.
+    pub fn new(
+        media: Arc<dyn MediaReader>,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Result<SetRenderer, RenderError> {
         let gpu = Gpu::shared(None)?;
         let device = &gpu.device;
         let shader = device.create_shader_module(wgpu::include_wgsl!("set.wgsl"));
@@ -197,9 +220,13 @@ impl SetRenderer {
             wgpu::VertexStepMode::Vertex,
             &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3],
         );
+        let lighting = Lighting::new(&gpu, SAMPLES, DEPTH);
+        let skies = SkyMaker::new(gpu.clone());
         Ok(SetRenderer {
             display: Display::new(device),
-            meshes: MeshRenderer::new(&gpu, SAMPLES, DEPTH),
+            meshes: MeshRenderer::new(&gpu, &lighting, SAMPLES, DEPTH),
+            skies: Uploads::new(MAX_SKIES, move |file| skies.read(&*media, file)),
+            lighting,
             wake: Arc::new(wake),
             lines: lines(true),
             faint_lines: lines(false),
@@ -229,22 +256,27 @@ impl SetRenderer {
             self.drawn = None;
         }
         let targets = self.targets.as_ref().expect("they were just made");
-        let (pieces, meshes) = self.pieces(shown, file);
-        let is_drawn = |drawn: &Drawn| drawn.view == *shown && drawn.pieces == pieces;
+        let (pieces, meshes) = self.pieces(shown, &file);
+        let (environment, sky) = self.environment_of(shown, &file);
+        let is_drawn = |drawn: &Drawn| {
+            drawn.view == *shown && drawn.pieces == pieces && drawn.environment == environment
+        };
         if !self.drawn.as_ref().is_some_and(is_drawn) {
-            self.paint(shown, &pieces, &meshes, targets);
+            let held = Held { meshes, sky };
+            self.paint(shown, &pieces, &held, targets);
             self.drawn = Some(Drawn {
                 view: shown.clone(),
                 pieces,
-                _meshes: meshes,
+                environment,
+                _held: held,
             });
-            self.gpu.meshes.make_room();
+            self.make_room();
         }
         Ok(&targets.texture)
     }
 
     /// The Set Pieces in the last picture, and what is to be seen of each.
-    pub fn drawn(&self) -> impl Iterator<Item = (&ResolvedSetPiece, &PieceState)> {
+    pub fn drawn(&self) -> impl Iterator<Item = (&ResolvedSetPiece, &DrawState)> {
         let drawn = self.drawn.iter();
         drawn.flat_map(|drawn| drawn.view.set.set_pieces.iter().zip(&drawn.pieces))
     }
@@ -252,8 +284,33 @@ impl SetRenderer {
     /// Forgets the last picture, as nobody looks at it, and holds nothing for it.
     pub fn clear(&mut self) {
         if self.drawn.take().is_some() {
-            self.gpu.meshes.make_room();
+            self.make_room();
         }
+    }
+
+    fn make_room(&self) {
+        self.gpu.meshes.make_room();
+        self.skies.make_room();
+    }
+
+    /// What is to be seen of the picture of the environment in the last picture, if
+    /// it has one.
+    pub fn environment(&self) -> Option<&DrawState> {
+        self.drawn.as_ref()?.environment.as_ref()
+    }
+
+    /// What there is now of the picture of the environment of `shown`, if it has one.
+    fn environment_of(
+        &self,
+        shown: &SetView,
+        file: impl Fn(&BlobHash) -> Option<Result<PathBuf, String>>,
+    ) -> (Option<DrawState>, Option<Arc<Sky>>) {
+        let environment = shown.set.environment.as_ref();
+        let Some(media) = environment.and_then(|environment| environment.media.as_ref()) else {
+            return (None, None);
+        };
+        let (state, sky) = look(&self.skies, media.blob, file(&media.blob), &self.wake);
+        (Some(state), sky)
     }
 
     /// What can be drawn now of each Set Piece of `shown`, and the meshes of those
@@ -262,26 +319,17 @@ impl SetRenderer {
         &self,
         shown: &SetView,
         file: impl Fn(&BlobHash) -> Option<Result<PathBuf, String>>,
-    ) -> (Vec<PieceState>, Vec<Placed>) {
+    ) -> (Vec<DrawState>, Vec<Placed>) {
         let mut meshes = Vec::new();
         let pieces = shown.set.set_pieces.iter().map(|piece| {
-            let blob = piece.media.blob;
-            match (&piece.media.spec, file(&blob)) {
-                (MediaSpec::Splat(_), _) => {
-                    PieceState::Refused("splats can't be shown yet".to_owned())
-                }
-                (_, None) => PieceState::Waiting,
-                (_, Some(Err(why))) => PieceState::Refused(why),
-                (_, Some(Ok(file))) => match self.gpu.meshes.look(blob, &file, &self.wake) {
-                    State::Waiting => PieceState::Waiting,
-                    State::Refused(why) => PieceState::Refused(why.to_string()),
-                    State::Ready(mesh) => {
-                        let place = placed(piece);
-                        meshes.push(Placed { mesh, place });
-                        PieceState::Drawn
-                    }
-                },
+            if let MediaSpec::Splat(_) = piece.media.spec {
+                return DrawState::Refused("splats can't be shown yet".to_owned());
             }
+            let blob = piece.media.blob;
+            let (state, mesh) = look(&self.gpu.meshes, blob, file(&blob), &self.wake);
+            let place = placed(piece);
+            meshes.extend(mesh.map(|mesh| Placed { mesh, place }));
+            state
         });
         (pieces.collect(), meshes)
     }
@@ -303,18 +351,20 @@ impl SetRenderer {
         })
     }
 
-    fn paint(&self, shown: &SetView, pieces: &[PieceState], meshes: &[Placed], targets: &Targets) {
+    fn paint(&self, shown: &SetView, pieces: &[DrawState], held: &Held, targets: &Targets) {
         let Gpu { device, queue, .. } = &*self.gpu;
         let (width, height) = (targets.texture.width(), targets.texture.height());
         let view = shown.view(f64::from(width) / f64::from(height));
         let mut drawing = shown.drawing(&view);
         for (piece, state) in shown.set.set_pieces.iter().zip(pieces) {
-            if *state != PieceState::Drawn {
-                let is_refused = *state != PieceState::Waiting;
+            if *state != DrawState::Drawn {
+                let is_refused = *state != DrawState::Waiting;
                 drawing.stand_in(bounds(piece), &placed(piece), is_refused);
             }
         }
-        let meshes = self.meshes.prepare(&self.gpu, &view, meshes);
+        let sky = held.sky.as_deref();
+        let lit = (self.lighting).prepare(&self.gpu, &shown.set, sky, &view, height);
+        let meshes = (self.meshes).prepare(&self.gpu, &view, &held.meshes, &lit);
 
         let to_clip = after(&view.to_clip(), &view.to_eye());
         let middle = drawing.middle.map(|x| x as f32);
@@ -371,6 +421,8 @@ impl SetRenderer {
             pass.set_pipeline(&self.solids);
             pass.set_vertex_buffer(0, corners.slice(..));
             pass.draw(0..drawing.corners.len() as u32, 0..1);
+            self.lighting.draw_behind(&mut pass, &lit);
+            pass.set_bind_group(0, &eye, &[]);
             pass.set_vertex_buffer(0, lines.slice(..));
             pass.set_pipeline(&self.faint_lines);
             pass.draw(0..6, 0..faint);
@@ -382,6 +434,25 @@ impl SetRenderer {
         self.display
             .tonemap(&self.gpu, &mut encoder, &targets.canvas, &target);
         queue.submit([encoder.finish()]);
+    }
+}
+
+/// What `uploads` has of `blob`, whose bytes are where `file` says, and how that
+/// shows.
+fn look<T: Send + Sync + 'static>(
+    uploads: &Arc<Uploads<T>>,
+    blob: BlobHash,
+    file: Option<Result<PathBuf, String>>,
+    wake: &Wake,
+) -> (DrawState, Option<Arc<T>>) {
+    match file {
+        None => (DrawState::Waiting, None),
+        Some(Err(why)) => (DrawState::Refused(why), None),
+        Some(Ok(file)) => match uploads.look(blob, &file, wake) {
+            State::Waiting => (DrawState::Waiting, None),
+            State::Refused(why) => (DrawState::Refused(why.to_string()), None),
+            State::Ready(upload) => (DrawState::Drawn, Some(upload)),
+        },
     }
 }
 

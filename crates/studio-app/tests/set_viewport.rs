@@ -1,4 +1,4 @@
-//! Tickets #192 to #194 and #334: the Set Viewport shows the selected Shot's virtual camera
+//! Tickets #192 to #194, #334 and #335: the Set Viewport shows the selected Shot's virtual camera
 //! from outside or through the lens, over a strip of Shot-local time. Looking
 //! is no change: nothing of it reaches the engine. In the view from outside the
 //! pointer moves and turns the camera itself, and on the strip its keys.
@@ -11,8 +11,9 @@ use egui::{Key, Modifiers, Pos2, Rect, vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use studio_core::api::{Command, Reply};
 use studio_core::{
-    AssetId, Camera, CameraKey, CameraMove, CameraPath, Millionths, MoveDirection, ProjectId,
-    Rational, SetHolder, ShotId, SimpleShape, Transform,
+    AssetId, Camera, CameraKey, CameraMove, CameraPath, Color, Environment, EnvironmentKind,
+    LightKind, LightSettings, Millionths, MoveDirection, ProjectId, Rational, SetHolder, ShotId,
+    SimpleShape, Transform,
 };
 use studio_render::{Orbit, View};
 
@@ -663,4 +664,87 @@ fn what_cannot_be_drawn_is_named_with_the_reason() {
     let area = ui.rect(OUTSIDE);
     let before = of_the_person(&mut ui, area);
     assert!(before > 0);
+}
+
+const UNLIT: &str = "Nothing lights this Set, so it is lit evenly";
+
+#[test]
+fn it_is_said_when_nothing_lights_a_set() {
+    let (mut ui, project, shot) = open();
+    // There is nothing to be lit yet.
+    assert!(!ui.has(UNLIT));
+    let cube = add_shape(&ui, project, SimpleShape::Box);
+    place(&mut ui, project, shot, cube, 3.0);
+    assert!(ui.has(UNLIT));
+
+    let number = |value| Millionths::new(value).unwrap();
+    let light = Command::PlaceLight {
+        project,
+        holder: SetHolder::Shot(shot),
+        name: None,
+        settings: LightSettings {
+            kind: LightKind::Directional {
+                direction: [0.0, -1.0, 0.0].map(number),
+            },
+            color: Color::WHITE,
+            brightness: Millionths::ONE,
+        },
+    };
+    ui.root.send(light).unwrap();
+    ui.settle();
+    assert!(!ui.has(UNLIT));
+}
+
+/// A panorama that is as bright everywhere, in the Radiance format.
+fn panorama(rgbe: [u8; 4]) -> Vec<u8> {
+    let mut file = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 2 +X 4\n".to_vec();
+    file.extend(rgbe.repeat(8));
+    file
+}
+
+#[test]
+fn the_environment_of_a_location_is_seen_around_its_shots() {
+    let (mut ui, project, shot) = open();
+    let scene = ui.root.create_scene(project, "Harbour").unwrap();
+    let move_shot = Command::MoveShot {
+        project,
+        shot,
+        scene: Some(scene),
+        index: None,
+    };
+    ui.root.apply(move_shot).unwrap();
+    let file = ui.root.bundles().join("sky.hdr");
+    // A light of 0.25, 0.5 and 2, of which a screen shows 1.
+    std::fs::write(&file, panorama([16, 32, 128, 130])).unwrap();
+    let asset = ui.root.import(project, file);
+    let environment = Some(Environment {
+        kind: EnvironmentKind::Picture {
+            asset,
+            turn: Millionths::ZERO,
+        },
+        brightness: Millionths::ONE,
+    });
+    let set = Command::SetEnvironment {
+        project,
+        scene,
+        environment,
+    };
+    ui.root.send(set).unwrap();
+    ui.settle();
+
+    // High above where the camera and the person are.
+    let area = ui.rect(OUTSIDE);
+    let sky = area.left_top() + vec2(20.0, 20.0);
+    let is_sky = |ui: &mut UiHarness| {
+        let frame = ui.harness.render().expect("a rendered frame");
+        let at = (sky.to_vec2() * ui.harness.ctx.pixels_per_point()).round();
+        let [r, g, b, _] = frame.get_pixel(at.x as u32, at.y as u32).0;
+        r.abs_diff(137) < 4 && g.abs_diff(188) < 4 && b == 255
+    };
+    ui.wait_until("the sky", is_sky);
+
+    let hide = Command::HideEnvironment { project, shot };
+    ui.root.send(hide).unwrap();
+    ui.settle();
+    assert!(!is_sky(&mut ui));
 }

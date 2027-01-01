@@ -4,7 +4,10 @@
 
 mod common;
 
+use std::sync::Arc;
+
 use common::framings;
+use common::panorama::Panoramas;
 use studio_core::{
     Camera, CameraKey, CameraPath, Format, Frame, Millionths, Rational, ResolvedSet,
 };
@@ -89,7 +92,7 @@ const KNEE: [f64; 3] = [0.10, 0.5, 0.07];
 
 #[test]
 fn the_lens_view_shows_the_person_where_the_camera_has_them() {
-    let mut renderer = SetRenderer::new(|| ()).unwrap();
+    let mut renderer = SetRenderer::new(Arc::new(Panoramas), || ()).unwrap();
     for (width, height) in [(320, 180), (180, 320), (200, 200)] {
         let view = lens(CameraPath::default(), format(width, height));
         let frame = drawn(&mut renderer, &view, (width, height));
@@ -117,7 +120,7 @@ fn the_lens_view_follows_the_camera_through_time() {
         },
     };
     let camera = CameraPath::new(vec![key(0, 0.0), key(2, 20.0)]).unwrap();
-    let mut renderer = SetRenderer::new(|| ()).unwrap();
+    let mut renderer = SetRenderer::new(Arc::new(Panoramas), || ()).unwrap();
     let mut view = lens(camera.clone(), format(320, 180));
     let mut person_at = |time| {
         view.time = time;
@@ -157,7 +160,7 @@ fn the_view_from_outside_has_the_camera_its_path_and_its_keys() {
         key(2, [2.0, 1.5, 3.0]),
     ]);
     let camera = camera.unwrap();
-    let mut renderer = SetRenderer::new(|| ()).unwrap();
+    let mut renderer = SetRenderer::new(Arc::new(Panoramas), || ()).unwrap();
     let (width, height) = (480, 360);
     let mut view = SetView {
         set: ResolvedSet {
@@ -192,7 +195,7 @@ fn the_view_from_outside_has_the_camera_its_path_and_its_keys() {
 
 #[test]
 fn what_is_drawn_again_unchanged_stays_the_same_texture() {
-    let mut renderer = SetRenderer::new(|| ()).unwrap();
+    let mut renderer = SetRenderer::new(Arc::new(Panoramas), || ()).unwrap();
     let view = lens(CameraPath::default(), format(64, 64));
     let first = renderer.draw(&view, (64, 64), |_| None).unwrap().clone();
     assert!(*renderer.draw(&view, (64, 64), |_| None).unwrap() == first);
