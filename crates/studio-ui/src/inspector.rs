@@ -25,12 +25,14 @@ use crate::drafts::{Drafts, Entry};
 use crate::drift::{self, Scores};
 use crate::legible::aside;
 use crate::node_graph::type_title;
+use crate::portraits::Portraits;
 use crate::rows::action;
 use crate::selection::Selection;
 use crate::terms;
 use crate::words::kind;
-use crate::{Panel, set_viewport, timeline};
+use crate::{Panel, set_parts, set_viewport, timeline};
 
+mod asset;
 mod camera;
 mod cast;
 mod clip;
@@ -127,7 +129,7 @@ pub(crate) struct Outcome {
     pub(crate) timeline: Vec<timeline::Edit>,
     /// A change to the Shot's virtual camera.
     pub(crate) camera: Option<set_viewport::Edit>,
-    /// A change of what is in the Shot's Set.
+    /// A change of what is in the Shot's Set, or of how a 3D Asset is in all.
     pub(crate) arrange: Option<Command>,
     /// The user wants the project's settings, where its Routing Policy is.
     pub(crate) project_settings: bool,
@@ -219,6 +221,7 @@ impl InspectorPanel {
         selection: Selection,
         shown: Shown<'_>,
         scores: &mut Scores,
+        portraits: &mut Portraits<'_>,
     ) -> Outcome {
         let mut out = Outcome::default();
         let clip = selection.clip_in(project);
@@ -233,6 +236,10 @@ impl InspectorPanel {
                     if let Selection::InSet { shot, part } = selection {
                         self.in_set(ui, project, (shot, part), shown, &mut out);
                         ui.separator();
+                        if let Some(asset) = set_parts::asset_of(project, shot, part) {
+                            self.three_d_asset(ui, asset, shown, portraits, &mut out);
+                            ui.separator();
+                        }
                     }
                     takes(ui, project, owned, scores, &mut out);
                 });
@@ -245,6 +252,11 @@ impl InspectorPanel {
                 None if let Some(track) = selection.track_in(project) => {
                     egui::ScrollArea::vertical()
                         .show(ui, |ui| self.track(ui, project, track, &mut out));
+                }
+                None if let Some(asset) = selection.asset_in(project) => {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        self.three_d_asset(ui, asset, shown, portraits, &mut out);
+                    });
                 }
                 None => {
                     ui.centered_and_justified(|ui| ui.heading(Panel::Inspector.empty_heading()));

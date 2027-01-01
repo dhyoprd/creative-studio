@@ -30,7 +30,7 @@ pub(crate) use clip::longest_fed;
 use controls::MoveForm;
 use edit::Change;
 pub(crate) use edit::Edit;
-use files::Files;
+pub(crate) use files::Files;
 use gizmo::{Grip, Handled, Handles, Movable, Move};
 use list::{Asked, ItemList, Put, Shown};
 pub(crate) use screen::Screen;

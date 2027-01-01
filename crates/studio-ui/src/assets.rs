@@ -6,16 +6,19 @@
 //! this module: a panel that takes Assets asks [`drop_target`] for the one
 //! let go over it.
 
-use egui::{Align, Layout, RichText, Sense, Ui, UiBuilder, vec2};
+use egui::{Align, Layout, RichText, Role, Sense, TextStyle, Ui, UiBuilder, WidgetInfo, vec2};
 use studio_core::{
     Asset, AssetId, BoundingBox, DriftSource, MediaKind, MediaSpec, NodeTypeDescriptor, NodeTypeId,
     Project, Rational, SimpleShape, SplatSpec, VideoSound,
 };
+use studio_render::Portrait;
 
 use crate::Panel;
 use crate::drift::{self, Scores};
 use crate::legible;
+use crate::portraits::Portraits;
 use crate::rows::{self, action};
+use crate::selection::Selection;
 
 /// What one frame of the panel asks for.
 #[derive(Debug, Default)]
@@ -26,6 +29,7 @@ pub(crate) struct Outcome {
     pub(crate) shape: Option<SimpleShape>,
     /// The Asset to play.
     pub(crate) play: Option<AssetId>,
+    pub(crate) select: Option<Selection>,
     /// What the user wants after looking at the scores.
     pub(crate) scores: drift::Outcome,
 }
@@ -35,7 +39,13 @@ pub(crate) struct Outcome {
 struct DraggedAsset(AssetId);
 
 /// Draws the project's Assets.
-pub(crate) fn show(ui: &mut Ui, project: &Project, scores: &mut Scores) -> Outcome {
+pub(crate) fn show(
+    ui: &mut Ui,
+    project: &Project,
+    selection: Selection,
+    scores: &mut Scores,
+    portraits: &mut Portraits<'_>,
+) -> Outcome {
     let mut out = Outcome::default();
     ui.horizontal(|ui| {
         if ui.button("Import…").clicked() {
@@ -62,6 +72,13 @@ pub(crate) fn show(ui: &mut Ui, project: &Project, scores: &mut Scores) -> Outco
         .show(ui, |ui| {
             for asset in &project.assets {
                 let source = DriftSource::Asset { asset: asset.id };
+                if asset.kind().is_three_d() {
+                    let is_selected = selection == Selection::Asset(asset.id);
+                    if three_d_row(ui, asset, is_selected, portraits) {
+                        out.select = Some(Selection::Asset(asset.id));
+                    }
+                    continue;
+                }
                 row(ui, asset, |ui| {
                     let name = &asset.name;
                     let plays = matches!(asset.kind(), MediaKind::Video | MediaKind::Audio);
@@ -108,10 +125,74 @@ fn row(ui: &mut Ui, asset: &Asset, buttons: impl FnOnce(&mut Ui)) {
     response.on_hover_text(match asset.kind() {
         MediaKind::Video | MediaKind::Image => "Drag into the Node Graph or onto a Track",
         MediaKind::Audio => "Drag into the Node Graph or onto an audio Track",
-        MediaKind::Mesh | MediaKind::Splat => {
-            "Drag into the Node Graph. It is seen in a Set, and not on the Timeline"
-        }
+        // It has a row of its own.
+        MediaKind::Mesh | MediaKind::Splat => "",
     });
+}
+
+/// A mesh or a splat, with its picture. Dragging it carries the Asset. Returns whether
+/// it was clicked.
+fn three_d_row(
+    ui: &mut Ui,
+    asset: &Asset,
+    is_selected: bool,
+    portraits: &mut Portraits<'_>,
+) -> bool {
+    let id = ui.make_persistent_id(("asset", asset.id));
+    let payload = Some(DraggedAsset(asset.id));
+    let drawn = rows::row(ui, id, 2, is_selected, payload, |ui| {
+        let side = ui.available_height();
+        let (_, area) = ui.allocate_space(vec2(side, side));
+        portraits.show(ui, area, asset, &Portrait::alone(asset));
+        ui.vertical(|ui| {
+            ui.style_mut().interaction.selectable_labels = false;
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.label(RichText::new(&asset.name).strong());
+            ui.style_mut().override_text_style = Some(TextStyle::Small);
+            ui.spacing_mut().interact_size.y = 0.0;
+            ui.horizontal(|ui| what_three_d(ui, asset));
+        });
+    });
+    let name = format!("{}, {}", asset.name, kind_text(asset.kind()));
+    drawn
+        .response
+        .widget_info(|| WidgetInfo::selected(Role::Button, true, is_selected, name.clone()));
+    let is_clicked = drawn.response.clicked();
+    drawn.response.on_hover_text(
+        "Drag into a Set or the Node Graph. It is seen in a Set, and not on the Timeline",
+    );
+    is_clicked
+}
+
+/// The kind of `asset`, which is a mesh or a splat, and what the probe found of it.
+pub(crate) fn what_three_d(ui: &mut Ui, asset: &Asset) {
+    ui.weak(kind_text(asset.kind()));
+    match &asset.spec {
+        MediaSpec::Mesh(mesh) => {
+            ui.label(count_text(mesh.triangles, "triangle"));
+            ui.label(count_text(mesh.materials.into(), "material"));
+            ui.label(size_text_3d(&mesh.bounds.corrected(&asset.correction)));
+            if mesh.animated {
+                ui.weak("Doesn't move here")
+                    .on_hover_text("Its animation is ignored");
+            }
+        }
+        MediaSpec::Splat(splat) => {
+            ui.label(count_text(splat.gaussians, "Gaussian"));
+            ui.label(format!("degree {}", splat.degree))
+                .on_hover_text("How finely its colour changes with the side it is seen from");
+            ui.label(size_text_3d(&splat.bounds.corrected(&asset.correction)));
+            if splat.is_heavy() {
+                ui.colored_label(legible::warning(ui.visuals()), "Heavy")
+                    .on_hover_text(format!(
+                        "It has more than {}, and a Set with it may be slow to draw. A program \
+                         that edits splats can make one with fewer",
+                        count_text(SplatSpec::BUDGET, "Gaussian")
+                    ));
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The name and kind of `asset`, and what its kind has of the rest.
@@ -150,29 +231,8 @@ fn what(ui: &mut Ui, asset: &Asset) {
             ui.label(channels_text(audio.channels));
         }
         MediaSpec::Image(_) => {}
-        MediaSpec::Mesh(mesh) => {
-            ui.label(count_text(mesh.triangles, "triangle"));
-            ui.label(count_text(mesh.materials.into(), "material"));
-            ui.label(size_text_3d(&mesh.bounds.corrected(&asset.correction)));
-            if mesh.animated {
-                ui.weak("Doesn't move here")
-                    .on_hover_text("Its animation is ignored");
-            }
-        }
-        MediaSpec::Splat(splat) => {
-            ui.label(count_text(splat.gaussians, "Gaussian"));
-            ui.label(format!("degree {}", splat.degree))
-                .on_hover_text("How finely its colour changes with the side it is seen from");
-            ui.label(size_text_3d(&splat.bounds.corrected(&asset.correction)));
-            if splat.is_heavy() {
-                ui.colored_label(legible::warning(ui.visuals()), "Heavy")
-                    .on_hover_text(format!(
-                        "It has more than {}, and a Set with it may be slow to draw. A program \
-                         that edits splats can make one with fewer",
-                        count_text(SplatSpec::BUDGET, "Gaussian")
-                    ));
-            }
-        }
+        // They have rows of their own.
+        MediaSpec::Mesh(_) | MediaSpec::Splat(_) => {}
     }
 }
 

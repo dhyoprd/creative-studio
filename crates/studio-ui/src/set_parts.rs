@@ -2,8 +2,8 @@
 //! who it is for when it is changed.
 
 use studio_core::{
-    Color, Environment, EnvironmentKind, Light, Millionths, Project, Scene, SetHolder, SetItems,
-    SetPiece, Shot, ShotId,
+    Asset, Color, Environment, EnvironmentKind, Light, Millionths, Project, Scene, SetHolder,
+    SetItems, SetPiece, Shot, ShotId,
 };
 
 use crate::selection::SetPart;
@@ -54,6 +54,14 @@ impl<'a> Thing<'a> {
             Thing::Light(light) => light.settings.kind.name().to_owned(),
             Thing::Environment(environment) => look(project, &environment.kind).to_owned(),
         }
+    }
+}
+
+/// The Asset that `part` of the Set of `shot` shows, if it is a Set Piece.
+pub(crate) fn asset_of(project: &Project, shot: ShotId, part: SetPart) -> Option<&Asset> {
+    match find(project, shot, part)?.thing {
+        Thing::SetPiece(piece) => project.asset(piece.asset).ok(),
+        Thing::Light(_) | Thing::Environment(_) => None,
     }
 }
 

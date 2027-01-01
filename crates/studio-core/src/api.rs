@@ -28,6 +28,7 @@ use crate::graph::{NodeEditor, NodeId, ParamValue, PortRef};
 use crate::jobs::{FailureKind, JobId, JobPhase};
 use crate::ledger::{JobRecord, JobRecordId, Spend};
 use crate::lights::{Environment, LightChange, LightSettings};
+use crate::media::Correction;
 use crate::mixing::{ClipSoundChange, Gain, Pan};
 use crate::model::{EditRate, Format, Project, ProjectId, Revision};
 use crate::money::Usd;
@@ -546,6 +547,14 @@ pub enum Command {
     AddSimpleShape {
         project: ProjectId,
         shape: SimpleShape,
+    },
+    /// Sets which way up a 3D Asset is and how large, for every Set that has it. The
+    /// Asset's bytes stay as they are. The scale has to be above 0.
+    SetCorrection {
+        project: ProjectId,
+        asset: AssetId,
+        #[serde(flatten)]
+        correction: Correction,
     },
     /// Keeps what `output` of a Shot's or a Cue's Node Graph gives as an Asset,
     /// which stays whatever becomes of the graph and the cache (ADR-0006). It
@@ -1872,6 +1881,7 @@ pub enum Mutation {
     SetNodeEditor,
     ImportMedia,
     AddSimpleShape,
+    SetCorrection,
     KeepAsAsset,
     AddTrack,
     PlaceClip,

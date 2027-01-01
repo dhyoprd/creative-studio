@@ -2,7 +2,8 @@
 //! data: it never goes through the API and undo never reverts it.
 
 use studio_core::{
-    Clip, ClipId, CueId, NodeId, Owned, Owner, Project, SceneId, SetItemId, ShotId, Track, TrackId,
+    Asset, AssetId, Clip, ClipId, CueId, NodeId, Owned, Owner, Project, SceneId, SetItemId, ShotId,
+    Track, TrackId,
 };
 
 use crate::set_parts;
@@ -37,6 +38,8 @@ pub enum Selection {
     },
     Clip(ClipId),
     Track(TrackId),
+    /// A mesh or a splat in the Assets panel.
+    Asset(AssetId),
 }
 
 impl From<Owner> for Selection {
@@ -57,9 +60,11 @@ impl Selection {
             Selection::Cue(cue) => Some(cue.into()),
             Selection::Node { owner, .. } => Some(owner),
             Selection::InSet { shot, .. } => Some(shot.into()),
-            Selection::Nothing | Selection::Scene(_) | Selection::Clip(_) | Selection::Track(_) => {
-                None
-            }
+            Selection::Nothing
+            | Selection::Scene(_)
+            | Selection::Clip(_)
+            | Selection::Track(_)
+            | Selection::Asset(_) => None,
         }
     }
 
@@ -85,6 +90,14 @@ impl Selection {
     pub(crate) fn track_in(self, project: &Project) -> Option<&Track> {
         match self {
             Selection::Track(track) => project.timeline.track(track).ok(),
+            _ => None,
+        }
+    }
+
+    /// The selected Asset as `project` holds it, if one is.
+    pub(crate) fn asset_in(self, project: &Project) -> Option<&Asset> {
+        match self {
+            Selection::Asset(asset) => project.asset(asset).ok(),
             _ => None,
         }
     }
@@ -125,6 +138,7 @@ impl Selection {
             Selection::InSet { shot, part } => set_parts::find(project, shot, part).is_some(),
             Selection::Clip(clip) => project.timeline.clip(clip).is_some(),
             Selection::Track(track) => project.timeline.track(track).is_ok(),
+            Selection::Asset(asset) => project.asset(asset).is_ok(),
         };
         if exists {
             self

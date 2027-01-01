@@ -37,6 +37,7 @@ use crate::listening::Listening;
 use crate::new_project::{Filled, NewProject};
 use crate::node_graph::{self, NodeGraphPanel, RunAction, Shown};
 use crate::playback::{PlaybackKey, PlaybackUi};
+use crate::portraits::Portraits;
 use crate::preview_panel;
 use crate::project_settings::ProjectSettings;
 use crate::projection::Projection;
@@ -1844,6 +1845,7 @@ fn action_name(command: &Command) -> &'static str {
         Command::ListJobs { .. } => "Listing the Jobs",
         Command::ImportMedia { .. } => "Importing the media",
         Command::AddSimpleShape { .. } => "Adding the shape",
+        Command::SetCorrection { .. } => "Correcting the 3D Asset",
         Command::PlaceSimpleShape { .. } => "Placing the shape",
         Command::PlaceSetPiece { .. } => "Placing the Set Piece",
         Command::UpdateSetPiece { .. } | Command::UpdateSetPieceInShot { .. } => {
@@ -1968,7 +1970,13 @@ impl Behavior<Panel> for Panels<'_> {
             }
             (Panel::Assets, Some(open)) => {
                 if let Some(project) = open.projection.project() {
-                    let outcome = assets::show(ui, project, &mut open.scores);
+                    let portraits = &mut Portraits {
+                        files: &mut open.set_viewport.files,
+                        screen: self.screen,
+                    };
+                    let scores = &mut open.scores;
+                    let outcome = assets::show(ui, project, self.selection, scores, portraits);
+                    self.intents.extend(outcome.select.map(Intent::Select));
                     self.intents.extend(looks(&outcome.scores));
                     let play = outcome.play.map(|asset| PlaybackSource::Asset { asset });
                     self.intents.extend(play.map(Intent::Play));
@@ -1994,8 +2002,19 @@ impl Behavior<Panel> for Panels<'_> {
                         project: open.projection.project_id(),
                         scope: shot.map(|shot| open.set_viewport.scope(project, shot)),
                     };
-                    let outcome =
-                        (open.inspector).show(ui, project, self.selection, shown, &mut open.scores);
+                    let portraits = &mut Portraits {
+                        files: &mut open.set_viewport.files,
+                        screen: self.screen,
+                    };
+                    let scores = &mut open.scores;
+                    let outcome = (open.inspector).show(
+                        ui,
+                        project,
+                        self.selection,
+                        shown,
+                        scores,
+                        portraits,
+                    );
                     self.intents.extend(looks(&outcome.scores));
                     let play = owner.zip(outcome.play);
                     let play = play.map(|(owner, take)| PlaybackSource::take_of(owner, Some(take)));

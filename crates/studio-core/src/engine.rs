@@ -692,6 +692,14 @@ impl Engine {
                 shot,
                 item,
             } => self.change(project, expect, Change::ShowSetItem { shot, item }),
+            Command::SetCorrection {
+                project,
+                asset,
+                correction,
+            } => {
+                let change = Change::SetCorrection { asset, correction };
+                self.change(project, expect, change)
+            }
             Command::AddSimpleShape { project, shape } => {
                 self.to_writer(project, expect, ProjectOp::AddSimpleShape(shape))
             }

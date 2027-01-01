@@ -23,14 +23,21 @@ pub(super) fn placed(piece: &ResolvedSetPiece) -> Matrix {
 
 /// The corners of the box that the Asset of `piece` is in, in its own space.
 pub(super) fn bounds(piece: &ResolvedSetPiece) -> [[f64; 3]; 2] {
-    let bounds = match &piece.media.spec {
+    let BoundingBox { from, to } = spec_bounds(&piece.media.spec);
+    [from, to].map(|corner| corner.map(Millionths::value))
+}
+
+/// The box that 3D media is in, in its own space.
+pub(super) fn spec_bounds(spec: &MediaSpec) -> BoundingBox {
+    match spec {
         MediaSpec::Mesh(mesh) => mesh.bounds,
         MediaSpec::Splat(splat) => splat.bounds,
         // Nothing else stands in a Set.
-        _ => return [[0.0; 3]; 2],
-    };
-    let BoundingBox { from, to } = bounds;
-    [from, to].map(|corner| corner.map(Millionths::value))
+        _ => BoundingBox {
+            from: [Millionths::ZERO; 3],
+            to: [Millionths::ZERO; 3],
+        },
+    }
 }
 
 /// Scales, then turns, then moves.

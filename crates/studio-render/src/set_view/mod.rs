@@ -6,6 +6,7 @@
 mod drawing;
 mod pick;
 mod place;
+mod portrait;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -26,7 +27,8 @@ use crate::uploads::{State, Uploads, Wake};
 use crate::view::{Orbit, View, after};
 use drawing::Drawing;
 pub use pick::{Target, light_position};
-use place::{bounds, placed};
+use place::{bounds, placed, spec_bounds};
+pub use portrait::{Pictured, Portrait};
 
 /// Behind everything, in linear light.
 const BACKGROUND: wgpu::Color = wgpu::Color {
@@ -268,7 +270,15 @@ impl SetRenderer {
         };
         if !self.drawn.as_ref().is_some_and(is_drawn) {
             let held = Held { meshes, sky };
-            self.paint(shown, &pieces, &held, targets);
+            let view = shown.view(f64::from(width) / f64::from(height));
+            let mut drawing = shown.drawing(&view);
+            for (piece, state) in shown.set.set_pieces.iter().zip(&pieces) {
+                let is_selected = shown.selected == Some(piece.piece.id);
+                if let Some(colour) = drawing::of_box(state, is_selected) {
+                    drawing.a_box(bounds(piece), &placed(piece), colour);
+                }
+            }
+            self.paint(shown, drawing, &held, targets);
             self.drawn = Some(Drawn {
                 view: shown.clone(),
                 pieces,
@@ -343,8 +353,17 @@ impl SetRenderer {
     /// display.
     pub fn read_back(&self) -> Option<Frame> {
         let texture = &self.targets.as_ref()?.texture;
+        let pts = self.drawn.as_ref()?.view.time;
         Some(Frame {
-            pts: self.drawn.as_ref()?.view.time,
+            pts,
+            ..self.read(texture)?
+        })
+    }
+
+    /// What a texture of a picture holds, as [`SetRenderer::read_back`] gives it.
+    pub fn read(&self, texture: &wgpu::Texture) -> Option<Frame> {
+        Some(Frame {
+            pts: Rational::ZERO,
             width: texture.width(),
             height: texture.height(),
             format: PixelFormat::Rgba8,
@@ -356,17 +375,11 @@ impl SetRenderer {
         })
     }
 
-    fn paint(&self, shown: &SetView, pieces: &[DrawState], held: &Held, targets: &Targets) {
+    /// Draws `shown` with `drawing` in it.
+    fn paint(&self, shown: &SetView, mut drawing: Drawing, held: &Held, targets: &Targets) {
         let Gpu { device, queue, .. } = &*self.gpu;
         let (width, height) = (targets.texture.width(), targets.texture.height());
         let view = shown.view(f64::from(width) / f64::from(height));
-        let mut drawing = shown.drawing(&view);
-        for (piece, state) in shown.set.set_pieces.iter().zip(pieces) {
-            let is_selected = shown.selected == Some(piece.piece.id);
-            if let Some(colour) = drawing::of_box(state, is_selected) {
-                drawing.a_box(bounds(piece), &placed(piece), colour);
-            }
-        }
         let sky = held.sky.as_deref();
         let lit = (self.lighting).prepare(&self.gpu, &shown.set, sky, &view, height);
         let meshes = (self.meshes).prepare(&self.gpu, &view, &held.meshes, &lit);
@@ -422,17 +435,22 @@ impl SetRenderer {
             // What nothing is seen through first, as what fades is mixed with what
             // is behind it.
             meshes.draw_solid(&mut pass);
-            pass.set_bind_group(0, &eye, &[]);
-            pass.set_pipeline(&self.solids);
-            pass.set_vertex_buffer(0, corners.slice(..));
-            pass.draw(0..drawing.corners.len() as u32, 0..1);
+            // Nothing of an empty buffer can be set.
+            if !drawing.corners.is_empty() {
+                pass.set_bind_group(0, &eye, &[]);
+                pass.set_pipeline(&self.solids);
+                pass.set_vertex_buffer(0, corners.slice(..));
+                pass.draw(0..drawing.corners.len() as u32, 0..1);
+            }
             self.lighting.draw_behind(&mut pass, &lit);
-            pass.set_bind_group(0, &eye, &[]);
-            pass.set_vertex_buffer(0, lines.slice(..));
-            pass.set_pipeline(&self.faint_lines);
-            pass.draw(0..6, 0..faint);
-            pass.set_pipeline(&self.lines);
-            pass.draw(0..6, faint..drawing.lines.len() as u32);
+            if !drawing.lines.is_empty() {
+                pass.set_bind_group(0, &eye, &[]);
+                pass.set_vertex_buffer(0, lines.slice(..));
+                pass.set_pipeline(&self.faint_lines);
+                pass.draw(0..6, 0..faint);
+                pass.set_pipeline(&self.lines);
+                pass.draw(0..6, faint..drawing.lines.len() as u32);
+            }
             meshes.draw_see_through(&mut pass);
         }
         let target = targets.texture.create_view(&Default::default());

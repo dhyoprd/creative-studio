@@ -9,7 +9,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::blobs::BlobHash;
-use crate::camera::Millionths;
+use crate::camera::{Millionths, normalised};
+use crate::sets::TransformProblem;
 use crate::time::Rational;
 
 /// What kind of media an Asset holds.
@@ -70,7 +71,7 @@ impl MediaSpec {
     /// know better.
     pub(crate) fn upright(&self) -> Correction {
         match self {
-            MediaSpec::Splat(splat) => splat.upright,
+            MediaSpec::Splat(splat) => splat.upright.checked().unwrap_or_default(),
             // A glTF is upright, and nothing else has a way up.
             MediaSpec::Mesh(_)
             | MediaSpec::Video(_)
@@ -300,6 +301,17 @@ impl Correction {
         ],
         scale: Millionths::ONE,
     };
+
+    /// As it is kept, if it is one.
+    pub(crate) fn checked(self) -> Result<Correction, TransformProblem> {
+        if self.scale <= Millionths::ZERO {
+            return Err(TransformProblem::ScaleNotPositive);
+        }
+        Ok(Correction {
+            rotation: normalised(self.rotation).ok_or(TransformProblem::NoRotation)?,
+            ..self
+        })
+    }
 
     pub(crate) fn is_none(&self) -> bool {
         *self == Correction::NONE

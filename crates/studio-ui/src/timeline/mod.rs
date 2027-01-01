@@ -497,7 +497,15 @@ impl TimelinePanel {
             .map(ClipSource::following)
             .or_else(|| cues::drop_target(ui, seen).map(ClipSource::following))
             .or_else(|| assets::drop_target(ui, seen).map(|asset| ClipSource::Asset { asset }));
-        if let Some(source) = dropped
+        if let Some(ClipSource::Asset { asset }) = dropped
+            && let Ok(asset) = project.asset(asset)
+            && asset.kind().is_three_d()
+        {
+            out.refused = Some(format!(
+                "“{}” can't go on the Timeline: a mesh or a splat is seen in a Set.",
+                asset.name
+            ));
+        } else if let Some(source) = dropped
             && let Some(at) = ui.input(|i| i.pointer.latest_pos())
         {
             let pointer = self.pointer(ui, scale, at.x, Some(lane.track));
