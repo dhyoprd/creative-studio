@@ -465,6 +465,32 @@ impl Viewer<'_> {
             .map(|node| node.editor.clone())
             .unwrap_or_default()
     }
+
+    /// The button that keeps what `output` of `node` gives as an Asset, off
+    /// with the reason while it can't be.
+    fn keep_button(&mut self, ui: &mut Ui, node: &Drawn, output: &Port) {
+        let text = match &node.outputs[..] {
+            [_] => "Keep as Asset".to_owned(),
+            _ => format!("Keep “{}” as Asset", output.name),
+        };
+        let why_not = if output.ty.is_media() {
+            self.compiled
+                .map_or(Some("The Node Graph is being looked at"), |compiled| {
+                    compiled.why_no_result(node.node)
+                })
+        } else {
+            Some("Only pictures, video, audio and 3D can be an Asset")
+        };
+        let button = ui.add_enabled(why_not.is_none(), egui::Button::new(text));
+        if button.clicked() {
+            let output = PortRef::new(node.node, &output.name);
+            self.out.edits.push(Edit::Keep(output));
+            ui.close();
+        }
+        if let Some(why_not) = why_not {
+            button.on_disabled_hover_text(why_not);
+        }
+    }
 }
 
 impl SnarlViewer<Drawn> for Viewer<'_> {
@@ -685,6 +711,9 @@ impl SnarlViewer<Drawn> for Viewer<'_> {
                 fresh: true,
             });
             ui.close();
+        }
+        for output in &drawn.outputs {
+            self.keep_button(ui, &drawn, output);
         }
         if ui.button("Delete Node").clicked() {
             self.out.edits.push(Edit::RemoveNode(drawn.node));

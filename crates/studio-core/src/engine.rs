@@ -32,6 +32,7 @@ use crate::graph::{Connection, NodeId};
 use crate::job_layer::JobLayer;
 use crate::job_slots::JobSlots;
 use crate::jobs::JobFailure;
+use crate::keep::Keep;
 use crate::ledger::{JobChange, JobRecordId};
 use crate::model::{EditRate, Format, Project, ProjectId, Revision, State};
 use crate::models::Models;
@@ -588,6 +589,19 @@ impl Engine {
             }
             Command::ImportMedia { project, path } => {
                 self.to_writer(project, expect, ProjectOp::ImportMedia(path))
+            }
+            Command::KeepAsAsset {
+                project,
+                owner,
+                output,
+                name,
+            } => {
+                let keep = Keep {
+                    owner,
+                    output,
+                    name,
+                };
+                self.keep_as_asset(project, expect, keep)
             }
             Command::AddTrack { project, kind } => {
                 self.change(project, expect, Change::AddTrack { kind })
@@ -1159,6 +1173,25 @@ impl Engine {
     fn reuse(&self, dag: &ExecutionDag, asks: &Asks, writer: &WriterClient) -> Reuse {
         let runner = lock(&self.inner.runner).clone();
         reuse(dag, asks, &self.inner.services, writer, runner.as_deref())
+    }
+
+    /// Keeps the result that `keep` names as an Asset of the project.
+    fn keep_as_asset(
+        &self,
+        project: ProjectId,
+        expect: Option<Revision>,
+        keep: Keep,
+    ) -> Result<Reply, Error> {
+        let writer = self.writer(project)?;
+        keep.check(&writer.project(expect)?, &self.inner.services.node_types)?;
+        // As before a Run, which the same Endpoints have to be chosen for.
+        self.inner.provider_keys.ask_again();
+        self.learn_accounts(&writer, keep.owner)?;
+        let known = self.surroundings(&writer);
+        let compiled = self.compile(&writer, expect, keep.owner)?;
+        let reader = &*self.inner.services.media_reader;
+        let kept = keep.result(&compiled, &known, reader)?;
+        writer.request(expect, ProjectOp::Change(Change::KeepAsAsset(kept)))
     }
 
     /// Compiles the owner's Node Graph on its writer and starts a Run of it,

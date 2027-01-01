@@ -227,7 +227,11 @@ impl<'a> Owned<'a> {
     /// keys and of the same Characters: the selected Take if it does, else
     /// the newest that does. `assets` are the project's, in id order.
     pub(crate) fn take_holding(&self, made: &NewTake, assets: &[Asset]) -> Option<TakeId> {
-        let mut wanted: Vec<_> = made.media.iter().map(|m| (m.key, m.media.blob)).collect();
+        let mut wanted: Vec<_> = made
+            .media
+            .iter()
+            .map(|m| (m.key, m.made.media.blob))
+            .collect();
         wanted.sort_unstable();
         let holds = |take: &&Take| {
             let mut held: Vec<_> = take

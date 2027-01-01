@@ -918,6 +918,11 @@ impl Writer {
             },
             Some(Report::Node(node)) => Reply::NodeAdded { revision, node },
             Some(Report::Asset(asset)) => Reply::AssetImported { revision, asset },
+            Some(Report::Kept { asset, already }) => Reply::AssetKept {
+                revision,
+                asset,
+                already,
+            },
             Some(Report::Track(track)) => Reply::TrackAdded { revision, track },
             Some(Report::Clip {
                 clip,

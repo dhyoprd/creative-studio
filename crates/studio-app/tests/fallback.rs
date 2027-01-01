@@ -8,13 +8,13 @@
 mod common;
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use common::TestRoot;
 use common::headless::Headless;
 use common::shot::{outcomes, submitted, yielded};
 use common::studio::{InProcess, Studio};
+use common::{TestRoot, files_under};
 use studio_core::api::{Command, Event, NodeOutcome, Reply, Request};
 use studio_core::{
     ChangedParam, DURATION_PARAM, EditRate, EndpointId, Error, Estimate, FRAME_SIZE_PARAM,
@@ -884,6 +884,28 @@ fn a_take_names_a_fallback_of_any_node_behind_it_and_keeps_it() {
     };
     let ran_on = [stand_in, id(IMAGE_TO_VIDEO_ENDPOINT)];
     assert_eq!(with_before, ran_on.map(under), "every Endpoint behind it");
+
+    // What is kept as an Asset is the very one that the Take has, also when the
+    // cache has lost the still.
+    let entry = |file: &PathBuf| std::fs::read_to_string(file).unwrap_or_default();
+    let entries = files_under(&root.cache_dir().join("nodes"));
+    let lost = entries
+        .iter()
+        .filter(|file| entry(file).contains("\"image\":"));
+    let lost = Vec::from_iter(lost);
+    assert_eq!(lost.len(), 1, "{entries:?}");
+    std::fs::remove_file(lost[0]).unwrap();
+    let again = root.send(Command::KeepAsAsset {
+        project,
+        owner: shot.into(),
+        output: PortRef::new(video, "video"),
+        name: None,
+    });
+    let asset = before.outputs[0].asset;
+    assert!(
+        matches!(&again, Ok(Reply::AssetKept { asset: kept, already: true, .. }) if *kept == asset),
+        "{again:?}"
+    );
 
     let root = root.restart();
     let (project, _) = root.open(&bundle).unwrap();

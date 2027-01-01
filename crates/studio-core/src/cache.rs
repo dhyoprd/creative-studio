@@ -57,6 +57,11 @@ impl NodeCache {
         }
     }
 
+    /// The project's blobs, which the media of every hit is in.
+    pub(crate) fn blobs(&self) -> &BlobStore {
+        &self.blobs
+    }
+
     /// The outputs made under `key`, if a tier that keeps outputs of this
     /// `cost` still has them. Media the project lacks is ingested into its
     /// blobs from the disk cache.
@@ -100,6 +105,14 @@ impl NodeCache {
         let cached = self.disk.blobs();
         let whole = media(&stored.values).all(|hash| kept(hash) || cached.path(hash).is_file());
         whole.then_some(stored)
+    }
+
+    /// What is on record of the Job that made the outputs under `key`, whether
+    /// or not their media is still there. `None` if nothing is.
+    pub(crate) fn record(&self, key: &CacheKey) -> Option<Option<MadeWith>> {
+        let remembered = self.memory.entries().get(key).cloned();
+        let outputs = remembered.or_else(|| self.disk.outputs(key).ok().flatten())?;
+        Some(outputs.made_with.map(|made_with| *made_with))
     }
 
     /// Takes `outputs` made under `key` by an execution that kept their media

@@ -42,6 +42,8 @@ pub(crate) enum Edit {
         from: PortRef,
         to: PortRef,
     },
+    /// Keep what this output gives as an Asset.
+    Keep(PortRef),
     /// New editor metadata for each of these Nodes, as one change.
     SetEditor(Vec<(NodeId, NodeEditor)>),
 }
@@ -82,6 +84,12 @@ impl Edit {
                 owner,
                 from,
                 to,
+            },
+            Edit::Keep(output) => Command::KeepAsAsset {
+                project,
+                owner,
+                output,
+                name: None,
             },
             Edit::SetEditor(nodes) => Command::SetNodeEditor {
                 project,

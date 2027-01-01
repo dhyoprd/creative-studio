@@ -20,6 +20,7 @@ use crate::jobs::FailureKind;
 use crate::ledger::{JobRecordId, JobState, Spend};
 use crate::model::{ProjectId, Revision};
 use crate::money::Usd;
+use crate::node_types::PortType;
 use crate::owner::Owner;
 use crate::preview::FrameStreamId;
 use crate::pricing::Estimate;
@@ -149,6 +150,38 @@ pub enum Error {
     /// The Node Graph has no Node with this id.
     #[error("Node {node} does not exist")]
     NodeNotFound { node: NodeId },
+
+    /// The Node has no output of this name.
+    #[error("Node {} of {owner} has no output {:?}", output.node, output.port)]
+    OutputNotFound {
+        #[serde(flatten)]
+        owner: Owner,
+        output: PortRef,
+    },
+
+    /// `keep_as_asset` was asked to keep what isn't media.
+    #[error(
+        "{output} of {owner} can't be kept as an Asset: it gives {makes}, and only pictures, \
+         video, audio and 3D are media"
+    )]
+    OutputIsNotMedia {
+        #[serde(flatten)]
+        owner: Owner,
+        output: PortRef,
+        makes: PortType,
+    },
+
+    /// `keep_as_asset` was asked to keep a result that isn't there: the Node
+    /// never ran as it is now, or what it made is gone.
+    #[error(
+        "{output} of {owner} has no result to keep as it is now: run Node {} first",
+        output.node
+    )]
+    NoResultToKeep {
+        #[serde(flatten)]
+        owner: Owner,
+        output: PortRef,
+    },
 
     /// The Node Graph has no such connection.
     #[error("{from} is not connected to {to}")]
@@ -559,6 +592,9 @@ impl Error {
             Error::SoundUnmeasured { .. } => 2020,
             Error::CueInUse { .. } => 2021,
             Error::AssetIsThreeD { .. } => 2022,
+            Error::OutputNotFound { .. } => 2023,
+            Error::OutputIsNotMedia { .. } => 2024,
+            Error::NoResultToKeep { .. } => 2025,
             Error::ExportNotRunning { .. } => 2100,
             Error::PlaybackNotRunning { .. } => 2200,
             Error::PlaybackFailed { .. } => 2201,
@@ -1008,6 +1044,31 @@ mod tests {
                 Error::AssetIsThreeD { asset: AssetId(1) },
                 2022,
                 "asset_is_three_d",
+            ),
+            (
+                Error::OutputNotFound {
+                    owner: ShotId(1).into(),
+                    output: PortRef::new(NodeId(2), "depth"),
+                },
+                2023,
+                "output_not_found",
+            ),
+            (
+                Error::OutputIsNotMedia {
+                    owner: ShotId(1).into(),
+                    output: PortRef::new(NodeId(2), "text"),
+                    makes: PortType::Text,
+                },
+                2024,
+                "output_is_not_media",
+            ),
+            (
+                Error::NoResultToKeep {
+                    owner: ShotId(1).into(),
+                    output: PortRef::new(NodeId(2), "image"),
+                },
+                2025,
+                "no_result_to_keep",
             ),
             (
                 Error::ExportNotRunning {

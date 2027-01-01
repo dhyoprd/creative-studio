@@ -3,11 +3,11 @@
 
 use crate::error::Error;
 
-/// A Scene, Shot or Cue needs a name that isn't blank.
+/// Whatever has a name needs one that isn't blank: `kind` is "a Shot", say.
 pub(crate) fn check_name(kind: &str, name: &str) -> Result<(), Error> {
     if name.trim().is_empty() {
         return Err(Error::InvalidArgument {
-            reason: format!("a {kind} needs a name that isn't blank"),
+            reason: format!("{kind} needs a name that isn't blank"),
         });
     }
     Ok(())

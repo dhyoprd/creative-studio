@@ -15,8 +15,8 @@ use crate::cue_fit::UnplacedCue;
 use crate::error::Error;
 use crate::fades;
 use crate::graph::{Connection, Detached, Node, NodeEditor, NodeId, NodePin, ParamValue};
+use crate::keep::Kept;
 use crate::links::{self, HasSound, WithSound};
-use crate::media::Correction;
 use crate::mixing::{ClipSound, ClipSoundChange, Gain, Pan, TrackSound};
 use crate::model::{NextIds, Project, State};
 use crate::node_types::NodeTypeId;
@@ -250,6 +250,9 @@ pub(crate) enum Change {
     },
     /// Adds media already ingested into the bundle's blobs as an Asset.
     ImportMedia(Ingested),
+    /// Adds what a Node made, its media in the bundle's blobs, as an Asset
+    /// unless there is one of it.
+    KeepAsAsset(Kept),
     SelectTake {
         owner: Owner,
         take: TakeId,
@@ -275,6 +278,11 @@ pub(crate) enum Report {
     },
     Node(NodeId),
     Asset(AssetId),
+    /// The Asset of what was to be kept, and whether there was one already.
+    Kept {
+        asset: AssetId,
+        already: bool,
+    },
     Take(TakeId),
     Track(TrackId),
     /// A Clip, the one with its sound if that was placed too, and whether it
@@ -356,6 +364,7 @@ impl Change {
             Change::SetTrackSound { .. } => Mutation::SetTrackSound,
             Change::SeedTimeline { .. } => Mutation::SeedTimeline,
             Change::ImportMedia(_) => Mutation::ImportMedia,
+            Change::KeepAsAsset(_) => Mutation::KeepAsAsset,
             Change::SelectTake { .. } => Mutation::SelectTake,
             Change::AddTake { .. } => Mutation::AddTake,
         }
@@ -914,6 +923,23 @@ impl Change {
                 };
                 (Edit::InsertAsset { asset }, Some(Report::Asset(id)))
             }
+            Change::KeepAsAsset(kept) => {
+                let has_it = |asset: &&Asset| kept.is(asset);
+                if let Some(asset) = state.project.assets.iter().find(has_it) {
+                    let report = Report::Kept {
+                        asset: asset.id,
+                        already: true,
+                    };
+                    return Ok((Edit::All(Vec::new()), Some(report)));
+                }
+                let id = state.next_ids.asset();
+                let asset = kept.made.into_asset(id, kept.name);
+                let report = Report::Kept {
+                    asset: id,
+                    already: false,
+                };
+                (Edit::InsertAsset { asset }, Some(report))
+            }
             Change::SelectTake { owner, take } => (
                 Edit::SelectTake {
                     owner,
@@ -935,22 +961,12 @@ impl Change {
                     let TakeMedia {
                         node,
                         key,
-                        media,
+                        made,
                         words,
-                        user_media,
-                        made_with,
                     } = made;
                     let asset = state.next_ids.asset();
-                    assets.push(Asset {
-                        id: asset,
-                        name: format!("{owner} Take {id} Node {node}"),
-                        blob: media.blob,
-                        spec: media.spec,
-                        user_media,
-                        made_with,
-                        // What a Job makes is a mesh, which is upright.
-                        correction: Correction::NONE,
-                    });
+                    let name = format!("{owner} Take {id} Node {node}");
+                    assets.push(made.into_asset(asset, name));
                     outputs.push(TakeOutput {
                         node,
                         key,

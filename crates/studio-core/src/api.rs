@@ -429,6 +429,23 @@ pub enum Command {
         project: ProjectId,
         path: PathBuf,
     },
+    /// Keeps what `output` of a Shot's or a Cue's Node Graph gives as an Asset,
+    /// which stays whatever becomes of the graph and the cache (ADR-0006). It
+    /// is the result that a Run would find cached now. Without one the Node has
+    /// to run first, and the command is refused with `no_result_to_keep`. Only
+    /// media can be kept, and as for a Run, the whole graph has to compile.
+    ///
+    /// The Asset is called `name`, or after its Node without one. If the
+    /// project has an Asset of the very result already, such as from its Take,
+    /// nothing is added and that one is the reply.
+    KeepAsAsset {
+        project: ProjectId,
+        #[serde(flatten)]
+        owner: Owner,
+        output: PortRef,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
     /// Makes `take`, one of its owner's Takes, the selected Take.
     SelectTake {
         project: ProjectId,
@@ -1106,6 +1123,13 @@ pub enum Reply {
         revision: Revision,
         asset: AssetId,
     },
+    /// `keep_as_asset` was applied, and `asset` is what was to be kept. If the
+    /// project had it `already`, nothing changed and it is still at `revision`.
+    AssetKept {
+        revision: Revision,
+        asset: AssetId,
+        already: bool,
+    },
     Snapshot {
         snapshot: Snapshot,
     },
@@ -1687,6 +1711,7 @@ pub enum Mutation {
     Reroll,
     SetNodeEditor,
     ImportMedia,
+    KeepAsAsset,
     AddTrack,
     PlaceClip,
     AddClipSound,

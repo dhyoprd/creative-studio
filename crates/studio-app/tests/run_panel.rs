@@ -9,8 +9,10 @@ mod common;
 use std::time::Duration;
 
 use common::TestRoot;
+use common::graph_ui::header;
 use common::shot::{Shot, VIDEO_NAME, outcomes, root_with_video_name, submitted};
 use common::ui::UiHarness;
+use egui::Key;
 use egui_kittest::kittest::Queryable;
 use studio_core::api::{Command, NodeOutcome};
 use studio_core::{NodeId, RoutingPolicy, Take, TakeId, Usd};
@@ -264,4 +266,52 @@ fn the_inspector_lists_the_takes_newest_first_and_selects_another() {
         (ui.rect("Selected").center().y - ui.rect(&name(ids[0])).center().y).abs() < 8.0,
         "the mark moved with the selection"
     );
+}
+
+#[test]
+fn what_a_node_made_is_kept_as_an_asset_from_its_menu() {
+    const KEEP: &str = "Keep as Asset";
+    let mut ui = UiHarness::open();
+    open_shot(&mut ui, |shot| {
+        let keeps_no_take = Command::SetOutputNode {
+            project: shot.project,
+            owner: shot.shot.into(),
+            node: shot.video,
+            output: false,
+        };
+        shot.root.apply(keeps_no_take).unwrap();
+    });
+    let menu_of = |ui: &mut UiHarness, title: &str| {
+        let at = header(ui, title);
+        ui.secondary_click_at(at);
+    };
+
+    menu_of(&mut ui, "Text to video #2");
+    assert!(!ui.is_enabled(KEEP));
+    ui.hover(KEEP);
+    assert!(ui.mentions("Run the Node first"));
+    ui.harness.key_press(Key::Escape);
+    ui.settle();
+    ui.click("Run");
+    ui.wait_until("the Run's end", |ui| ui.has("Run succeeded"));
+    menu_of(&mut ui, "Prompt #1");
+    assert!(!ui.is_enabled(KEEP));
+    ui.hover(KEEP);
+    assert!(ui.mentions("Only pictures, video, audio and 3D"));
+    ui.harness.key_press(Key::Escape);
+    ui.settle();
+
+    menu_of(&mut ui, "Text to video #2");
+    ui.click(KEEP);
+
+    let assets = |ui: &UiHarness| ui.engine_project().1.project.assets;
+    let [video] = &assets(&ui)[..] else {
+        panic!("expected one Asset, got {:?}", assets(&ui));
+    };
+    assert_eq!(video.name, "Shot 1 Node 2 video");
+    assert!(!ui.mentions("It is an Asset already"));
+    menu_of(&mut ui, "Text to video #2");
+    ui.click(KEEP);
+    assert!(ui.mentions("It is an Asset already: “Shot 1 Node 2 video”"));
+    assert_eq!(assets(&ui).len(), 1);
 }
