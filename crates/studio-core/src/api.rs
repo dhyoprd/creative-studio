@@ -27,6 +27,7 @@ use crate::frames::DEFAULT_JPEG_QUALITY;
 use crate::graph::{NodeEditor, NodeId, ParamValue, PortRef};
 use crate::jobs::{FailureKind, JobId, JobPhase};
 use crate::ledger::{JobRecord, JobRecordId, Spend};
+use crate::lights::{Environment, LightChange, LightSettings};
 use crate::mixing::{ClipSoundChange, Gain, Pan};
 use crate::model::{EditRate, Format, Project, ProjectId, Revision};
 use crate::money::Usd;
@@ -248,6 +249,53 @@ pub enum Command {
         item: SetItemId,
         #[serde(flatten)]
         change: SetPieceChange,
+    },
+    /// Puts a light into a Scene's Location, and so into all its Shots, or into
+    /// one Shot's own Set. Without a name it is called by its kind. The reply is
+    /// the id that it has for good.
+    PlaceLight {
+        project: ProjectId,
+        #[serde(flatten)]
+        holder: SetHolder,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(flatten)]
+        settings: LightSettings,
+    },
+    /// Changes what is given of a light, wherever it is, as
+    /// [`Command::UpdateSetPiece`] does.
+    UpdateLight {
+        project: ProjectId,
+        item: SetItemId,
+        #[serde(flatten)]
+        change: LightChange,
+    },
+    /// Changes a light of the Location in one Shot alone, as
+    /// [`Command::UpdateSetPieceInShot`] does.
+    UpdateLightInShot {
+        project: ProjectId,
+        shot: ShotId,
+        item: SetItemId,
+        #[serde(flatten)]
+        change: LightChange,
+    },
+    /// Gives a Scene's Location another environment, or none.
+    SetEnvironment {
+        project: ProjectId,
+        scene: SceneId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        environment: Option<Environment>,
+    },
+    /// Hides the environment of a Shot's Location in that Shot alone, and that
+    /// of any Location it comes to be in.
+    HideEnvironment {
+        project: ProjectId,
+        shot: ShotId,
+    },
+    /// Shows the environment of its Location again in a Shot that hides it.
+    ShowEnvironment {
+        project: ProjectId,
+        shot: ShotId,
     },
     /// Takes something out of the Location or the Set that holds it.
     RemoveSetItem {
@@ -1751,6 +1799,12 @@ pub enum Mutation {
     PlaceSetPiece,
     UpdateSetPiece,
     UpdateSetPieceInShot,
+    PlaceLight,
+    UpdateLight,
+    UpdateLightInShot,
+    SetEnvironment,
+    HideEnvironment,
+    ShowEnvironment,
     RemoveSetItem,
     HideSetItem,
     ShowSetItem,

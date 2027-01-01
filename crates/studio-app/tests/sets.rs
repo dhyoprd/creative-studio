@@ -3,116 +3,23 @@
 
 mod common;
 
-use std::collections::BTreeMap;
 use std::path::Path;
 
 use common::film::Film;
+use common::harbour::{Harbour, metres, move_to, placed, placing, resolved, scene};
 use common::sounds::{in_process, over_json_rpc};
 use common::studio::{InProcess, Studio};
 use common::{TestRoot, copy_folder};
-use studio_core::api::{Command, Reply, Request, RunOutcome};
+use studio_core::api::{Command, Request, RunOutcome};
 use studio_core::{
-    AssetId, CacheKey, CameraMove, Error, Millionths, MoveDirection, NodeId, ParamValue, Rational,
-    ResolvedSet, SceneId, SetHolder, SetItemId, SetPieceChange, ShotId, SimpleShape, Transform,
-    TransformProblem,
+    AssetId, CameraMove, Error, Millionths, MoveDirection, ParamValue, Rational, SceneId,
+    SetHolder, SetItemId, SetPieceChange, ShotId, TransformProblem,
 };
-
-fn metres(numbers: [f64; 3]) -> [Millionths; 3] {
-    numbers.map(|number| Millionths::new(number).unwrap())
-}
-
-fn at(x: f64) -> Transform {
-    Transform {
-        position: metres([x, 0.0, 0.0]),
-        ..Transform::default()
-    }
-}
 
 fn moved(x: f64) -> SetPieceChange {
     SetPieceChange {
         position: Some(metres([x, 0.0, 0.0])),
         ..SetPieceChange::default()
-    }
-}
-
-/// A Scene with two Shots, and a Shot outside of it.
-struct Harbour {
-    scene: SceneId,
-    shots: [ShotId; 2],
-    unplaced: ShotId,
-    cube: AssetId,
-}
-
-impl Harbour {
-    fn new(film: &mut Film) -> Harbour {
-        let scene = scene(film, "Harbour");
-        let shots = ["Quay", "Boat"].map(|name| {
-            let shot = film.create_shot(name);
-            move_to(film, shot, Some(scene));
-            shot
-        });
-        Harbour {
-            scene,
-            shots,
-            unplaced: film.shot,
-            cube: shape(film, SimpleShape::Box),
-        }
-    }
-}
-
-fn scene(film: &mut Film, name: &str) -> SceneId {
-    let (project, name) = (film.project, name.to_owned());
-    let index = None;
-    match film.send(Command::CreateScene {
-        project,
-        name,
-        index,
-    }) {
-        Reply::SceneCreated { scene, .. } => scene,
-        other => panic!("expected SceneCreated, got {other:?}"),
-    }
-}
-
-fn move_to(film: &mut Film, shot: ShotId, scene: Option<SceneId>) {
-    film.send(Command::MoveShot {
-        project: film.project,
-        shot,
-        scene,
-        index: None,
-    });
-}
-
-fn shape(film: &mut Film, shape: SimpleShape) -> AssetId {
-    let project = film.project;
-    match film.send(Command::AddSimpleShape { project, shape }) {
-        Reply::AssetKept { asset, .. } => asset,
-        other => panic!("expected AssetKept, got {other:?}"),
-    }
-}
-
-fn placing(film: &Film, holder: SetHolder, asset: AssetId, name: &str, x: f64) -> Command {
-    Command::PlaceSetPiece {
-        project: film.project,
-        holder,
-        asset,
-        name: Some(name.to_owned()),
-        transform: at(x),
-    }
-}
-
-/// The id of what was placed.
-fn placed(reply: Reply) -> SetItemId {
-    match reply {
-        Reply::SetItemPlaced { item, .. } => item,
-        other => panic!("expected SetItemPlaced, got {other:?}"),
-    }
-}
-
-fn resolved(film: &mut Film, shot: ShotId) -> ResolvedSet {
-    let project = film.project;
-    match film.send(Command::ResolveSet { project, shot }) {
-        Reply::ResolvedSet { set } => set,
-        other => panic!("expected ResolvedSet, got {other:?}"),
     }
 }
 
@@ -425,15 +332,6 @@ fn what_cannot_stand_is_refused_over_json_rpc() {
     over_json_rpc(what_cannot_stand_is_refused);
 }
 
-/// The key of each Node of the Shot.
-fn keys(film: &mut Film) -> BTreeMap<NodeId, CacheKey> {
-    let (project, owner) = (film.project, film.owner);
-    match film.send(Command::Compile { project, owner }) {
-        Reply::Compiled { dag, .. } => dag.nodes.iter().map(|n| (n.id, n.key)).collect(),
-        other => panic!("expected Compiled, got {other:?}"),
-    }
-}
-
 /// What is paid for by the camera alone isn't paid for again when a chair moves.
 fn only_what_is_seen_counts_in_a_key(studio: &mut dyn Studio, bundles: &Path) {
     let film = &mut Film::new(studio, bundles, 24, (128, 96));
@@ -465,11 +363,11 @@ fn only_what_is_seen_counts_in_a_key(studio: &mut dyn Studio, bundles: &Path) {
     film.set_output(video);
     assert_eq!(film.run(), RunOutcome::Succeeded);
     let jobs = film.jobs().len();
-    let empty = keys(film);
+    let empty = film.keys();
 
     let item = placing(film, SetHolder::Scene(scene), cube, "Barrel", 1.0);
     let item = placed(film.send(item));
-    let with_barrel = keys(film);
+    let with_barrel = film.keys();
     assert_ne!(with_barrel[&set], empty[&set]);
     assert_eq!(with_barrel[&video], empty[&video]);
 
@@ -482,21 +380,21 @@ fn only_what_is_seen_counts_in_a_key(studio: &mut dyn Studio, bundles: &Path) {
         name: Some("Box".to_owned()),
         ..SetPieceChange::default()
     }));
-    assert_eq!(keys(film), with_barrel, "a name isn't seen");
+    assert_eq!(film.keys(), with_barrel, "a name isn't seen");
     film.send(Command::HideSetItem {
         project,
         shot: quay,
         item,
     });
-    assert_eq!(keys(film), empty);
+    assert_eq!(film.keys(), empty);
     film.send(Command::ShowSetItem {
         project,
         shot: quay,
         item,
     });
-    assert_eq!(keys(film), with_barrel);
+    assert_eq!(film.keys(), with_barrel);
     film.send(change(moved(2.0)));
-    assert_ne!(keys(film)[&set], with_barrel[&set]);
+    assert_ne!(film.keys()[&set], with_barrel[&set]);
 
     let takes = film.takes();
     assert_eq!(film.run(), RunOutcome::Succeeded);

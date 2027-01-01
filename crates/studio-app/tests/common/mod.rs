@@ -10,6 +10,7 @@ pub mod faces;
 pub mod fal;
 pub mod film;
 pub mod graph_ui;
+pub mod harbour;
 pub mod headless;
 pub mod heard_timeline;
 pub mod jobs;

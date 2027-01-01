@@ -73,6 +73,12 @@ impl Millionths {
         self.0
     }
 
+    /// What is left of it after as many whole `turn`s as fit, from 0 to less
+    /// than one.
+    pub(crate) fn wrapped(self, turn: Millionths) -> Millionths {
+        Millionths(self.0.rem_euclid(turn.0))
+    }
+
     /// In its unit.
     pub fn value(self) -> f64 {
         self.0 as f64 / 1e6
@@ -579,23 +585,28 @@ pub(crate) fn length<const N: usize>(vector: [f64; N]) -> f64 {
     vector.iter().map(|x| x * x).sum::<f64>().sqrt()
 }
 
-/// How far the length of a unit quaternion may be from 1 because its four
-/// numbers were rounded, and a bit.
+/// How far the length of a unit vector may be from 1 because its numbers were
+/// rounded, and a bit.
 const ROUNDING: f64 = 2e-6;
 
-/// `rotation` at length 1 and with a positive `w`. One that is as near to that
-/// as millionths allow stays as it is, so that doing it again changes
-/// nothing. `None` if it is no rotation.
-pub(crate) fn normalised(rotation: [Millionths; 4]) -> Option<[Millionths; 4]> {
-    let values = rotation.map(Millionths::value);
+/// `vector` at length 1. One that is as near to that as millionths allow stays
+/// as it is, so that doing it again changes nothing. `None` if it is all 0.
+pub(crate) fn unit<const N: usize>(vector: [Millionths; N]) -> Option<[Millionths; N]> {
+    let values = vector.map(Millionths::value);
     let size = length(values);
     if size == 0.0 {
         return None;
     }
     if (size - 1.0).abs() <= ROUNDING {
-        return Some(upright(rotation));
+        return Some(vector);
     }
-    Some(rounded(values.map(|x| x / size)))
+    Some(values.map(|x| Millionths::new(x / size).unwrap_or_default()))
+}
+
+/// The quaternion `rotation` as a [`unit`], and the one of the two that mean it
+/// that is kept. `None` if it is no rotation.
+pub(crate) fn normalised(rotation: [Millionths; 4]) -> Option<[Millionths; 4]> {
+    unit(rotation).map(upright)
 }
 
 /// The unit quaternion `rotation` as a Camera Path keeps it.

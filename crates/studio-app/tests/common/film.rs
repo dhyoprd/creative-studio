@@ -1,14 +1,16 @@
 //! A project with one Shot, whose Node Graph a test builds and Runs through
 //! the Command/Event API, in process or over JSON-RPC.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use studio_core::api::{Command, Event, Mutation, Reply, Request, RunOutcome, Snapshot};
 use studio_core::{
-    AssetId, BlobHash, Character, CharacterId, CueId, EditRate, EndpointId, Error, Format,
-    JobPhase, JobRecord, MediaKind, MediaSpec, NodeId, NodeTypeId, Owner, ParamValue, PortRef,
-    ProjectId, ProviderId, ProviderVoice, RunAcceptance, RunId, ShotId, TakeOutput, VoiceId,
+    AssetId, BlobHash, CacheKey, Character, CharacterId, CueId, EditRate, EndpointId, Error,
+    Format, JobPhase, JobRecord, MediaKind, MediaSpec, NodeId, NodeTypeId, Owner, ParamValue,
+    PortRef, ProjectId, ProviderId, ProviderVoice, RunAcceptance, RunId, ShotId, TakeOutput,
+    VoiceId,
 };
 use studio_ml::test_provider::PROVIDER;
 
@@ -286,6 +288,15 @@ impl<'a> Film<'a> {
                 } if phases.last() != Some(&(node, phase)) => phases.push((node, phase)),
                 _ => {}
             }
+        }
+    }
+
+    /// The key of each Node, as the graph is now.
+    pub fn keys(&mut self) -> BTreeMap<NodeId, CacheKey> {
+        let (project, owner) = (self.project, self.owner);
+        match self.send(Command::Compile { project, owner }) {
+            Reply::Compiled { dag, .. } => dag.nodes.iter().map(|n| (n.id, n.key)).collect(),
+            other => panic!("expected Compiled, got {other:?}"),
         }
     }
 

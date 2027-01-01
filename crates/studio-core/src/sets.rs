@@ -13,6 +13,7 @@ use crate::blobs::BlobHash;
 use crate::camera::{CameraPath, Millionths, normalised};
 use crate::error::Error;
 use crate::exec::MediaRef;
+use crate::lights::{Environment, EnvironmentKind, Light, LightChange, LightSettings, is_panorama};
 use crate::media::Correction;
 use crate::model::Project;
 use crate::ordered::check_name;
@@ -101,6 +102,23 @@ pub struct SetPiece {
     pub transform: Transform,
 }
 
+impl SetPiece {
+    /// With what `change` says of it.
+    fn changed(self, change: SetPieceChange) -> SetPiece {
+        let old = self.transform;
+        SetPiece {
+            id: self.id,
+            name: change.name.unwrap_or(self.name),
+            asset: change.asset.unwrap_or(self.asset),
+            transform: Transform {
+                position: change.position.unwrap_or(old.position),
+                rotation: change.rotation.unwrap_or(old.rotation),
+                scale: change.scale.unwrap_or(old.scale),
+            },
+        }
+    }
+}
+
 /// What is to be different about a Set Piece. The rest stays.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SetPieceChange {
@@ -121,19 +139,22 @@ pub struct SetPieceChange {
 pub struct SetItems {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub set_pieces: Vec<SetPiece>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lights: Vec<Light>,
 }
 
 impl SetItems {
     /// The id of each.
     pub(crate) fn ids(&self) -> impl Iterator<Item = SetItemId> {
-        self.set_pieces.iter().map(|piece| piece.id)
+        let pieces = self.set_pieces.iter().map(|piece| piece.id);
+        pieces.chain(self.lights.iter().map(|light| light.id))
     }
 
-    /// With `piece` in place of the one with its id, or else after the last.
-    pub(crate) fn with(mut self, piece: SetPiece) -> SetItems {
-        match self.set_pieces.iter_mut().find(|old| old.id == piece.id) {
-            Some(old) => *old = piece,
-            None => self.set_pieces.push(piece),
+    /// With `item` in place of the one with its id, or else after the last.
+    pub(crate) fn with(mut self, item: SetItem) -> SetItems {
+        match item {
+            SetItem::SetPiece(piece) => put(&mut self.set_pieces, piece, |piece| piece.id),
+            SetItem::Light(light) => put(&mut self.lights, light, |light| light.id),
         }
         self
     }
@@ -141,8 +162,104 @@ impl SetItems {
     /// Without `item`.
     pub(crate) fn without(&self, item: SetItemId) -> SetItems {
         let pieces = self.set_pieces.iter().filter(|piece| piece.id != item);
+        let lights = self.lights.iter().filter(|light| light.id != item);
         SetItems {
             set_pieces: pieces.cloned().collect(),
+            lights: lights.cloned().collect(),
+        }
+    }
+
+    /// A copy of `item`.
+    fn find(&self, item: SetItemId) -> Option<SetItem> {
+        let mut pieces = self.set_pieces.iter();
+        let piece = pieces.find(|piece| piece.id == item);
+        let light = || self.lights.iter().find(|light| light.id == item);
+        (piece.cloned().map(SetItem::SetPiece)).or_else(|| light().cloned().map(SetItem::Light))
+    }
+}
+
+/// Puts `new` in place of the one of `all` with its id, or else after the last.
+fn put<T>(all: &mut Vec<T>, new: T, id: impl Fn(&T) -> SetItemId) {
+    match all.iter_mut().find(|old| id(old) == id(&new)) {
+        Some(old) => *old = new,
+        None => all.push(new),
+    }
+}
+
+/// Anything that a Location or a Set holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SetItem {
+    SetPiece(SetPiece),
+    Light(Light),
+}
+
+impl SetItem {
+    /// The same with the id `id`.
+    pub(crate) fn with_id(self, id: SetItemId) -> SetItem {
+        match self {
+            SetItem::SetPiece(piece) => SetItem::SetPiece(SetPiece { id, ..piece }),
+            SetItem::Light(light) => SetItem::Light(Light { id, ..light }),
+        }
+    }
+
+    fn id(&self) -> SetItemId {
+        match self {
+            SetItem::SetPiece(piece) => piece.id,
+            SetItem::Light(light) => light.id,
+        }
+    }
+
+    fn kind(&self) -> SetItemKind {
+        match self {
+            SetItem::SetPiece(_) => SetItemKind::SetPiece,
+            SetItem::Light(_) => SetItemKind::Light,
+        }
+    }
+}
+
+/// What a Set Item is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SetItemKind {
+    SetPiece,
+    Light,
+}
+
+impl fmt::Display for SetItemKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            SetItemKind::SetPiece => "Set Piece",
+            SetItemKind::Light => "light",
+        })
+    }
+}
+
+/// A Set Item to be, without its id.
+#[derive(Debug, Clone)]
+pub(crate) enum NewSetItem {
+    SetPiece {
+        asset: AssetId,
+        name: Option<String>,
+        transform: Transform,
+    },
+    Light {
+        name: Option<String>,
+        settings: LightSettings,
+    },
+}
+
+/// What is to be different about a Set Item of each kind.
+#[derive(Debug, Clone)]
+pub(crate) enum SetItemChange {
+    SetPiece(SetPieceChange),
+    Light(LightChange),
+}
+
+impl SetItemChange {
+    pub(crate) fn is_empty(&self) -> bool {
+        match self {
+            SetItemChange::SetPiece(change) => *change == SetPieceChange::default(),
+            SetItemChange::Light(change) => *change == LightChange::default(),
         }
     }
 }
@@ -152,12 +269,8 @@ impl SetItems {
 pub struct Location {
     #[serde(flatten)]
     pub items: SetItems,
-}
-
-impl SetPieceChange {
-    pub(crate) fn is_empty(&self) -> bool {
-        *self == SetPieceChange::default()
-    }
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<Environment>,
 }
 
 impl Location {
@@ -179,6 +292,10 @@ pub struct Set {
     /// so may the Shot.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub hidden: BTreeSet<SetItemId>,
+    /// Whether the Location's environment isn't there in this Shot, whichever
+    /// that is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hides_environment: bool,
 }
 
 /// Who holds a Set Item: a Scene in its Location, for all its Shots, or one
@@ -225,6 +342,10 @@ pub struct ResolvedSet {
     pub camera: CameraPath,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub set_pieces: Vec<ResolvedSetPiece>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lights: Vec<Light>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<ResolvedEnvironment>,
 }
 
 /// A Set Piece with what it is of.
@@ -239,15 +360,29 @@ pub struct ResolvedSetPiece {
     pub correction: Correction,
 }
 
+/// An environment with its picture.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ResolvedEnvironment {
+    #[serde(flatten)]
+    pub environment: Environment,
+    /// Its picture's media, if it is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<MediaRef>,
+}
+
 /// What of a [`ResolvedSet`] counts for what is made of it, in a stable serde
 /// form. One with only a camera is as it was when there was nothing else, so
-/// whatever joins is left out while there is none of it. A name isn't seen. An
-/// id is, in the map of Set Pieces.
+/// whatever joins is left out while there is none of it. A name isn't seen. The
+/// id of a Set Piece is, in the map of those, and that of a light isn't.
 #[derive(Serialize)]
 pub(crate) struct KeyedSet<'a> {
     camera: &'a CameraPath,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     set_pieces: Vec<KeyedSetPiece<'a>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    lights: Vec<&'a LightSettings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    environment: Option<KeyedEnvironment<'a>>,
 }
 
 #[derive(Serialize)]
@@ -256,6 +391,38 @@ struct KeyedSetPiece<'a> {
     asset: &'a BlobHash,
     correction: &'a Correction,
     transform: &'a Transform,
+}
+
+#[derive(Serialize)]
+struct KeyedEnvironment<'a> {
+    brightness: Millionths,
+    #[serde(flatten)]
+    look: KeyedLook<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum KeyedLook<'a> {
+    Color([Millionths; 3]),
+    Picture {
+        asset: Option<&'a BlobHash>,
+        turn: Millionths,
+    },
+}
+
+impl ResolvedEnvironment {
+    fn keyed(&self) -> KeyedEnvironment<'_> {
+        KeyedEnvironment {
+            brightness: self.environment.brightness,
+            look: match self.environment.kind {
+                EnvironmentKind::Color(color) => KeyedLook::Color(color),
+                EnvironmentKind::Picture { turn, .. } => KeyedLook::Picture {
+                    asset: self.media.as_ref().map(|media| &media.blob),
+                    turn,
+                },
+            },
+        }
+    }
 }
 
 impl ResolvedSet {
@@ -277,6 +444,8 @@ impl ResolvedSet {
         KeyedSet {
             camera: &self.camera,
             set_pieces: pieces.collect(),
+            lights: self.lights.iter().map(|light| &light.settings).collect(),
+            environment: self.environment.as_ref().map(ResolvedEnvironment::keyed),
         }
     }
 }
@@ -314,14 +483,14 @@ impl Storyboard {
         found.ok_or(Error::SetItemNotFound { item })
     }
 
-    /// The Set Piece `item`, who holds it, and all that they hold.
-    pub(crate) fn set_piece(
+    /// The Set Item `item`, who holds it, and all that they hold.
+    pub(crate) fn set_item(
         &self,
         item: SetItemId,
-    ) -> Result<(SetHolder, &SetItems, &SetPiece), Error> {
+    ) -> Result<(SetHolder, &SetItems, SetItem), Error> {
         let (holder, items) = self.holder_of(item)?;
-        let piece = items.set_pieces.iter().find(|piece| piece.id == item);
-        Ok((holder, items, piece.ok_or(Error::SetItemNotFound { item })?))
+        let found = items.find(item).ok_or(Error::SetItemNotFound { item })?;
+        Ok((holder, items, found))
     }
 
     /// Refuses `item` unless `shot` inherits it, or would if it didn't hide it.
@@ -341,23 +510,35 @@ impl Project {
     /// The resolved Set of `shot`. Fails if it, or an Asset in it, doesn't exist.
     pub fn resolved_set(&self, shot: ShotId) -> Result<ResolvedSet, Error> {
         let set = self.storyboard.set(shot)?;
-        let shared = self.storyboard.location_of(shot);
-        let shared = shared.map_or(&[][..], |location| &location.items.set_pieces);
-        let shown = shared.iter().filter(|item| !set.hidden.contains(&item.id));
-        let pieces = shown.chain(&set.items.set_pieces).map(|piece| {
+        let location = self.storyboard.location_of(shot);
+        let shared = location.map(|location| &location.items).into_iter();
+        let is_shown = |item: &SetItemId| !set.hidden.contains(item);
+        let pieces = shared.clone().flat_map(|items| &items.set_pieces);
+        let pieces = pieces.filter(|piece| is_shown(&piece.id));
+        let pieces = pieces.chain(&set.items.set_pieces).map(|piece| {
             let asset = self.asset(piece.asset)?;
             Ok(ResolvedSetPiece {
                 piece: piece.clone(),
-                media: MediaRef {
-                    blob: asset.blob,
-                    spec: asset.spec.clone(),
-                },
+                media: asset.media(),
                 correction: asset.correction,
+            })
+        });
+        let lights = shared.flat_map(|items| &items.lights);
+        let lights = lights.filter(|light| is_shown(&light.id));
+        let environment = location.and_then(|location| location.environment);
+        let environment = environment.filter(|_| !set.hides_environment);
+        let environment = environment.map(|environment| {
+            let picture = environment.picture().map(|asset| self.asset(asset));
+            Ok::<_, Error>(ResolvedEnvironment {
+                environment,
+                media: picture.transpose()?.map(Asset::media),
             })
         });
         Ok(ResolvedSet {
             camera: set.camera.clone(),
             set_pieces: pieces.collect::<Result<_, Error>>()?,
+            lights: lights.chain(&set.items.lights).cloned().collect(),
+            environment: environment.transpose()?,
         })
     }
 
@@ -367,6 +548,14 @@ impl Project {
         for (_, items) in self.storyboard.all_set_items() {
             for piece in &items.set_pieces {
                 self.checked_set_piece(piece.clone())?;
+            }
+            for light in &items.lights {
+                checked_light(light.clone())?;
+            }
+        }
+        for scene in &self.storyboard.scenes {
+            if let Some(environment) = scene.location.environment {
+                self.checked_environment(environment)?;
             }
         }
         Ok(())
@@ -381,48 +570,57 @@ impl Project {
         }
     }
 
-    /// A new Set Piece with the id `id`. Without a name it is called as its
-    /// Asset is.
-    pub(crate) fn new_set_piece(
-        &self,
-        id: SetItemId,
-        asset: AssetId,
-        name: Option<String>,
-        transform: Transform,
-    ) -> Result<SetPiece, Error> {
-        let name = name.map_or_else(|| Ok(self.asset(asset)?.name.clone()), Ok::<_, Error>)?;
-        self.checked_set_piece(SetPiece {
-            id,
-            name,
-            asset,
-            transform,
-        })
+    /// `new` with the id `id`. Without a name a Set Piece is called as its
+    /// Asset is, and a light by its kind.
+    pub(crate) fn new_set_item(&self, id: SetItemId, new: NewSetItem) -> Result<SetItem, Error> {
+        match new {
+            NewSetItem::SetPiece {
+                asset,
+                name,
+                transform,
+            } => {
+                let name = match name {
+                    Some(name) => name,
+                    None => self.asset(asset)?.name.clone(),
+                };
+                let piece = self.checked_set_piece(SetPiece {
+                    id,
+                    name,
+                    asset,
+                    transform,
+                })?;
+                Ok(SetItem::SetPiece(piece))
+            }
+            NewSetItem::Light { name, settings } => {
+                let name = name.unwrap_or_else(|| settings.kind.name().to_owned());
+                checked_light(Light { id, name, settings }).map(SetItem::Light)
+            }
+        }
     }
 
-    /// `piece` with `change`.
-    pub(crate) fn changed_set_piece(
+    /// `item` with `change`, which must be one for its kind.
+    pub(crate) fn changed_set_item(
         &self,
-        piece: &SetPiece,
-        change: SetPieceChange,
-    ) -> Result<SetPiece, Error> {
-        let SetPieceChange {
-            name,
-            asset,
-            position,
-            rotation,
-            scale,
-        } = change;
-        let old = piece.transform;
-        self.checked_set_piece(SetPiece {
-            id: piece.id,
-            name: name.unwrap_or_else(|| piece.name.clone()),
-            asset: asset.unwrap_or(piece.asset),
-            transform: Transform {
-                position: position.unwrap_or(old.position),
-                rotation: rotation.unwrap_or(old.rotation),
-                scale: scale.unwrap_or(old.scale),
-            },
-        })
+        item: SetItem,
+        change: SetItemChange,
+    ) -> Result<SetItem, Error> {
+        let refusal = Error::SetItemIsAnother {
+            item: item.id(),
+            kind: item.kind(),
+        };
+        match (item, change) {
+            (SetItem::SetPiece(piece), SetItemChange::SetPiece(change)) => {
+                let piece = self.checked_set_piece(piece.changed(change))?;
+                Ok(SetItem::SetPiece(piece))
+            }
+            (SetItem::Light(light), SetItemChange::Light(change)) => {
+                let settings = light.settings.changed(&change);
+                let name = change.name.unwrap_or(light.name);
+                let id = light.id;
+                checked_light(Light { id, name, settings }).map(SetItem::Light)
+            }
+            _ => Err(refusal),
+        }
     }
 
     /// `piece` as it is kept, if it can be.
@@ -435,6 +633,29 @@ impl Project {
             ..piece
         })
     }
+
+    /// `environment` as it is kept, if it can be.
+    pub(crate) fn checked_environment(
+        &self,
+        environment: Environment,
+    ) -> Result<Environment, Error> {
+        if let Some(asset) = environment.picture()
+            && !is_panorama(&self.asset(asset)?.spec)
+        {
+            return Err(Error::AssetIsNotAPanorama { asset });
+        }
+        Ok(environment.checked()?)
+    }
+}
+
+/// `light` as it is kept, if it can be.
+fn checked_light(light: Light) -> Result<Light, Error> {
+    check_name("a light", &light.name)?;
+    Ok(Light {
+        name: light.name.trim().to_owned(),
+        settings: light.settings.checked()?,
+        ..light
+    })
 }
 
 #[cfg(test)]
@@ -442,6 +663,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::lights::LightKind;
     use crate::media::{BoundingBox, MediaSpec, MeshSpec};
 
     /// A Set source's key was this in M4, and is as long as nothing stands there.
@@ -450,6 +672,64 @@ mod tests {
         let set = ResolvedSet::default();
         let keyed = serde_json::to_value(set.keyed()).unwrap();
         assert_eq!(keyed, json!({ "camera": set.camera }));
+    }
+
+    #[test]
+    fn a_set_is_keyed_by_what_lights_it() {
+        let number = Millionths::whole;
+        let light = Light {
+            id: SetItemId(4),
+            name: "Lamp".to_owned(),
+            settings: LightSettings {
+                kind: LightKind::Point {
+                    position: [number(1); 3],
+                },
+                color: [number(1); 3],
+                brightness: number(40),
+            },
+        };
+        let sky = |blob, turn| ResolvedEnvironment {
+            environment: Environment {
+                kind: EnvironmentKind::Picture {
+                    asset: AssetId(7),
+                    turn: number(turn),
+                },
+                brightness: number(1),
+            },
+            media: Some(crate_of(blob).media),
+        };
+        let keyed = |change: &dyn Fn(&mut ResolvedSet)| {
+            let mut set = ResolvedSet {
+                lights: vec![light.clone()],
+                environment: Some(sky(1, 0)),
+                ..ResolvedSet::default()
+            };
+            change(&mut set);
+            serde_json::to_string(&set.keyed()).unwrap()
+        };
+        let black = EnvironmentKind::Color([number(0); 3]);
+        let seen = [
+            keyed(&|_| ()),
+            keyed(&|set| set.lights.clear()),
+            keyed(&|set| set.lights[0].settings.brightness = number(41)),
+            keyed(&|set| set.lights[0].settings.color[0] = number(0)),
+            keyed(&|set| {
+                let direction = [number(0), number(1), number(0)];
+                set.lights[0].settings.kind = LightKind::Directional { direction };
+            }),
+            keyed(&|set| set.environment = None),
+            keyed(&|set| set.environment = Some(sky(2, 0))),
+            keyed(&|set| set.environment = Some(sky(1, 90))),
+            keyed(&|set| set.environment.as_mut().unwrap().environment.kind = black),
+            keyed(&|set| set.environment.as_mut().unwrap().environment.brightness = number(2)),
+        ];
+        let different: BTreeSet<_> = seen.iter().collect();
+        assert_eq!(different.len(), seen.len());
+        let other = keyed(&|set| {
+            set.lights[0].name = "Bulb".to_owned();
+            set.lights[0].id = SetItemId(5);
+        });
+        assert_eq!(other, seen[0]);
     }
 
     /// A crate whose mesh is the one byte `blob`.

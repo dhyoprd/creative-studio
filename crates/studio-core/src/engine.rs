@@ -52,6 +52,7 @@ use crate::routing::weights_for;
 use crate::routing::{Circumstances, KeyGap, Reach, Router, RoutingError, RoutingPolicy};
 use crate::run::{RunId, Runner, Surroundings, node_cache, reuse};
 use crate::services::Services;
+use crate::sets::{NewSetItem, SetItemChange};
 use crate::sounds::{Measuring, unmeasured};
 use crate::storyboard::{Slot, Storyboard};
 use crate::time::Rational;
@@ -597,27 +598,71 @@ impl Engine {
                 name,
                 transform,
             } => {
-                let place = Change::PlaceSetPiece {
-                    holder,
+                let new = NewSetItem::SetPiece {
                     asset,
                     name,
                     transform,
                 };
-                self.change(project, expect, place)
+                self.change(project, expect, Change::PlaceSetItem { holder, new })
+            }
+            Command::PlaceLight {
+                project,
+                holder,
+                name,
+                settings,
+            } => {
+                let new = NewSetItem::Light { name, settings };
+                self.change(project, expect, Change::PlaceSetItem { holder, new })
             }
             Command::UpdateSetPiece {
                 project,
                 item,
                 change,
-            } => self.change(project, expect, Change::UpdateSetPiece { item, change }),
+            } => {
+                let change = SetItemChange::SetPiece(change);
+                self.change(project, expect, Change::UpdateSetItem { item, change })
+            }
+            Command::UpdateLight {
+                project,
+                item,
+                change,
+            } => {
+                let change = SetItemChange::Light(change);
+                self.change(project, expect, Change::UpdateSetItem { item, change })
+            }
             Command::UpdateSetPieceInShot {
                 project,
                 shot,
                 item,
                 change,
             } => {
-                let change = Change::UpdateSetPieceInShot { shot, item, change };
+                let change = SetItemChange::SetPiece(change);
+                let change = Change::UpdateSetItemInShot { shot, item, change };
                 self.change(project, expect, change)
+            }
+            Command::UpdateLightInShot {
+                project,
+                shot,
+                item,
+                change,
+            } => {
+                let change = SetItemChange::Light(change);
+                let change = Change::UpdateSetItemInShot { shot, item, change };
+                self.change(project, expect, change)
+            }
+            Command::SetEnvironment {
+                project,
+                scene,
+                environment,
+            } => {
+                let change = Change::SetEnvironment { scene, environment };
+                self.change(project, expect, change)
+            }
+            Command::HideEnvironment { project, shot } => {
+                self.change(project, expect, Change::HideEnvironment { shot })
+            }
+            Command::ShowEnvironment { project, shot } => {
+                self.change(project, expect, Change::ShowEnvironment { shot })
             }
             Command::RemoveSetItem { project, item } => {
                 self.change(project, expect, Change::RemoveSetItem { item })

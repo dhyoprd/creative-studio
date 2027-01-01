@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::blobs::{BlobHash, BlobStore, StageError, Staged};
 use crate::error::Error;
+use crate::exec::MediaRef;
 use crate::made_with::MadeWith;
 use crate::media::{Correction, MediaError, MediaKind, MediaReader, MediaSpec, ThreeDReader};
 use crate::simple_shape::SimpleShape;
@@ -67,6 +68,14 @@ impl Asset {
     /// The media kind its probe found.
     pub fn kind(&self) -> MediaKind {
         self.spec.kind()
+    }
+
+    /// Its media, by reference.
+    pub(crate) fn media(&self) -> MediaRef {
+        MediaRef {
+            blob: self.blob,
+            spec: self.spec.clone(),
+        }
     }
 }
 

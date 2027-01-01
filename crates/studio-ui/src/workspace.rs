@@ -1822,6 +1822,11 @@ fn action_name(command: &Command) -> &'static str {
         Command::UpdateSetPiece { .. } | Command::UpdateSetPieceInShot { .. } => {
             "Changing the Set Piece"
         }
+        Command::PlaceLight { .. } => "Placing the light",
+        Command::UpdateLight { .. } | Command::UpdateLightInShot { .. } => "Changing the light",
+        Command::SetEnvironment { .. } => "Changing the environment",
+        Command::HideEnvironment { .. } => "Hiding the environment in the Shot",
+        Command::ShowEnvironment { .. } => "Showing the environment in the Shot",
         Command::RemoveSetItem { .. } => "Removing the Set Item",
         Command::HideSetItem { .. } => "Hiding the Set Item in the Shot",
         Command::ShowSetItem { .. } => "Showing the Set Item in the Shot",
