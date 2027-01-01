@@ -44,6 +44,7 @@ mod job_layer;
 mod job_slots;
 mod job_watch;
 mod jobs;
+mod keep;
 mod ledger;
 mod links;
 mod live_jobs;

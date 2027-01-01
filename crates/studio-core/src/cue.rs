@@ -60,7 +60,7 @@ impl Cue {
 
 /// Inserts `cue` at `index` among `cues`, or after the last.
 pub(crate) fn insert(cues: &mut Vec<Cue>, cue: Cue, index: Option<usize>) -> Result<(), Error> {
-    check_name("Cue", &cue.name)?;
+    check_name("a Cue", &cue.name)?;
     let index = insertion(index, cues.len(), "Cue")?;
     cues.insert(index, cue);
     Ok(())
@@ -74,7 +74,7 @@ pub(crate) fn remove(cues: &mut Vec<Cue>, id: CueId) -> Result<(Cue, usize), Err
 
 /// Renames a Cue, returning its old name.
 pub(crate) fn rename(cues: &mut [Cue], id: CueId, name: String) -> Result<String, Error> {
-    check_name("Cue", &name)?;
+    check_name("a Cue", &name)?;
     Ok(std::mem::replace(&mut find(cues, id)?.name, name))
 }
 

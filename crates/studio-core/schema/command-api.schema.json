@@ -4659,6 +4659,133 @@
           "type": "object"
         },
         {
+          "description": "The Node has no output of this name.",
+          "oneOf": [
+            {
+              "properties": {
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "shot"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "cue": {
+                  "$ref": "#/$defs/CueId"
+                }
+              },
+              "required": [
+                "cue"
+              ],
+              "type": "object"
+            }
+          ],
+          "properties": {
+            "error": {
+              "const": "output_not_found",
+              "type": "string"
+            },
+            "output": {
+              "$ref": "#/$defs/PortRef"
+            }
+          },
+          "required": [
+            "error",
+            "output"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`keep_as_asset` was asked to keep what isn't media.",
+          "oneOf": [
+            {
+              "properties": {
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "shot"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "cue": {
+                  "$ref": "#/$defs/CueId"
+                }
+              },
+              "required": [
+                "cue"
+              ],
+              "type": "object"
+            }
+          ],
+          "properties": {
+            "error": {
+              "const": "output_is_not_media",
+              "type": "string"
+            },
+            "makes": {
+              "$ref": "#/$defs/PortType"
+            },
+            "output": {
+              "$ref": "#/$defs/PortRef"
+            }
+          },
+          "required": [
+            "error",
+            "output",
+            "makes"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`keep_as_asset` was asked to keep a result that isn't there: the Node\nnever ran as it is now, or what it made is gone.",
+          "oneOf": [
+            {
+              "properties": {
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "shot"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "cue": {
+                  "$ref": "#/$defs/CueId"
+                }
+              },
+              "required": [
+                "cue"
+              ],
+              "type": "object"
+            }
+          ],
+          "properties": {
+            "error": {
+              "const": "no_result_to_keep",
+              "type": "string"
+            },
+            "output": {
+              "$ref": "#/$defs/PortRef"
+            }
+          },
+          "required": [
+            "error",
+            "output"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The Node Graph has no such connection.",
           "properties": {
             "error": {
@@ -9198,6 +9325,7 @@
             "reroll",
             "set_node_editor",
             "import_media",
+            "keep_as_asset",
             "add_track",
             "place_clip",
             "add_clip_sound",
@@ -11411,6 +11539,31 @@
             "reply",
             "revision",
             "asset"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`keep_as_asset` was applied, and `asset` is what was to be kept. If the\nproject had it `already`, nothing changed and it is still at `revision`.",
+          "properties": {
+            "already": {
+              "type": "boolean"
+            },
+            "asset": {
+              "$ref": "#/$defs/AssetId"
+            },
+            "reply": {
+              "const": "asset_kept",
+              "type": "string"
+            },
+            "revision": {
+              "$ref": "#/$defs/Revision"
+            }
+          },
+          "required": [
+            "reply",
+            "revision",
+            "asset",
+            "already"
           ],
           "type": "object"
         },
@@ -14065,6 +14218,66 @@
               "required": [
                 "project",
                 "path"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Keeps what `output` of a Shot's or a Cue's Node Graph gives as an Asset,\nwhich stays whatever becomes of the graph and the cache (ADR-0006). It\nis the result that a Run would find cached now. Without one the Node has\nto run first, and the command is refused with `no_result_to_keep`. Only\nmedia can be kept, and as for a Run, the whole graph has to compile.\n\nThe Asset is called `name`, or after its Node without one. If the\nproject has an Asset of the very result already, such as from its Take,\nnothing is added and that one is the reply.",
+          "properties": {
+            "method": {
+              "const": "keep_as_asset",
+              "type": "string"
+            },
+            "params": {
+              "description": "A Shot or a Cue, as the owner of a Node Graph and its Takes. On the wire it\nis a `shot`, or else a `cue`, beside whatever is said about it.",
+              "oneOf": [
+                {
+                  "properties": {
+                    "shot": {
+                      "$ref": "#/$defs/ShotId"
+                    }
+                  },
+                  "required": [
+                    "shot"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "cue": {
+                      "$ref": "#/$defs/CueId"
+                    }
+                  },
+                  "required": [
+                    "cue"
+                  ],
+                  "type": "object"
+                }
+              ],
+              "properties": {
+                "name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "output": {
+                  "$ref": "#/$defs/PortRef"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project",
+                "output"
               ],
               "type": "object"
             }

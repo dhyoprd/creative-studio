@@ -545,13 +545,16 @@ impl Workspace {
         open.previews.event(event);
         open.runs.apply(event);
         // What is cached, and where a Node last ran, changed with no new
-        // revision. The Jobs of a Run that goes on are heard of at its end.
-        let over = match event {
-            Event::RunFinished { .. } => true,
+        // revision. The Jobs of a Run that goes on are heard of as its Nodes
+        // finish.
+        let news = match event {
+            Event::RunStarted { .. } | Event::NodeFinished { .. } | Event::RunFinished { .. } => {
+                true
+            }
             Event::JobUpdated { job, .. } => !job.state.is_going() && open.runs.active().is_none(),
             _ => false,
         };
-        if over {
+        if news {
             open.compile_asked = None;
         }
         open.jobs.event(event);
@@ -804,6 +807,19 @@ impl Workspace {
                         "Placed Clip {clip} without sound, as it isn't known yet whether there \
                          is any. “Add its sound”, in its menu, can place it in a moment."
                     ));
+                }
+            }
+            Ok(Reply::AssetKept {
+                asset,
+                already: true,
+                ..
+            }) => {
+                if let Command::KeepAsAsset { project, .. } = request.command
+                    && let Some(open) = open_as(&mut self.open, project)
+                    && let Some(known) = open.projection.project()
+                    && let Ok(known) = known.asset(asset)
+                {
+                    self.notice = Some(format!("It is an Asset already: “{}”.", known.name));
                 }
             }
             Ok(Reply::Compiled { dag, reuse }) => {
@@ -1796,6 +1812,7 @@ fn action_name(command: &Command) -> &'static str {
         Command::DismissJob { .. } => "Dismissing the Job",
         Command::ListJobs { .. } => "Listing the Jobs",
         Command::ImportMedia { .. } => "Importing the media",
+        Command::KeepAsAsset { .. } => "Keeping the result as an Asset",
         Command::Undo { .. } => "Undo",
         Command::Redo { .. } => "Redo",
         Command::Snapshot { .. } => "Loading the project",

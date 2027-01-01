@@ -23,6 +23,13 @@ enum Outcome {
     Invalid(Vec<CompileError>),
 }
 
+/// Where the engine has a Node's result.
+enum Standing {
+    Cached,
+    InFlight,
+    Missing,
+}
+
 /// What a Run would add for a Node's Job to what is already paid for.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum NewCost {
@@ -63,15 +70,34 @@ impl Compiled {
     /// What a Run would add for the Job of `node`, if it has one.
     pub(crate) fn new_cost_of(&self, node: NodeId) -> Option<NewCost> {
         let cost = self.node(node)?.cost?;
+        Some(match self.standing(node)? {
+            Standing::Cached => NewCost::Cached,
+            Standing::InFlight => NewCost::InFlight,
+            Standing::Missing => NewCost::Costs(cost),
+        })
+    }
+
+    /// Why there is no result of `node` to keep, unless there is.
+    pub(crate) fn why_no_result(&self, node: NodeId) -> Option<&'static str> {
+        match self.standing(node) {
+            None => Some("The Node Graph has problems to solve first"),
+            Some(Standing::Cached) => None,
+            Some(Standing::InFlight) => Some("It is being made"),
+            Some(Standing::Missing) => Some("Run the Node first: it has no result as it is now"),
+        }
+    }
+
+    /// Where the result of `node` is, if the graph compiles.
+    fn standing(&self, node: NodeId) -> Option<Standing> {
         let Outcome::Routed { reuse, .. } = &self.outcome else {
             return None;
         };
         Some(if reuse.cached.contains(&node) {
-            NewCost::Cached
+            Standing::Cached
         } else if reuse.in_flight.contains(&node) {
-            NewCost::InFlight
+            Standing::InFlight
         } else {
-            NewCost::Costs(cost)
+            Standing::Missing
         })
     }
 

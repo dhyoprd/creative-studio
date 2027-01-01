@@ -112,7 +112,7 @@ pub(crate) struct Slot {
 impl Storyboard {
     /// Inserts `scene` at `index`, or after the last Scene.
     pub(crate) fn insert_scene(&mut self, scene: Scene, index: Option<usize>) -> Result<(), Error> {
-        check_name("Scene", &scene.name)?;
+        check_name("a Scene", &scene.name)?;
         let index = insertion(index, self.scenes.len(), "Scene")?;
         self.scenes.insert(index, scene);
         Ok(())
@@ -126,7 +126,7 @@ impl Storyboard {
 
     /// Renames a Scene, returning its old name.
     pub(crate) fn rename_scene(&mut self, scene: SceneId, name: String) -> Result<String, Error> {
-        check_name("Scene", &name)?;
+        check_name("a Scene", &name)?;
         let index = self.scene_index(scene)?;
         Ok(std::mem::replace(&mut self.scenes[index].name, name))
     }
@@ -140,7 +140,7 @@ impl Storyboard {
 
     /// Inserts `shot` at `slot`.
     pub(crate) fn insert_shot(&mut self, shot: Shot, slot: Slot) -> Result<(), Error> {
-        check_name("Shot", &shot.name)?;
+        check_name("a Shot", &shot.name)?;
         let shots = self.shots_mut(slot.scene)?;
         let index = insertion(slot.index, shots.len(), "Shot")?;
         shots.insert(index, shot);
@@ -160,7 +160,7 @@ impl Storyboard {
 
     /// Renames a Shot, returning its old name.
     pub(crate) fn rename_shot(&mut self, shot: ShotId, name: String) -> Result<String, Error> {
-        check_name("Shot", &name)?;
+        check_name("a Shot", &name)?;
         let (scene, index) = self.locate_shot(shot)?;
         Ok(std::mem::replace(
             &mut self.shots_mut(scene)?[index].name,

@@ -85,6 +85,14 @@ impl Value {
         }
     }
 
+    /// The media, if this is media.
+    pub(crate) fn into_media(self) -> Option<MediaRef> {
+        match self {
+            Value::Media(media) => Some(media),
+            _ => None,
+        }
+    }
+
     /// The Camera Path, if this is one.
     pub fn as_camera(&self) -> Option<&CameraPath> {
         match self {

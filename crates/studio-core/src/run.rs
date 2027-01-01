@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::io;
 use std::panic::AssertUnwindSafe;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -43,9 +44,10 @@ use crate::job_layer::{JobLayer, JobOrder};
 use crate::job_slots::{JobSlots, MOST_JOBS};
 use crate::job_watch::{JobHome, JobProject};
 use crate::jobs::{JobId, VoiceSource};
+use crate::keep::Made;
 use crate::ledger::{JobRecord, Unfinished};
 use crate::live_jobs::LiveJob;
-use crate::made_with::{self, MadeWith};
+use crate::made_with::{Behind, MadeWith};
 use crate::map_frames::{FrameIo, map_frames};
 use crate::media::{Frame, FrameRequest, MediaReader, MediaWriter};
 use crate::model::{Format, ProjectId, Revision};
@@ -107,13 +109,9 @@ impl Default for Workers {
 pub(crate) struct TakeMedia {
     pub(crate) node: NodeId,
     pub(crate) key: CacheKey,
-    pub(crate) media: MediaRef,
+    pub(crate) made: Made,
     /// When each word is said in it, if the Node put that out beside it.
     pub(crate) words: Option<WordTimings>,
-    /// Whether it derives from the user's media.
-    pub(crate) user_media: bool,
-    /// The Endpoints behind it.
-    pub(crate) made_with: Vec<MadeWith>,
 }
 
 /// What a Run of a Shot or a Cue made, for the Take that keeps it.
@@ -417,8 +415,18 @@ fn cached(
 ) -> Option<NodeOutputs> {
     let descriptor = node_types.get(&node.node_type)?;
     let outputs = cache.peek(&node.key, descriptor.cost)?;
-    let is_whole = unfilled_port(descriptor, node, &outputs.values).is_none();
-    (is_whole && asks.take(&outputs.fallbacks)).then_some(outputs)
+    serve(descriptor, node, asks, &outputs).then_some(outputs)
+}
+
+/// Whether a Run whose Nodes ask Routing for `asks` takes `outputs` out of the
+/// cache for `node`.
+fn serve(
+    descriptor: &NodeTypeDescriptor,
+    node: &DagNode,
+    asks: &Asks,
+    outputs: &NodeOutputs,
+) -> bool {
+    unfilled_port(descriptor, node, &outputs.values).is_none() && asks.take(&outputs.fallbacks)
 }
 
 /// What a graph is compiled in: the registries, what Routing goes by, and what
@@ -431,6 +439,17 @@ pub(crate) struct Surroundings {
 }
 
 impl Surroundings {
+    /// What a Run would take out of the cache for `node`, if anything, with its
+    /// media in the project's blobs.
+    pub(crate) fn taken(&self, node: &DagNode, asks: &Asks) -> io::Result<Option<NodeOutputs>> {
+        let Some(descriptor) = self.node_types.get(&node.node_type) else {
+            return Ok(None);
+        };
+        let cached = self.cache.get(&node.key, descriptor.cost)?;
+        let outputs = cached.map(|(_, outputs)| outputs);
+        Ok(outputs.filter(|outputs| serve(descriptor, node, asks, outputs)))
+    }
+
     /// What the cache has for `node`, if it has anything that a Run would take.
     pub(crate) fn made_before(&self, node: &DagNode, asks: &Asks) -> Option<Earlier> {
         let outputs = cached(&self.node_types, &self.cache, node, asks)?;
@@ -1353,24 +1372,23 @@ impl Coordinator {
         waits.unwrap_or(&self.runner.cpu).spawn(work);
     }
 
-    /// What the outputs of `node` were made with, over every Node behind it
-    /// and the Assets those were given, now that all of `states` are done.
-    fn made_with(&self, node: NodeId, states: &[NodeState]) -> Vec<MadeWith> {
-        let mut all = Vec::new();
-        for behind in self.dag.behind(|wanted| wanted.id == node) {
-            all.extend(behind.made_from.iter().cloned());
-            if behind.endpoint.is_none() {
-                continue;
-            }
-            all.push(match &states[self.index[&behind.id]] {
-                // The cache may have it from before this was kept.
-                NodeState::Done(outputs) => {
-                    (outputs.made_with.as_deref()).map_or(MadeWith::Unrecorded, MadeWith::clone)
-                }
-                _ => unreachable!("every Node of a Run without failures finished"),
-            });
-        }
-        made_with::each_once(&all)
+    /// What `outputs`, which are those of `node`, were made with, now that all
+    /// of `states` are done.
+    fn made_with(
+        &self,
+        node: NodeId,
+        outputs: &NodeOutputs,
+        states: &[NodeState],
+    ) -> Vec<MadeWith> {
+        let behind = Behind {
+            dag: &self.dag,
+            fallbacks: &outputs.fallbacks,
+            endpoints: &self.runner.services.providers.endpoints(),
+        };
+        behind.made_with(node, |behind| match &states[self.index[&behind.id]] {
+            NodeState::Done(outputs) => Some(outputs.made_with.as_deref().cloned()),
+            _ => unreachable!("every Node of a Run without failures finished"),
+        })
     }
 
     /// The Take of a Run whose every Node finished, kept through the writer,
@@ -1390,7 +1408,7 @@ impl Coordinator {
             };
             fallbacks.extend(outputs.fallbacks.clone());
             let words = outputs.values.values().find_map(Value::as_words);
-            let made_with = self.made_with(node.id, states);
+            let made_with = self.made_with(node.id, outputs, states);
             // Compile checked that an Output Node outputs media that a Take can
             // hold. Whatever it makes in 3D besides stays in the cache.
             media.extend(
@@ -1402,10 +1420,12 @@ impl Coordinator {
                     .map(|m| TakeMedia {
                         node: node.id,
                         key: node.key,
-                        media: m.clone(),
+                        made: Made {
+                            media: m.clone(),
+                            user_media: node.makes_user_media,
+                            made_with: made_with.clone(),
+                        },
                         words: words.filter(|_| m.spec.sound().is_some()).cloned(),
-                        user_media: node.makes_user_media,
-                        made_with: made_with.clone(),
                     }),
             );
         }
