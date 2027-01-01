@@ -99,7 +99,7 @@
           "type": "array"
         },
         "name": {
-          "description": "The imported file's name.",
+          "description": "What it is called: the imported file's name, or what it was given.",
           "type": "string"
         },
         "spec": {
@@ -108,7 +108,7 @@
         },
         "user_media": {
           "default": true,
-          "description": "Whether it is the user's media: imported, or made by a Run from media\nthat is. Only what Runs made from prompts alone isn't. Before a cloud\nEndpoint is first sent the user's media, they are asked. An Asset\nnobody recorded this of counts as theirs.",
+          "description": "Whether it is the user's media: imported, or made by a Run from media\nthat is. Only what Runs made from prompts alone and the shapes that ship\nwith the app aren't. Before a cloud\nEndpoint is first sent the user's media, they are asked. An Asset\nnobody recorded this of counts as theirs.",
           "type": "boolean"
         }
       },
@@ -9325,6 +9325,7 @@
             "reroll",
             "set_node_editor",
             "import_media",
+            "add_simple_shape",
             "keep_as_asset",
             "add_track",
             "place_clip",
@@ -11543,7 +11544,7 @@
           "type": "object"
         },
         {
-          "description": "`keep_as_asset` was applied, and `asset` is what was to be kept. If the\nproject had it `already`, nothing changed and it is still at `revision`.",
+          "description": "`keep_as_asset` or `add_simple_shape` was applied, and `asset` is the one\nthat was asked for. If the project had it `already`, nothing changed and\nit is still at `revision`.",
           "properties": {
             "already": {
               "type": "boolean"
@@ -14218,6 +14219,35 @@
               "required": [
                 "project",
                 "path"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Adds a shape that ships with the app as an Asset, to block out a place\nwith. It isn't the user's media. If the project has an Asset of it\nalready, nothing is added and that one is the reply.",
+          "properties": {
+            "method": {
+              "const": "add_simple_shape",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "shape": {
+                  "$ref": "#/$defs/SimpleShape"
+                }
+              },
+              "required": [
+                "project",
+                "shape"
               ],
               "type": "object"
             }
@@ -17227,6 +17257,36 @@
       "description": "How alike two faces are to a Model: the cosine of the angle between their\nembeddings, in millionths, from -1,000,000 to 1,000,000. It says nothing of\nwhose they are.",
       "format": "int32",
       "type": "integer"
+    },
+    "SimpleShape": {
+      "description": "A shape that ships with the app. It is in metres, and stands on the ground.",
+      "oneOf": [
+        {
+          "const": "floor",
+          "description": "Flat and 5 by 5 metres, for a wall as well.",
+          "type": "string"
+        },
+        {
+          "const": "box",
+          "description": "1 metre to each side.",
+          "type": "string"
+        },
+        {
+          "const": "cylinder",
+          "description": "1 metre high and across.",
+          "type": "string"
+        },
+        {
+          "const": "ball",
+          "description": "1 metre across.",
+          "type": "string"
+        },
+        {
+          "const": "figure",
+          "description": "A person of 1.75 metres, as the Set Viewport draws one to compare with.",
+          "type": "string"
+        }
+      ]
     },
     "Snapshot": {
       "description": "A project at one revision. Clients fetch it, then apply `changed` events,\nand fetch it again if they see a gap in revisions (ADR-0008).",

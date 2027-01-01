@@ -1,6 +1,7 @@
 //! Feature: Sets, 3D Assets and the Render Set Node.
 
 mod reader;
+mod shapes;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -11,6 +12,7 @@ use studio_core::{
 };
 
 pub use reader::Reader;
+pub use shapes::simple_shape;
 
 /// A source Node: the Set of the Shot whose Node Graph it is in, as its
 /// virtual camera on its `camera` output.

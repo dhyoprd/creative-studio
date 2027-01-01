@@ -20,6 +20,7 @@ use crate::preview::{FrameStreamId, PreviewSink};
 use crate::providers::{ProviderFuture, ProviderId, ProviderRegistry};
 use crate::run::Workers;
 use crate::secrets::{KeyCheck, KeyChecker, KeySource, ProviderKey, SecretError, SecretStore};
+use crate::simple_shape::SimpleShape;
 use crate::time::Rational;
 use crate::weights::ConsentGap;
 use crate::weights::{ModelStatus, WeightError, WeightManifest, WeightStore, WeightWatch};
@@ -48,6 +49,9 @@ pub struct Services {
     pub media_reader: Arc<dyn MediaReader>,
     /// Says what 3D media is: `studio-3d`'s reader (ADR-0025).
     pub three_d_reader: Arc<dyn ThreeDReader>,
+    /// The `.glb` of each shape that ships with the app: `studio-3d`'s. They
+    /// are data, and no seam that another implementation could fill.
+    pub simple_shapes: fn(SimpleShape) -> &'static [u8],
     /// Encodes media: `studio-media`'s writer (ADR-0015).
     pub media_writer: Arc<dyn MediaWriter>,
     /// Renders Exports, which span engines: `studio-app`'s (ADR-0018).
@@ -84,6 +88,7 @@ impl Services {
             providers: Arc::default(),
             media_reader: Arc::new(NoMedia),
             three_d_reader: Arc::new(NoMedia),
+            simple_shapes: |_| &[],
             media_writer: Arc::new(NoMedia),
             session_host: Arc::new(NoMedia),
             previews: Arc::new(NoMedia),
@@ -100,6 +105,7 @@ impl Services {
         Readers {
             media: self.media_reader.clone(),
             three_d: self.three_d_reader.clone(),
+            simple_shapes: self.simple_shapes,
         }
     }
 }

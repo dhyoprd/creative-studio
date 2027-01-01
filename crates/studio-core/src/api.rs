@@ -42,6 +42,7 @@ use crate::reuse::Reuse;
 use crate::routing::{EndpointChoice, ModelChoice, Rejection, RoutingPolicy};
 use crate::run::RunId;
 use crate::secrets::{ProviderKey, ProviderStatus};
+use crate::simple_shape::SimpleShape;
 use crate::storyboard::{SceneId, ShotId};
 use crate::take::{Take, TakeId};
 use crate::time::{Rational, TimeRange};
@@ -428,6 +429,13 @@ pub enum Command {
     ImportMedia {
         project: ProjectId,
         path: PathBuf,
+    },
+    /// Adds a shape that ships with the app as an Asset, to block out a place
+    /// with. It isn't the user's media. If the project has an Asset of it
+    /// already, nothing is added and that one is the reply.
+    AddSimpleShape {
+        project: ProjectId,
+        shape: SimpleShape,
     },
     /// Keeps what `output` of a Shot's or a Cue's Node Graph gives as an Asset,
     /// which stays whatever becomes of the graph and the cache (ADR-0006). It
@@ -1123,8 +1131,9 @@ pub enum Reply {
         revision: Revision,
         asset: AssetId,
     },
-    /// `keep_as_asset` was applied, and `asset` is what was to be kept. If the
-    /// project had it `already`, nothing changed and it is still at `revision`.
+    /// `keep_as_asset` or `add_simple_shape` was applied, and `asset` is the one
+    /// that was asked for. If the project had it `already`, nothing changed and
+    /// it is still at `revision`.
     AssetKept {
         revision: Revision,
         asset: AssetId,
@@ -1711,6 +1720,7 @@ pub enum Mutation {
     Reroll,
     SetNodeEditor,
     ImportMedia,
+    AddSimpleShape,
     KeepAsAsset,
     AddTrack,
     PlaceClip,

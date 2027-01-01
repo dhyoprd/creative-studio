@@ -1,0 +1,120 @@
+//! Ticket #329: a shape that ships with the app is added to a project as an
+//! Asset like any other, to block out a place with.
+
+mod common;
+
+use std::path::Path;
+
+use common::film::Film;
+use common::sounds::{in_process, over_json_rpc};
+use common::studio::Studio;
+use common::ui::UiHarness;
+use egui::accesskit::Role;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use studio_core::api::{Command, Reply};
+use studio_core::{AssetId, Correction, MediaSpec, MeshSpec, Millionths, SimpleShape};
+
+/// The Asset that the reply names, and whether it was there before.
+fn added(reply: &Reply) -> (AssetId, bool) {
+    match reply {
+        Reply::AssetKept { asset, already, .. } => (*asset, *already),
+        other => panic!("expected AssetKept, got {other:?}"),
+    }
+}
+
+fn each_shape_is_an_asset_once(studio: &mut dyn Studio, bundles: &Path) {
+    let film = &mut Film::new(studio, bundles, 24, (128, 96));
+    let project = film.project;
+    let mut shapes = Vec::new();
+    for (shape, name, size) in [
+        (SimpleShape::Floor, "Floor", [5.0, 0.0, 5.0]),
+        (SimpleShape::Box, "Box", [1.0, 1.0, 1.0]),
+        (SimpleShape::Cylinder, "Cylinder", [1.0, 1.0, 1.0]),
+        (SimpleShape::Ball, "Ball", [1.0, 1.0, 1.0]),
+        // As high as the person that the Set Viewport draws.
+        (SimpleShape::Figure, "Human figure", [0.64, 1.75, 0.34]),
+    ] {
+        let reply = film.in_one_step(Command::AddSimpleShape { project, shape });
+
+        let (id, already) = added(&reply);
+        assert!(!already, "{name}");
+        let asset = film.snapshot().project.asset(id).unwrap().clone();
+        assert_eq!(asset.name, name);
+        assert!(!asset.user_media, "nobody brought it");
+        assert_eq!(asset.made_with, []);
+        assert_eq!(asset.correction, Correction::NONE);
+        let MediaSpec::Mesh(MeshSpec {
+            bounds, animated, ..
+        }) = asset.spec
+        else {
+            panic!("{name} is a mesh, and not {:?}", asset.spec);
+        };
+        assert!(!animated);
+        assert_eq!(bounds.from[1], Millionths::ZERO, "it stands on the ground");
+        for (axis, side) in size.into_iter().enumerate() {
+            let found = bounds.to[axis].value() - bounds.from[axis].value();
+            assert!((found - side).abs() < 0.001, "{name}: {found} for {side}");
+        }
+        shapes.push((shape, id));
+    }
+
+    let before = film.snapshot();
+    for (shape, id) in shapes {
+        let again = film.send(Command::AddSimpleShape { project, shape });
+        assert_eq!(added(&again), (id, true));
+    }
+    assert_eq!(film.snapshot(), before);
+}
+
+#[test]
+fn each_shape_is_an_asset_once_in_process() {
+    in_process(each_shape_is_an_asset_once);
+}
+
+#[test]
+fn each_shape_is_an_asset_once_over_json_rpc() {
+    over_json_rpc(each_shape_is_an_asset_once);
+}
+
+/// Importing the very bytes of one makes them the user's.
+fn what_is_imported_is_another_asset(studio: &mut dyn Studio, bundles: &Path) {
+    let film = &mut Film::new(studio, bundles, 24, (128, 96));
+    let shape = SimpleShape::Box;
+    let file = bundles.join("crate.glb");
+    std::fs::write(&file, studio_3d::simple_shape(shape)).unwrap();
+    let imported = film.import(&file);
+
+    let project = film.project;
+    let (own, already) = added(&film.send(Command::AddSimpleShape { project, shape }));
+
+    assert!(!already && own != imported);
+    let assets = film.snapshot().project.assets;
+    assert!(assets[0].user_media && !assets[1].user_media);
+    assert_eq!(assets[0].blob, assets[1].blob);
+}
+
+#[test]
+fn what_is_imported_is_another_asset_in_process() {
+    in_process(what_is_imported_is_another_asset);
+}
+
+#[test]
+fn the_assets_panel_offers_them_in_a_menu() {
+    let mut ui = UiHarness::open();
+    let (project, bundle, _) = ui.root.create("Pilot", "");
+    ui.root.apply_session(Command::CloseProject { project });
+    ui.dialogs.answer(&bundle);
+    ui.menu("File", "Open Project…");
+
+    ui.menu("Add a shape", "Human figure");
+    assert!(ui.has("Human figure"));
+    assert!(ui.mentions("1.75"));
+    ui.click("Add a shape");
+    let of_menu = |node: &egui_kittest::Node<'_>| node.accesskit_node().role() == Role::Button;
+    let item = ui.harness.get_all_by_label("Human figure").find(of_menu);
+    item.expect("the menu offers it").click();
+    ui.settle();
+
+    assert!(ui.mentions("It is an Asset already"));
+    assert_eq!(ui.engine_project().1.project.assets.len(), 1);
+}

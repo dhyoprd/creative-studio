@@ -24,7 +24,7 @@ pub(crate) struct Keep {
     pub(crate) name: Option<String>,
 }
 
-/// Media that a Node made, in the project's blobs.
+/// Media that a Node made or that ships with the app, in the project's blobs.
 #[derive(Debug, Clone)]
 pub(crate) struct Made {
     pub(crate) media: MediaRef,

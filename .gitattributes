@@ -22,3 +22,7 @@ crates/studio-core/tests/fixtures/m4_project/** binary
 # 3D fixtures are packed and compared byte for byte.
 crates/studio-3d/tests/fixtures/** binary
 crates/studio-3d/tests/fixtures/make.py text eol=lf diff merge
+
+# A project knows a shape that it has by the hash of its bytes.
+crates/studio-3d/shapes/*.glb binary
+crates/studio-3d/shapes/make.py text eol=lf diff merge

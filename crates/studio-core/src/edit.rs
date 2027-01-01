@@ -253,6 +253,8 @@ pub(crate) enum Change {
     /// Adds what a Node made, its media in the bundle's blobs, as an Asset
     /// unless there is one of it.
     KeepAsAsset(Kept),
+    /// The same with a shape that ships with the app.
+    AddSimpleShape(Kept),
     SelectTake {
         owner: Owner,
         take: TakeId,
@@ -365,6 +367,7 @@ impl Change {
             Change::SeedTimeline { .. } => Mutation::SeedTimeline,
             Change::ImportMedia(_) => Mutation::ImportMedia,
             Change::KeepAsAsset(_) => Mutation::KeepAsAsset,
+            Change::AddSimpleShape(_) => Mutation::AddSimpleShape,
             Change::SelectTake { .. } => Mutation::SelectTake,
             Change::AddTake { .. } => Mutation::AddTake,
         }
@@ -918,7 +921,7 @@ impl Change {
                 };
                 (Edit::InsertAsset { asset }, Some(Report::Asset(id)))
             }
-            Change::KeepAsAsset(kept) => {
+            Change::KeepAsAsset(kept) | Change::AddSimpleShape(kept) => {
                 let has_it = |asset: &&Asset| kept.is(asset);
                 if let Some(asset) = state.project.assets.iter().find(has_it) {
                     let report = Report::Kept {
