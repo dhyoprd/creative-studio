@@ -555,6 +555,30 @@ impl<'a> Router<'a> {
         Ok(self.keep_pin(candidate, Vec::new(), capability, wishes))
     }
 
+    /// The Endpoint `chosen` before for a Node with this `pin`, as `wishes` ask
+    /// by now, or what rules it out for them. Warnings were given when it was
+    /// chosen.
+    pub(crate) fn hold(
+        &self,
+        chosen: &EndpointId,
+        pin: Option<&NodePin>,
+        wishes: &Wishes,
+    ) -> Result<Routed, RejectionReason> {
+        let endpoint = self.endpoint(chosen).expect("it was among them");
+        let pinned = match pin {
+            Some(NodePin::Endpoint(_)) => true,
+            Some(NodePin::Model { model }) => *model == endpoint.model,
+            None => false,
+        };
+        let Candidate { quote, .. } = self.judge(endpoint, wishes, pinned)?;
+        Ok(Routed {
+            endpoint: endpoint.clone(),
+            quote,
+            warnings: Vec::new(),
+            rejected: Vec::new(),
+        })
+    }
+
     /// The choice of `candidate`, which a pin covers, with a warning for each
     /// rule of the policy it goes against and for its coming end.
     fn keep_pin(

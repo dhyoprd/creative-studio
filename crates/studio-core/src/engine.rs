@@ -575,14 +575,16 @@ impl Engine {
                 owner,
                 node,
             } => {
+                let writer = self.writer(project)?;
                 let op = ProjectOp::ListNodeEndpoints {
                     owner,
                     node,
                     node_types: self.inner.services.node_types.clone(),
                     providers: self.inner.services.providers.clone(),
                     circumstances: self.inner.circumstances(),
+                    cache: node_cache(&self.inner.services, &writer),
                 };
-                self.to_writer(project, expect, op)
+                writer.request(expect, op)
             }
             Command::ImportMedia { project, path } => {
                 self.to_writer(project, expect, ProjectOp::ImportMedia(path))
@@ -919,6 +921,7 @@ impl Engine {
             services.node_types.clone(),
             services.providers.clone(),
             circumstances.clone(),
+            node_cache(services, writer),
         )?;
         if compiled.policy.reach == Reach::Any {
             self.inner.price_watch.look(&circumstances);

@@ -3,6 +3,7 @@
 mod alignment;
 mod dsp;
 mod foley;
+mod lip_sync;
 mod music;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,14 +11,14 @@ use std::sync::Arc;
 
 use studio_core::{
     Capability, CostClass, DURATION_PARAM, ExecCtx, ExecError, Executor, JobNode, JobRequest,
-    LANGUAGE_PARAM, LimitUnmet, Limits, NodeTypeDescriptor, NodeTypeId, NodeVersion, ParamValue,
-    PortDecl, PortType, Rational, VOICE_PARAM, Value, Values, WORDS_PARAM, spoken_language,
-    text_length,
+    LANGUAGE_PARAM, NodeTypeDescriptor, NodeTypeId, NodeVersion, ParamValue, PortDecl, PortType,
+    Rational, VOICE_PARAM, Value, Values, WORDS_PARAM, spoken_language, text_length,
 };
 
 pub use alignment::ALIGNMENT;
 pub use dsp::{FADE, GAIN, LOUDNESS_NORMALIZE, MIX, SILENCE_TRIM, TRIM_PAD_OFFSET};
 pub use foley::VIDEO_TO_AUDIO;
+pub use lip_sync::LIP_SYNC;
 pub use music::TEXT_TO_MUSIC;
 
 /// A generic Job Node for `Capability::TextToSoundEffect`: a sound effect
@@ -51,6 +52,10 @@ pub fn node_types() -> Vec<(NodeTypeDescriptor, Arc<dyn Executor>)> {
         (
             foley::descriptor(),
             Arc::new(JobNode::new(foley::request, &["audio"])),
+        ),
+        (
+            lip_sync::descriptor(),
+            Arc::new(JobNode::new(lip_sync::request, &["video"])),
         ),
         (alignment::descriptor(), Arc::new(alignment::Alignment)),
     ];
@@ -134,21 +139,9 @@ fn text_taken<'a>(ctx: &ExecCtx<'_>, inputs: &'a Values) -> Result<Option<&'a st
     let text = text.filter(|text| !text.trim().is_empty());
     if let Some(text) = text {
         let length = text_length(text);
-        held_to_limits(ctx, |limits| limits.speech.take_text(length))?;
+        ctx.hold_to_limits(|limits| limits.speech.take_text(length))?;
     }
     Ok(text)
-}
-
-/// What `taken` says of the limits of the Node's Endpoint, for an input that
-/// wasn't known at compile. Nothing is submitted if that is past one.
-fn held_to_limits(
-    ctx: &ExecCtx<'_>,
-    taken: impl Fn(&Limits) -> Result<(), LimitUnmet>,
-) -> Result<(), ExecError> {
-    let Some(endpoint) = &ctx.node.endpoint else {
-        return Ok(());
-    };
-    taken(&endpoint.limits).map_err(|unmet| ExecError::failed(format!("{}: {unmet}", endpoint.id)))
 }
 
 /// The Text to speech Node's Job: its text as it is, the Voice compile

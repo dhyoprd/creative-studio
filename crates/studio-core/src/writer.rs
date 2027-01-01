@@ -13,7 +13,7 @@ use crate::api::{Event, Mutation, Reply, Snapshot};
 use crate::asset;
 use crate::blobs::{BlobHash, BlobStore};
 use crate::bundle::Bundle;
-use crate::cache::MemoryCache;
+use crate::cache::{MemoryCache, NodeCache};
 use crate::camera::CameraTimes;
 use crate::cloning::{CloningOutcome, MadeClone, VoiceClone};
 use crate::compile::{CacheKey, DagNode, ExecutionDag, choices, compile_asking, rejected};
@@ -33,7 +33,7 @@ use crate::playback::{PlaybackPlan, PlaybackRequest};
 use crate::providers::{Capability, ProviderRegistry};
 use crate::routing::weights_for;
 use crate::routing::{Circumstances, RoutingPolicy};
-use crate::run::NewTake;
+use crate::run::{NewTake, made_before};
 use crate::storyboard::{Shot, ShotId};
 use crate::take::TakeId;
 use crate::voice::{ProviderVoice, VoiceId};
@@ -75,6 +75,7 @@ pub(crate) enum ProjectOp {
         node_types: Arc<NodeRegistry>,
         providers: Arc<ProviderRegistry>,
         circumstances: Circumstances,
+        cache: NodeCache,
     },
     /// Lists the Job ledger.
     ListJobs,
@@ -114,6 +115,7 @@ enum Work {
         node_types: Arc<NodeRegistry>,
         providers: Arc<ProviderRegistry>,
         circumstances: Circumstances,
+        cache: NodeCache,
     },
     /// Finds the Jobs of unknown fate that a new one, for this Node if any,
     /// making what this key names, would repeat.
@@ -281,12 +283,14 @@ impl WriterClient {
         node_types: Arc<NodeRegistry>,
         providers: Arc<ProviderRegistry>,
         circumstances: Circumstances,
+        cache: NodeCache,
     ) -> Result<Compiled, Error> {
         let work = Work::Compile {
             owner,
             node_types,
             providers,
             circumstances,
+            cache,
         };
         match self.send(expect_revision, work)? {
             Done::Compiled(compiled) => Ok(*compiled),
@@ -557,6 +561,7 @@ impl Writer {
                 node_types,
                 providers,
                 circumstances,
+                cache,
             } => {
                 let project = &self.state.project;
                 let (mut dag, asks) = compile_asking(
@@ -566,6 +571,7 @@ impl Writer {
                     &node_types,
                     &providers.endpoints(),
                     &circumstances,
+                    &|node, asks| made_before(&node_types, &cache, node, asks),
                 )?;
                 dag.warn_of_reroutes(&self.bundle.last_results(owner)?, &asks);
                 Ok(Done::Compiled(Box::new(Compiled {
@@ -811,6 +817,7 @@ impl Writer {
                 node_types,
                 providers,
                 circumstances,
+                cache,
             } => {
                 let (endpoints, models) = choices(
                     &self.state.project,
@@ -819,6 +826,7 @@ impl Writer {
                     &node_types,
                     &providers.endpoints(),
                     &circumstances,
+                    &|node, asks| made_before(&node_types, &cache, node, asks),
                 )?;
                 Ok(Reply::NodeEndpoints { endpoints, models })
             }

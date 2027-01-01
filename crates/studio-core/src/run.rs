@@ -46,7 +46,7 @@ use crate::jobs::{JobId, VoiceSource};
 use crate::ledger::{JobRecord, Unfinished};
 use crate::live_jobs::LiveJob;
 use crate::map_frames::{FrameIo, map_frames};
-use crate::media::{Frame, FrameRequest, MediaReader, MediaWriter};
+use crate::media::{Frame, FrameRequest, MediaReader, MediaSpec, MediaWriter};
 use crate::model::{Format, ProjectId, Revision};
 use crate::models::WeightNews;
 use crate::node_types::{CostClass, NodeRegistry, NodeTypeDescriptor, PortDecl, PortType};
@@ -58,6 +58,7 @@ use crate::providers::{EndpointId, ProviderId};
 use crate::reuse::{Reuse, Standing};
 use crate::routing::RejectionReason;
 use crate::services::Services;
+use crate::sound_fill;
 use crate::sound_io::SoundIo;
 use crate::sounds::measure_values;
 use crate::speech::{DagVoice, DagVoiceReference, ToldVoice, insists_on_words};
@@ -397,6 +398,33 @@ pub(crate) fn node_cache(services: &Services, writer: &WriterClient) -> NodeCach
     )
 }
 
+/// What `cache` has for `node`, if a Run whose Nodes ask Routing for `asks`
+/// would take it.
+fn cached(
+    node_types: &NodeRegistry,
+    cache: &NodeCache,
+    node: &DagNode,
+    asks: &Asks,
+) -> Option<NodeOutputs> {
+    let descriptor = node_types.get(&node.node_type)?;
+    let outputs = cache.peek(&node.key, descriptor.cost)?;
+    let is_whole = unfilled_port(descriptor, node, &outputs.values).is_none();
+    (is_whole && asks.take(&outputs.fallbacks)).then_some(outputs)
+}
+
+/// What the media is like that `cache` has for `node`, if it has any a Run
+/// would take.
+pub(crate) fn made_before(
+    node_types: &NodeRegistry,
+    cache: &NodeCache,
+    node: &DagNode,
+    asks: &Asks,
+) -> Option<MediaSpec> {
+    let outputs = cached(node_types, cache, node, asks)?;
+    let media = outputs.values.values().find_map(Value::as_media)?;
+    Some(media.spec.clone())
+}
+
 /// Which results of `dag`, of a Shot or a Cue of `writer`'s project, a Run started now
 /// would find cached or join. Without a `runner` there is nothing to join.
 pub(crate) fn reuse(
@@ -407,16 +435,7 @@ pub(crate) fn reuse(
     runner: Option<&Runner>,
 ) -> Reuse {
     let cache = node_cache(services, writer);
-    let is_cached = |node: &DagNode| {
-        let Some(descriptor) = services.node_types.get(&node.node_type) else {
-            return false;
-        };
-        let outputs = cache.peek(&node.key, descriptor.cost);
-        outputs.is_some_and(|outputs| {
-            unfilled_port(descriptor, node, &outputs.values).is_none()
-                && asks.take(&outputs.fallbacks)
-        })
-    };
+    let is_cached = |node: &DagNode| cached(&services.node_types, &cache, node, asks).is_some();
     Reuse::of(dag, |node| {
         // In this order: a result is cached before it stops being in flight.
         if runner.is_some_and(|runner| runner.is_making(&node.key)) {
@@ -625,6 +644,20 @@ impl NodeEnv {
     ) -> Result<MediaRef, ExecError> {
         self.once(excerpt::key(&sound.blob, range), || {
             excerpt::cut_out(&self.sound_io(), supervisor, sound, range)
+        })
+    }
+
+    /// Fills `sound` up with silence to `length` seconds, or finds it as it was
+    /// filled up before. Stops between blocks once the `supervisor` is
+    /// cancelled.
+    pub(crate) fn filled_up(
+        &self,
+        sound: &MediaRef,
+        length: Rational,
+        supervisor: &dyn Supervisor,
+    ) -> Result<MediaRef, ExecError> {
+        self.once(sound_fill::key(&sound.blob, length), || {
+            sound_fill::fill_up(&self.sound_io(), supervisor, sound, length)
         })
     }
 

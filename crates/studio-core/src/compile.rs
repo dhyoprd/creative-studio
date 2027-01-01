@@ -2,6 +2,7 @@
 //! every Capability Routed to an Endpoint and the Run's cost estimated
 //! before anything runs (ADR-0004).
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -36,6 +37,7 @@ use crate::routing::{
     Circumstances, EndpointChoice, ModelChoice, Rejection, RejectionReason, Routed, Router,
     RoutingError,
 };
+use crate::sound_fill::{goes_on, sound_goes_on};
 use crate::speech::{
     DagVoice, SpeechWish, ToldVoice, VoiceChoice, VoiceOnOffer, insists_on_words, spoken_language,
     text_length,
@@ -751,6 +753,14 @@ pub enum CompileError {
         asked: Rational,
     },
 
+    /// The sound that is to go with a video goes on after the video has ended.
+    #[error("Node {node} can't use its sound: {}", sound_goes_on(*sound, *video))]
+    SoundTooLong {
+        node: NodeId,
+        sound: Rational,
+        video: Rational,
+    },
+
     /// No Endpoint can fulfil the Capability the Node asks for: either none
     /// offers it, or every one that does was ruled out.
     #[error("{}", no_eligible_endpoint(*node, *capability, rejected))]
@@ -794,6 +804,19 @@ pub enum CompileError {
     /// pin wins over. A limit has its own problem, `limit_unmet`.
     #[error("Node {node} is pinned to {endpoint}, which can't be used: {reason}")]
     PinRuledOut {
+        node: NodeId,
+        endpoint: EndpointId,
+        reason: RejectionReason,
+    },
+
+    /// The Endpoint chosen for the Node, before it was known how long what it
+    /// works from is, can't be used for that. No other is chosen for it, as the
+    /// same graph has to ask for the same whether or not that was made before.
+    #[error(
+        "Node {node} was to use {endpoint}, and what feeds it has been made since: {reason}. \
+         Pin it to another"
+    )]
+    ChosenRuledOut {
         node: NodeId,
         endpoint: EndpointId,
         reason: RejectionReason,
@@ -868,11 +891,13 @@ impl CompileError {
             | CompileError::CharacterWithoutVoice { node, .. }
             | CompileError::VoiceWithoutSound { node, .. }
             | CompileError::ControlTooShort { node, .. }
+            | CompileError::SoundTooLong { node, .. }
             | CompileError::NoEligibleEndpoint { node, .. }
             | CompileError::UnknownEndpoint { node, .. }
             | CompileError::PinLacksCapability { node, .. }
             | CompileError::PinnedModelRuledOut { node, .. }
             | CompileError::PinRuledOut { node, .. }
+            | CompileError::ChosenRuledOut { node, .. }
             | CompileError::NoWordTimings { node, .. }
             | CompileError::PinWithoutCapability { node, .. }
             | CompileError::ModelPinWithoutCapability { node, .. }
@@ -976,12 +1001,21 @@ pub fn compile(
         node_types,
         endpoints,
         circumstances,
+        &|_, _| None,
     )
     .map(|(dag, _)| dag)
 }
 
+/// Finds what a Node made before under its key, if that may still be taken for
+/// what the Nodes now ask Routing for.
+pub(crate) type MadeBefore<'a> = &'a dyn Fn(&DagNode, &Asks) -> Option<MediaSpec>;
+
 /// [`compile`], with what each Node asked Routing for, to ask it again once
 /// the Endpoint chosen has failed.
+///
+/// A length that only what was `made_before` tells changes what Jobs cost and
+/// whether they can be done at all. It changes no key, no request and no choice
+/// of an Endpoint: those are the same whether or not a cache has it.
 pub(crate) fn compile_asking(
     project: &Project,
     owner: Owner,
@@ -989,37 +1023,22 @@ pub(crate) fn compile_asking(
     node_types: &NodeRegistry,
     endpoints: &[EndpointDescriptor],
     circumstances: &Circumstances,
+    made_before: MadeBefore<'_>,
 ) -> Result<(ExecutionDag, Asks), Error> {
-    let mut compiler = Compiler::new(project, owner, node_types, endpoints, circumstances)?;
-    let graph = compiler.graph;
-    let (order, cycles) = match topological_order(graph) {
-        Ok(order) => (order, Vec::new()),
-        // In any order: it won't compile, but what else is wrong is said too.
-        Err(cycles) => (graph.nodes.iter().map(|node| node.id).collect(), cycles),
-    };
-    let mut nodes: Vec<DagNode> = order
-        .into_iter()
-        .filter_map(|id| compiler.node(graph.node(id)?))
-        .collect();
-    let mut asks = compiler.asks;
-    let mut errors = compiler.errors;
-    errors.extend(connection_errors(graph, node_types, &project.assets));
-    errors.extend(
-        cycles
-            .into_iter()
-            .map(|nodes| CompileError::Cycle { nodes }),
-    );
-    if !errors.is_empty() {
-        return Err(Error::GraphInvalid { owner, errors });
-    }
-    let mut keys = BTreeMap::new();
-    for node in &mut nodes {
-        // Topological order: every upstream key is already known.
-        node.key = node.content_key(node_types.get(&node.node_type), &keys);
-        keys.insert(node.id, node.key);
-        if let Some(ask) = asks.0.get_mut(&node.id) {
-            ask.key = node.key;
+    let compiler = || Compiler::new(project, owner, node_types, endpoints, circumstances);
+    let Pass {
+        mut nodes,
+        mut asks,
+        open,
+    } = compiler()?.pass()?;
+    let known = Known::of(&nodes, &asks, &open, made_before);
+    if !known.measured.is_empty() {
+        let again = compiler()?.knowing(known).pass()?;
+        for (node, again) in nodes.iter_mut().zip(again.nodes) {
+            debug_assert_eq!(node.key, again.key, "what is cached decides no key");
+            (node.cost, node.sound_length) = (again.cost, again.sound_length);
         }
+        asks = again.asks;
     }
     let cost = full_cost(&nodes);
     let dag = ExecutionDag {
@@ -1032,10 +1051,49 @@ pub(crate) fn compile_asking(
     Ok((dag, asks))
 }
 
+/// What compiling every Node of a graph once comes to.
+struct Pass {
+    nodes: Vec<DagNode>,
+    asks: Asks,
+    /// Those that feed a sound or a video of an unknown length, or one whose
+    /// sound nothing is known of, to another.
+    open: BTreeSet<NodeId>,
+}
+
+/// What a first [`Pass`] leaves for a second.
+#[derive(Default)]
+struct Known {
+    /// What the Nodes it left open made before.
+    measured: BTreeMap<NodeId, MediaSpec>,
+    /// The Endpoint chosen for each Node that has a Job. It stays.
+    settled: BTreeMap<NodeId, EndpointId>,
+}
+
+impl Known {
+    fn of(
+        nodes: &[DagNode],
+        asks: &Asks,
+        open: &BTreeSet<NodeId>,
+        made_before: MadeBefore<'_>,
+    ) -> Known {
+        let open = nodes.iter().filter(|node| open.contains(&node.id));
+        let measured = open.filter_map(|node| Some((node.id, made_before(node, asks)?)));
+        let settled = nodes.iter().filter_map(|node| {
+            let endpoint = node.endpoint.as_ref()?;
+            Some((node.id, endpoint.id.clone()))
+        });
+        Known {
+            measured: measured.collect(),
+            settled: settled.collect(),
+        }
+    }
+}
+
 /// What `node` of `owner` may be pinned to, given all it asks for: how long, at
 /// what resolution and of which inputs. It need not compile, and neither need
 /// the rest of the graph: what can't be known for that is left open. A Node
-/// that asks for no Capability has nothing to be pinned to.
+/// that asks for no Capability has nothing to be pinned to. What the Nodes that
+/// feed it have `made_before` says how long that is, if nothing else does.
 pub(crate) fn choices(
     project: &Project,
     owner: Owner,
@@ -1043,8 +1101,15 @@ pub(crate) fn choices(
     node_types: &NodeRegistry,
     endpoints: &[EndpointDescriptor],
     circumstances: &Circumstances,
+    made_before: MadeBefore<'_>,
 ) -> Result<(Vec<EndpointChoice>, Vec<ModelChoice>), Error> {
-    let mut compiler = Compiler::new(project, owner, node_types, endpoints, circumstances)?;
+    let new = || Compiler::new(project, owner, node_types, endpoints, circumstances);
+    // Without a key for every Node there is nothing to look up.
+    let known = match new()?.pass() {
+        Ok(pass) => Known::of(&pass.nodes, &pass.asks, &pass.open, made_before),
+        Err(_) => Known::default(),
+    };
+    let mut compiler = new()?.knowing(known);
     let graph = compiler.graph;
     let asking = graph.node(node).ok_or(Error::NodeNotFound { node })?;
     let node_type = node_types.get(&asking.node_type);
@@ -1095,6 +1160,8 @@ struct Compiler<'a> {
     user_media: BTreeSet<NodeId>,
     /// What each Node so far asked Routing for.
     asks: Asks,
+    /// What an earlier pass found out.
+    known: Known,
     errors: Vec<CompileError>,
 }
 
@@ -1154,8 +1221,70 @@ impl<'a> Compiler<'a> {
             texts: BTreeMap::new(),
             user_media: BTreeSet::new(),
             asks: Asks::default(),
+            known: Known::default(),
             errors: Vec::new(),
         })
+    }
+
+    fn knowing(self, known: Known) -> Compiler<'a> {
+        Compiler { known, ..self }
+    }
+
+    /// Compiles every Node, and fails with all that is wrong with the graph.
+    fn pass(mut self) -> Result<Pass, Error> {
+        let (graph, node_types) = (self.graph, self.node_types);
+        let (order, cycles) = match topological_order(graph) {
+            Ok(order) => (order, Vec::new()),
+            // In any order: it won't compile, but what else is wrong is said
+            // too.
+            Err(cycles) => (graph.nodes.iter().map(|node| node.id).collect(), cycles),
+        };
+        let mut nodes: Vec<DagNode> = order
+            .into_iter()
+            .filter_map(|id| self.node(graph.node(id)?))
+            .collect();
+        let open = self.open();
+        let Compiler {
+            mut asks,
+            mut errors,
+            project,
+            owner,
+            ..
+        } = self;
+        errors.extend(connection_errors(graph, node_types, &project.assets));
+        errors.extend(
+            cycles
+                .into_iter()
+                .map(|nodes| CompileError::Cycle { nodes }),
+        );
+        if !errors.is_empty() {
+            return Err(Error::GraphInvalid { owner, errors });
+        }
+        let mut keys = BTreeMap::new();
+        for node in &mut nodes {
+            // Topological order: every upstream key is already known.
+            node.key = node.content_key(node_types.get(&node.node_type), &keys);
+            keys.insert(node.id, node.key);
+            if let Some(ask) = asks.0.get_mut(&node.id) {
+                ask.key = node.key;
+            }
+        }
+        Ok(Pass { nodes, asks, open })
+    }
+
+    /// The Nodes that [`Pass::open`] says.
+    fn open(&self) -> BTreeSet<NodeId> {
+        let is_heard_or_seen = |from: &&PortRef| {
+            let port = self.output_type(from);
+            matches!(port, Some(PortType::Audio | PortType::Video))
+        };
+        let is_open = |node: &NodeId| {
+            let made = self.made.get(node).and_then(|made| made.duration);
+            made.is_none() || !self.sounds.contains_key(node)
+        };
+        let fed = self.graph.connections.iter().map(|c| &c.from);
+        let fed = fed.filter(is_heard_or_seen).map(|from| from.node);
+        fed.filter(is_open).collect()
     }
 
     /// The Node's DAG form, or `None` if its type is unknown. Its other
@@ -1220,6 +1349,9 @@ impl<'a> Compiler<'a> {
             };
             let mut wishes = self.wishes(capability, &params, media, &characters, offered.as_ref());
             self.check_lengths(node.id, &mut wishes);
+            if capability == Capability::LipSync {
+                self.check_sound(node.id, &heard, wishes.source.duration);
+            }
             self.check_text(node.id, capability, &inputs);
             if capability == Capability::TextToSpeech {
                 // As it is sent, so that the key tells no two apart that
@@ -1230,7 +1362,7 @@ impl<'a> Compiler<'a> {
             wished = Some((capability, wishes));
         }
         if let Some((capability, mut wishes)) = wished
-            && let Some(routed) = self.route(node, capability, &wishes)
+            && let Some(routed) = self.choose(node, capability, &wishes)
         {
             // Only now, so that the user is told of it, and still before a
             // fallback is sought, which has to give them too.
@@ -1278,6 +1410,7 @@ impl<'a> Compiler<'a> {
                 }),
             }
         }
+        self.measure(node.id);
         if self.names_user_media(&params, &characters, voice.as_ref()) {
             (takes_user_media, makes_user_media) = (true, true);
         }
@@ -1442,6 +1575,42 @@ impl<'a> Compiler<'a> {
         params
     }
 
+    /// Takes what `node` made before for what nothing else says of it.
+    fn measure(&mut self, node: NodeId) {
+        let Some(spec) = self.known.measured.get(&node) else {
+            return;
+        };
+        let measured = Extent::of(spec);
+        let made = self.made.entry(node).or_default();
+        made.frame_size = made.frame_size.or(measured.frame_size);
+        made.duration = made.duration.or(measured.duration);
+        made.frames = made.frames.or(measured.frames);
+        if let (Entry::Vacant(unknown), Some(sound)) =
+            (self.sounds.entry(node), KnownSound::of(spec))
+        {
+            unknown.insert(sound);
+        }
+    }
+
+    /// The Endpoint that an earlier pass chose for `node`, or else the one that
+    /// Routing chooses.
+    fn choose(&mut self, node: &Node, capability: Capability, wishes: &Wishes) -> Option<Routed> {
+        let Some(settled) = self.known.settled.get(&node.id) else {
+            return self.route(node, capability, wishes);
+        };
+        let routed = self.router.hold(settled, node.pin.as_ref(), wishes);
+        routed
+            .map_err(|reason| {
+                let (node, endpoint) = (node.id, settled.clone());
+                self.errors.push(CompileError::ChosenRuledOut {
+                    node,
+                    endpoint,
+                    reason,
+                });
+            })
+            .ok()
+    }
+
     /// The Endpoint Routing chooses for `node`, which asks for `capability`.
     /// Why there is none is recorded.
     fn route(&mut self, node: &Node, capability: Capability, wishes: &Wishes) -> Option<Routed> {
@@ -1524,6 +1693,7 @@ impl<'a> Compiler<'a> {
             | Capability::TextToSoundEffect
             | Capability::TextToMusic
             | Capability::VideoToAudio
+            | Capability::LipSync
             | Capability::TextToSpeech
             | Capability::VoiceClone
             | Capability::Alignment
@@ -1586,7 +1756,13 @@ impl<'a> Compiler<'a> {
             })
         });
         let picture = media.iter().find(|(port, _)| *port != PortType::Audio);
-        let timed = media.iter().filter(|(port, _)| *port != PortType::Image);
+        let is_lip_sync = capability == Capability::LipSync;
+        let timed = media.iter().filter(|(port, _)| match port {
+            PortType::Image => false,
+            // It is as long as the video, whatever its sound is.
+            PortType::Audio => !is_lip_sync,
+            _ => true,
+        });
         // Unknown as soon as one of them is.
         let lengths: Option<Vec<Rational>> = timed.map(|(_, made)| made.duration).collect();
         let mut source = Extent {
@@ -1622,6 +1798,8 @@ impl<'a> Compiler<'a> {
             any_duration,
             rate: (duration.is_some() && !any_duration).then_some(self.project.edit_rate),
             inputs: media.iter().filter_map(|(port, _)| kind(*port)).collect(),
+            // It is filled up to the end of the video before it is sent.
+            sound: source.duration.filter(|_| is_lip_sync),
             source,
             camera,
             characters: characters.iter().map(DagCharacter::wish).collect(),
@@ -1679,6 +1857,18 @@ impl<'a> Compiler<'a> {
                     asked,
                 });
             }
+        }
+    }
+
+    /// Records that the sound `heard` by `node` goes on after its `video` has
+    /// ended, where both lengths are known.
+    fn check_sound(&mut self, node: NodeId, heard: &SoundLengths, video: Option<Rational>) {
+        let sound = heard.values().copied().flatten().next();
+        if let (Some(sound), Some(video)) = (sound, video)
+            && goes_on(sound, video)
+        {
+            self.errors
+                .push(CompileError::SoundTooLong { node, sound, video });
         }
     }
 
@@ -1933,7 +2123,7 @@ fn asked_size(project: &Project, capability: Capability) -> Option<Format> {
         | Capability::VoiceClone
         | Capability::Alignment => None,
         // As large as the media it is of.
-        Capability::DepthEstimation => None,
+        Capability::DepthEstimation | Capability::LipSync => None,
         // They make no picture.
         Capability::FaceDetection | Capability::FaceEmbedding | Capability::PoseEstimation => None,
     }
@@ -2355,6 +2545,13 @@ mod tests {
                     (INSTRUMENTAL_PARAM, ParamValue::Bool(false)),
                 ],
                 Some(Capability::TextToMusic),
+            ),
+            node_type(
+                "lip_sync",
+                &[("video", PortType::Video), ("audio", PortType::Audio)],
+                &[("video", PortType::Video)],
+                &[],
+                Some(Capability::LipSync),
             ),
             node_type(
                 "listen",
@@ -3518,6 +3715,229 @@ mod tests {
         assert_eq!(known.dag.cost, dollars("0.50"));
         let unknown = dag.plan(Some(&[restyle])).unwrap();
         assert_eq!(unknown.dag.cost, at_least("0"));
+    }
+
+    fn a_video_of(seconds: i64) -> MediaSpec {
+        MediaSpec::Video(VideoSpec {
+            width: 640,
+            height: 360,
+            codec: "vp9".to_owned(),
+            frame_rate: Rational::whole(24),
+            frames: 24 * seconds as u64,
+            duration: Rational::whole(seconds),
+            sound: Some(VideoSound::Silent { note: None }),
+        })
+    }
+
+    fn a_sound_of(seconds: i64) -> MediaSpec {
+        MediaSpec::Audio(AudioSpec {
+            codec: "pcm_s16le".to_owned(),
+            sample_rate: 48_000,
+            channels: 1,
+            duration: Rational::whole(seconds),
+        })
+    }
+
+    /// Two Endpoints that sync lips: `brief` takes up to five seconds of video,
+    /// for a cent each, and `long` takes any length, for ten.
+    fn that_sync_lips() -> [EndpointDescriptor; 2] {
+        let priced = |id, amount| priced(id, Capability::LipSync, amount, PriceUnit::OutputSecond);
+        let up_to = |max| Durations::Between {
+            min: Rational::ZERO,
+            max: Rational::whole(max),
+            step: None,
+        };
+        [
+            EndpointDescriptor {
+                limits: Limits {
+                    durations: up_to(5),
+                    ..Limits::default()
+                },
+                ..priced("brief", "0.01")
+            },
+            EndpointDescriptor {
+                limits: Limits {
+                    sound: up_to(60),
+                    ..Limits::default()
+                },
+                ..priced("long", "0.10")
+            },
+        ]
+    }
+
+    #[test]
+    fn a_synced_video_is_as_large_and_as_long_as_the_one_given_and_its_sound_no_longer() {
+        let synced = |sound: i64, video: i64| {
+            let mut graph = Graph::default();
+            let [seen, heard] = [1, 2].map(|asset| source(&mut graph, asset));
+            let lips = graph.add("lip_sync");
+            graph.connect(seen, "media", lips, "video");
+            graph.connect(heard, "media", lips, "audio");
+            graph.output(lips);
+            let mut project = project(graph);
+            let asset = |id, spec| Asset {
+                id: AssetId(id),
+                name: format!("{id}"),
+                blob: BlobHash::of(&[id as u8]),
+                spec,
+                user_media: true,
+            };
+            project.assets = vec![asset(1, a_video_of(video)), asset(2, a_sound_of(sound))];
+            let compiled = compile_asking(
+                &project,
+                SHOT,
+                Revision(3),
+                &registry(),
+                &that_sync_lips(),
+                &circumstances(),
+                &|_, _| None,
+            );
+            compiled.map(|(dag, asks)| (dag.nodes[2].clone(), asks.0[&NodeId(3)].clone()))
+        };
+
+        let (lips, ask) = synced(1, 3).unwrap();
+        assert_eq!(
+            lips.cost,
+            Some(dollars("0.03")),
+            "of the video, not the sound"
+        );
+        assert_eq!(ask.made, Extent::of(&a_video_of(3)));
+        assert_eq!(ask.wishes.sound, Some(Rational::whole(3)), "filled up");
+        assert!(
+            lips.params.is_empty(),
+            "the video says it all: {:?}",
+            lips.params
+        );
+
+        let (lips, _) = synced(3, 3).unwrap();
+        assert_eq!(lips.cost, Some(dollars("0.03")));
+
+        let errors = errors(synced(4, 3).map(|_| unreachable!("it is too long")));
+        assert_eq!(
+            errors,
+            [CompileError::SoundTooLong {
+                node: NodeId(3),
+                sound: Rational::whole(4),
+                video: Rational::whole(3),
+            }]
+        );
+        let said = errors[0].to_string();
+        assert!(said.contains("4 s") && said.contains("3 s"), "{said}");
+
+        let (lips, _) = synced(1, 9).unwrap();
+        assert_eq!(
+            lips.endpoint.unwrap().id.0,
+            "long",
+            "a known length rules out"
+        );
+        let Err(Error::GraphInvalid { errors, .. }) = synced(1, 61) else {
+            panic!("nobody takes that");
+        };
+        let why: Vec<_> = errors[0].rejected().iter().map(|r| &r.reason).collect();
+        let (given, most) = (Rational::whole(61), Rational::whole);
+        let [brief, long] = [
+            LimitUnmet::Duration {
+                asked: given,
+                longest: most(5),
+            },
+            LimitUnmet::SoundTooLong {
+                given,
+                longest: most(60),
+            },
+        ]
+        .map(|unmet| RejectionReason::LimitUnmet { unmet });
+        assert_eq!(why, [&brief, &long]);
+    }
+
+    /// The graph's lengths are known only once its first Nodes have run.
+    #[test]
+    fn what_was_made_before_tells_costs_and_errors_and_changes_no_key_and_no_choice() {
+        let mut graph = Graph::default();
+        let clip = source(&mut graph, 2);
+        let tint = graph.add("tint");
+        graph.connect(clip, "media", tint, "frames");
+        let prompt = graph.add("prompt");
+        let sound = graph.add("sound_effect");
+        graph.connect(prompt, "text", sound, "prompt");
+        let lips = graph.add("lip_sync");
+        graph.connect(tint, "video", lips, "video");
+        graph.connect(sound, "audio", lips, "audio");
+        graph.output(lips);
+        let mut project = project(graph);
+        project.assets = a_still_and_a_video();
+        let [brief, long] = that_sync_lips();
+        let endpoints = [
+            brief,
+            long,
+            endpoint("sounds", &[Capability::TextToSoundEffect]),
+        ];
+        let compiled = |video: Option<i64>, heard: Option<i64>| {
+            let made_before = |node: &DagNode, _: &Asks| match node.id {
+                id if id == tint => video.map(a_video_of),
+                id if id == sound => heard.map(a_sound_of),
+                _ => None,
+            };
+            let compiled = compile_asking(
+                &project,
+                SHOT,
+                Revision(3),
+                &registry(),
+                &endpoints,
+                &circumstances(),
+                &made_before,
+            );
+            compiled.map(|(dag, _)| dag)
+        };
+        let of_lips = |dag: &ExecutionDag| {
+            let node = dag.nodes.iter().find(|node| node.id == lips);
+            node.unwrap().clone()
+        };
+
+        let unmade = compiled(None, None).unwrap();
+        let before = of_lips(&unmade);
+        assert!(before.cost.unwrap().minimum);
+        assert_eq!(before.endpoint.as_ref().unwrap().id.0, "brief");
+
+        let made = compiled(Some(3), Some(2)).unwrap();
+        let after = of_lips(&made);
+        assert_eq!(after.cost, Some(dollars("0.03")));
+        assert!(!made.cost.minimum);
+        let (cost, sound_length) = (after.cost, after.sound_length);
+        assert_eq!(
+            after,
+            DagNode {
+                cost,
+                sound_length,
+                ..before
+            }
+        );
+        let keys = |dag: &ExecutionDag| Vec::from_iter(dag.nodes.iter().map(|node| node.key));
+        assert_eq!(keys(&made), keys(&unmade));
+
+        assert_eq!(
+            errors(compiled(Some(3), Some(4))),
+            [CompileError::SoundTooLong {
+                node: lips,
+                sound: Rational::whole(4),
+                video: Rational::whole(3),
+            }]
+        );
+        // The other could do it. But a graph isn't to ask for something else
+        // for as long as a cache holds what feeds it.
+        let errors = errors(compiled(Some(9), None));
+        let unmet = LimitUnmet::Duration {
+            asked: Rational::whole(9),
+            longest: Rational::whole(5),
+        };
+        assert_eq!(
+            errors,
+            [CompileError::ChosenRuledOut {
+                node: lips,
+                endpoint: EndpointId("brief".to_owned()),
+                reason: RejectionReason::LimitUnmet { unmet },
+            }]
+        );
+        assert!(errors[0].to_string().contains("Pin it"), "{}", errors[0]);
     }
 
     /// The Asset `asset` through two depth Nodes to the input `port` of a
@@ -4764,6 +5184,7 @@ mod tests {
                     &registry(),
                     &endpoints,
                     &circumstances,
+                    &|_, _| None,
                 )
                 .unwrap();
                 assert_eq!(choices.len(), endpoints.len());
@@ -4898,6 +5319,7 @@ mod tests {
                 &registry(),
                 &endpoints,
                 &circumstances,
+                &|_, _| None,
             )
         };
 

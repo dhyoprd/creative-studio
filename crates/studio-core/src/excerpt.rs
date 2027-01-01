@@ -5,7 +5,7 @@ use crate::blobs::BlobHash;
 use crate::compile::CacheKey;
 use crate::exec::{ExecError, MediaRef, Supervisor};
 use crate::map_frames::failed;
-use crate::media::{SampleDepth, SoundFormat, SoundLayout};
+use crate::media::{SampleDepth, SoundFormat};
 use crate::sound_io::SoundIo;
 use crate::time::TimeRange;
 
@@ -26,13 +26,7 @@ pub(crate) fn cut_out(
 ) -> Result<MediaRef, ExecError> {
     let spec = sound.spec.sound();
     let spec = spec.ok_or_else(|| ExecError::silent(&sound.spec))?;
-    let format = SoundFormat {
-        sample_rate: spec.sample_rate,
-        layout: match spec.channels {
-            1 => SoundLayout::Mono,
-            _ => SoundLayout::Stereo,
-        },
-    };
+    let format = SoundFormat::of(spec);
     let [start, end] = [range.start, range.end].map(|time| format.first_sample(time));
     let mut samples = io.open(sound, format)?;
     samples.seek(start).map_err(failed("find the range"))?;

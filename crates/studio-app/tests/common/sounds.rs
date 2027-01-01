@@ -4,10 +4,12 @@ use std::path::{Path, PathBuf};
 
 use studio_core::api::{Command, Reply, RunOutcome};
 use studio_core::{
-    AudioSpec, CompileError, DagNode, Error, MediaReader, MediaSpec, MediaWriter, Millionths,
-    NodeId, ParamValue, Rational, SampleDepth, SoundFormat, SoundLayout,
+    AudioSpec, CompileError, DagNode, EditRate, Error, Format, JobRequest, MediaReader, MediaSpec,
+    MediaWriter, Millionths, NodeId, ParamValue, Rational, SampleDepth, SoundFormat, SoundLayout,
+    VideoCodec, VideoEncoding,
 };
 use studio_media::{Decoding, Reader, Writer};
+use studio_ml::test_provider::Frames;
 
 use super::film::Film;
 use super::headless::Headless;
@@ -26,6 +28,38 @@ pub fn write(file: &Path, layout: SoundLayout, samples: &[f32]) {
         .create_sound(file, format, SampleDepth::Float32)
         .unwrap();
     sink.write(samples).unwrap();
+    sink.finish().unwrap();
+}
+
+/// Writes a video of 128 by 96 pixels to `file`, as WebM: a second of what the
+/// test Provider makes of `prompt`, with `samples` of one channel as its sound.
+pub fn write_video(file: &Path, prompt: &str, samples: &[f32]) {
+    let frames = Frames::new(&JobRequest::TextToVideo {
+        prompt: prompt.to_owned(),
+        duration: Rational::whole(1),
+        frame_size: Format::new(128, 96).unwrap(),
+        resolution: None,
+        rate: EditRate::new(24, 1).unwrap(),
+        camera: None,
+        characters: Vec::new(),
+        controls: Vec::new(),
+        seed: 7,
+    });
+    let frames = frames.unwrap();
+    let encoding = VideoEncoding {
+        codec: VideoCodec::Vp9,
+        ..frames.encoding()
+    };
+    let sound = SoundFormat {
+        sample_rate: RATE,
+        layout: SoundLayout::Mono,
+    };
+    let writer = Writer::new();
+    let mut sink = writer.create_with_sound(file, &encoding, sound).unwrap();
+    for frame in frames.iter() {
+        sink.write_frame(&frame).unwrap();
+    }
+    sink.write_sound(samples).unwrap();
     sink.finish().unwrap();
 }
 

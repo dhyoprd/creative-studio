@@ -16,7 +16,7 @@ use crate::compile::{DURATION_PARAM, DagNode, FRAME_SIZE_PARAM};
 use crate::control::{ControlKind, ControlMap, is_short};
 use crate::faces::{FaceEmbedding, Faces};
 use crate::fallback::{Attempt, Fallback};
-use crate::fitting::seconds;
+use crate::fitting::{LimitUnmet, Limits, seconds};
 use crate::graph::ParamValue;
 use crate::job_layer::JobOrder;
 use crate::jobs::{CharacterImages, FailureKind, JobId, JobPhase, JobRequest, VoiceSource};
@@ -29,6 +29,7 @@ use crate::preview::FrameStreamId;
 use crate::pricing::Estimate;
 use crate::providers::EndpointId;
 use crate::run::{NodeEnv, RunId};
+use crate::sound_fill::{goes_on, sound_goes_on};
 use crate::time::Rational;
 use crate::words::WordTimings;
 
@@ -333,6 +334,39 @@ impl ExecCtx<'_> {
             })
         });
         sent.collect()
+    }
+
+    /// `sound`, an audio file's or a video's, as it is sent along with a
+    /// picture of `length` seconds: as 16-bit WAV that is just as long, with
+    /// silence after it. One that goes on for longer is an error, and so is a
+    /// `length` the Node's Endpoint takes no sound of. Compile says the same
+    /// where it knows both lengths.
+    pub fn sound_to_go_with(
+        &self,
+        sound: &MediaRef,
+        length: Rational,
+    ) -> Result<MediaRef, ExecError> {
+        let spec = sound.spec.sound();
+        let given = spec.ok_or_else(|| ExecError::silent(&sound.spec))?.duration;
+        if goes_on(given, length) {
+            return Err(ExecError::failed(sound_goes_on(given, length)));
+        }
+        self.hold_to_limits(|limits| limits.take_sound(length))?;
+        self.env.filled_up(sound, length, self.supervisor)
+    }
+
+    /// What `take` says of the limits of the Node's Endpoint, for an input that
+    /// may not have been known at compile. Nothing is submitted if that is past
+    /// one.
+    pub fn hold_to_limits(
+        &self,
+        take: impl FnOnce(&Limits) -> Result<(), LimitUnmet>,
+    ) -> Result<(), ExecError> {
+        let Some(endpoint) = &self.node.endpoint else {
+            return Ok(());
+        };
+        take(&endpoint.limits)
+            .map_err(|unmet| ExecError::failed(format!("{}: {unmet}", endpoint.id)))
     }
 
     /// Whether the executor should stop because nobody wants its result any

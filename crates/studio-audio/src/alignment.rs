@@ -8,7 +8,7 @@ use studio_core::{
     SoundFormat, SoundLengths, Value, Values,
 };
 
-use crate::dsp::{layout_of, unreadable};
+use crate::dsp::unreadable;
 use crate::text_taken;
 
 /// A Job Node for `Capability::Alignment`: when each word of its `text` input is
@@ -70,10 +70,7 @@ fn sound_alone(ctx: &ExecCtx<'_>, media: &MediaRef) -> Result<MediaRef, ExecErro
     if media.kind() == MediaKind::Audio {
         return Ok(media.clone());
     }
-    let format = SoundFormat {
-        sample_rate: sound.sample_rate,
-        layout: layout_of(sound),
-    };
+    let format = SoundFormat::of(sound);
     let mut sound = ctx.open_sound(media, format)?;
     ctx.make_sound(format, |block| sound.read(block).map_err(unreadable))
 }

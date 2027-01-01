@@ -7,9 +7,9 @@
 //! camera is.
 
 use studio_core::{
-    BlobHash, Camera, CameraPath, ColorMeta, ColorRange, ControlKind, EditRate, Frame, JobRequest,
-    Millionths, MoveDirection, PixelFormat, ProviderError, Rational, VideoCodec, VideoEncoding,
-    YuvMatrix,
+    BlobHash, Camera, CameraPath, ColorMeta, ColorRange, ControlKind, EditRate, Format, Frame,
+    JobRequest, MediaSpec, Millionths, MoveDirection, PixelFormat, ProviderError, Rational,
+    VideoCodec, VideoEncoding, YuvMatrix,
 };
 
 /// The stamp's grid: 16 columns by 8 rows of cells, each one bit.
@@ -75,10 +75,18 @@ impl InputStamp {
         InputStamp::of(&BlobHash::of(&written(&(first_image, characters, maps))))
     }
 
-    /// The stamp of what `request` works from, if that is any image.
+    /// The stamp of a `video` whose lips were synced to `audio`, as it was sent.
+    pub fn synced(video: &BlobHash, audio: &BlobHash) -> InputStamp {
+        InputStamp::of(&BlobHash::of(&written(&(video, audio))))
+    }
+
+    /// The stamp of what `request` works from, if that is any picture.
     fn of_request(request: &JobRequest) -> Option<InputStamp> {
         let first_image = match request {
             JobRequest::ImageToVideo { first_image, .. } => Some(&first_image.blob),
+            JobRequest::LipSync { video, audio, .. } => {
+                return Some(InputStamp::synced(&video.blob, &audio.blob));
+            }
             _ => None,
         };
         if request.characters().is_empty() && request.controls().is_empty() {
@@ -146,7 +154,8 @@ fn written(part: &impl serde::Serialize) -> Vec<u8> {
 
 /// The frames the test Provider renders for one request, at its size. For a
 /// video they are NV12, limited-range BT.709, at the request's rate and
-/// covering its duration, frame `n` starting at `n / rate`. A still is one
+/// covering its duration, frame `n` starting at `n / rate`. Those of a video
+/// whose lips are synced are as many as that has, at its rate. A still is one
 /// RGB frame.
 #[derive(Debug, Clone)]
 pub struct Frames {
@@ -174,6 +183,10 @@ impl Frames {
         let unsupported = |reason: String| ProviderError::Unsupported { reason };
         // A still has no time: it is one frame, shown for a second.
         let still = (Rational::whole(1), Rational::whole(1));
+        let given = match request {
+            JobRequest::LipSync { video, .. } => Some(size_and_time(&video.spec)?),
+            _ => None,
+        };
         let (frame_size, seed, (duration, rate)) = match request {
             JobRequest::TextToVideo {
                 duration,
@@ -192,6 +205,10 @@ impl Frames {
                 seed,
                 ..
             } => (frame_size, seed, (*duration, rate_of(*rate))),
+            JobRequest::LipSync { seed, .. } => {
+                let (size, time) = given.as_ref().expect("its video has them");
+                (size, seed, *time)
+            }
             JobRequest::TextToSoundEffect { .. }
             | JobRequest::TextToMusic { .. }
             | JobRequest::VideoToAudio { .. }
@@ -564,6 +581,24 @@ pub(super) fn fold(hash: u64, bytes: &[u8]) -> u64 {
     })
 }
 
+/// How large the video of this `spec` is, and for how long and at what rate its
+/// Frames are shown.
+fn size_and_time(spec: &MediaSpec) -> Result<(Format, (Rational, Rational)), ProviderError> {
+    let unsupported = |reason: String| ProviderError::Unsupported { reason };
+    let MediaSpec::Video(video) = spec else {
+        return Err(unsupported(
+            "no lips move in anything but a video".to_owned(),
+        ));
+    };
+    let size = Format::new(video.width, video.height);
+    let size = size.map_err(|error| unsupported(error.to_string()))?;
+    let frames = i64::try_from(video.frames).unwrap_or(i64::MAX);
+    let each = video.frame_rate.recip();
+    let duration = each.and_then(|each| each.checked_mul(Rational::whole(frames)));
+    let duration = duration.ok_or_else(|| unsupported("the video has no rate".to_owned()))?;
+    Ok((size, (duration, video.frame_rate)))
+}
+
 /// What [`fold`] starts from.
 pub(super) const FOLD_START: u64 = 0xcbf2_9ce4_8422_2325;
 
@@ -580,6 +615,10 @@ fn content_hash(request: &JobRequest) -> u64 {
     }
     if !request.controls().is_empty() {
         eat(&written(&request.controls()));
+    }
+    if let JobRequest::LipSync { video, audio, seed } = request {
+        eat(&written(&(video.blob, audio.blob, seed)));
+        return hash;
     }
     let (prompt, time, size, resolution, seed, camera) = match request {
         JobRequest::TextToVideo {
@@ -632,6 +671,7 @@ fn content_hash(request: &JobRequest) -> u64 {
         | JobRequest::VideoToAudio { .. }
         | JobRequest::TextToSpeech { .. }
         | JobRequest::VoiceClone { .. } => unreachable!("a sound has no frames"),
+        JobRequest::LipSync { .. } => unreachable!("it is hashed above"),
         JobRequest::DepthEstimation { .. }
         | JobRequest::FaceDetection { .. }
         | JobRequest::FaceEmbedding { .. }
@@ -669,9 +709,7 @@ fn mix(mut z: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use studio_core::{
-        CharacterImages, ControlMap, Format, ImageSpec, MediaRef, MediaSpec, Resolution,
-    };
+    use studio_core::{CharacterImages, ControlMap, ImageSpec, MediaRef, Resolution};
 
     use super::*;
 

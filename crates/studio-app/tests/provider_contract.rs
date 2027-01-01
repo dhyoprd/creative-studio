@@ -16,21 +16,23 @@ use common::jobs::{
 };
 use common::local::{Local, depth_fixture, ml_fixture, rembrandts_landmarks};
 use common::secrecy::KEY;
+use common::sounds::{RATE, write, write_video};
 use serde_json::json;
 use studio_core::{
     AccountHash, BlobHash, CameraForm, CameraMove, CameraPath, CancelOutcome, ControlKind,
     ControlMap, EditRate, EndpointDescriptor, EndpointId, FaceLandmarks, FailureKind, Format,
     JobHandle, JobId, JobOutput, JobPhase, JobRequest, JobStatus, KeyReader, MediaReader, MediaRef,
     MediaSpec, Millionths, MoveDirection, PixelFormat, Provider, ProviderError, ProviderId,
-    ProviderKey, ProviderVoice, Rational, Resolution, SecretError, Value, VoiceSource, Word,
-    WordTimings,
+    ProviderKey, ProviderVoice, Rational, Resolution, SecretError, SoundLayout, Value, VoiceSource,
+    Word, WordTimings,
 };
 use studio_media::{Decoding, Reader};
 use studio_ml::loopback::{Fault, Loopback, Recording};
 use studio_ml::test_provider::{
     ALIGNMENT_ENDPOINT, CAMERA_MOVES_ENDPOINT, CAMERA_PATH_ENDPOINT, CHARACTER_VIEWS_ENDPOINT,
     CHARACTERS_ENDPOINT, CONTROL_MAPS_ENDPOINT, CameraStamp, InputStamp, LAYOUT_ENDPOINT,
-    SPEECH_ENDPOINT, VOICE_CLONE_ENDPOINT, VOICES_ENDPOINT, read_camera_stamp, read_input_stamp,
+    LIP_SYNC_ENDPOINT, SPEECH_ENDPOINT, VOICE_CLONE_ENDPOINT, VOICES_ENDPOINT, read_camera_stamp,
+    read_input_stamp,
 };
 use studio_ml::weights::fixtures;
 
@@ -200,6 +202,15 @@ fn is_of_the_shape_asked(made: &MediaSpec, request: &JobRequest) {
         }
         JobRequest::TextToSpeech { .. } => return is_speech(made),
         JobRequest::DepthEstimation { media } => return is_the_map_of(&media.spec, made),
+        JobRequest::LipSync { video, .. } => {
+            let (MediaSpec::Video(given), MediaSpec::Video(made)) = (&video.spec, made) else {
+                panic!("{request:?} made {made:?}");
+            };
+            let most = given.duration.checked_add(Rational::new(1, 5).unwrap());
+            let least = made.duration.checked_add(Rational::new(1, 5).unwrap());
+            assert!(made.duration <= most.unwrap() && least.unwrap() >= given.duration);
+            return;
+        }
         JobRequest::FaceDetection { .. }
         | JobRequest::FaceEmbedding { .. }
         | JobRequest::PoseEstimation { .. } => panic!("no vendor does this yet: {request:?}"),
@@ -225,7 +236,10 @@ fn is_of_the_shape_asked(made: &MediaSpec, request: &JobRequest) {
 fn is_as_asked(made: &MediaSpec, request: &JobRequest) {
     let (frame_size, time) = match request {
         JobRequest::TextToImage { frame_size, .. } => (*frame_size, None),
-        JobRequest::DepthEstimation { media } => return is_the_map_of(&media.spec, made),
+        // As large and as long, and at the same rate.
+        JobRequest::DepthEstimation { media: given } | JobRequest::LipSync { video: given, .. } => {
+            return is_the_map_of(&given.spec, made);
+        }
         JobRequest::TextToVideo {
             duration,
             frame_size,
@@ -1534,6 +1548,57 @@ fn making_foley() -> Subject {
     subject
 }
 
+/// The test Provider moving the lips in a video of a second to a sound that is
+/// as long.
+fn syncing_lips() -> Subject {
+    let dir = tempfile::tempdir().unwrap();
+    let file = |name: &str| dir.path().join(name);
+    let samples = |level, count| vec![level; count];
+    let second = RATE as usize;
+    for (name, prompt) in [("harbour.webm", "A harbour"), ("quay.webm", "A quay")] {
+        write_video(&file(name), prompt, &samples(0.5, second / 2));
+    }
+    for (name, level, count) in [
+        ("line.wav", 0.25, second),
+        ("other.wav", -0.25, second),
+        ("short.wav", 0.25, second / 2),
+    ] {
+        write(&file(name), SoundLayout::Mono, &samples(level, count));
+    }
+    let lips = |video: &str, audio: &str, seed| JobRequest::LipSync {
+        video: media(&file(video)),
+        audio: media(&file(audio)),
+        seed,
+    };
+    let asked = lips("harbour.webm", "line.wav", 7);
+    let by_id = test_provider(false, text_to_video);
+    Subject {
+        endpoint: common::local::endpoint(&*by_id.provider, LIP_SYNC_ENDPOINT),
+        request: asked.clone(),
+        cancelled: asked,
+        others: vec![
+            lips("harbour.webm", "line.wav", 8),
+            lips("harbour.webm", "other.wav", 7),
+            lips("quay.webm", "line.wav", 7),
+        ],
+        files: [
+            "harbour.webm",
+            "quay.webm",
+            "line.wav",
+            "other.wav",
+            "short.wav",
+        ]
+        .map(file)
+        .into(),
+        failing: vec![(
+            lips("harbour.webm", "short.wav", 7),
+            Some(FailureKind::InvalidRequest),
+        )],
+        kept: Some(dir),
+        ..by_id
+    }
+}
+
 /// The user's only Provider Key.
 struct TestKey;
 
@@ -1811,6 +1876,8 @@ contract_suite!(
 contract_suite!(the_test_provider_making_music, making_music());
 contract_suite!(the_test_provider_making_foley, making_foley());
 input_suite!(the_test_provider_given_a_video_to_hear, making_foley());
+contract_suite!(the_test_provider_syncing_lips, syncing_lips());
+input_suite!(the_test_provider_given_a_video_and_a_line, syncing_lips());
 contract_suite!(the_test_provider_speaking_by_id, speaking_by_id());
 contract_suite!(the_test_provider_speaking_by_sounds, speaking_by_sounds());
 input_suite!(
