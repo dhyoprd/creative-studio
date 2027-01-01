@@ -421,7 +421,7 @@ pub enum Command {
         owner: Owner,
         nodes: Vec<NodeEditorUpdate>,
     },
-    /// Imports the image, video or audio file at `path`, a path on the engine's
+    /// Imports the image, video, audio or 3D file at `path`, a path on the engine's
     /// machine, as an Asset. Its bytes are copied byte-exact into the
     /// bundle, and an Asset holding the same bytes as another shares its
     /// blob (ADR-0007, ADR-0015).

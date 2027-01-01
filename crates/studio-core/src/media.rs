@@ -434,8 +434,8 @@ pub enum MediaError {
     /// The file can't be read at all: it is missing, a folder, or refused.
     #[error("cannot read it: {reason}")]
     Unreadable { reason: String },
-    /// The bytes are not an image, video or audio file this engine decodes.
-    #[error("it is not a supported image, video or audio file: {reason}")]
+    /// The bytes are not an image, video, audio or 3D file this engine decodes.
+    #[error("it is not a supported image, video, audio or 3D file: {reason}")]
     Unsupported { reason: String },
     /// It is an image, or a video without sound, and samples were asked for.
     #[error("it has no sound")]

@@ -14047,7 +14047,7 @@
           "type": "object"
         },
         {
-          "description": "Imports the image, video or audio file at `path`, a path on the engine's\nmachine, as an Asset. Its bytes are copied byte-exact into the\nbundle, and an Asset holding the same bytes as another shares its\nblob (ADR-0007, ADR-0015).",
+          "description": "Imports the image, video, audio or 3D file at `path`, a path on the engine's\nmachine, as an Asset. Its bytes are copied byte-exact into the\nbundle, and an Asset holding the same bytes as another shares its\nblob (ADR-0007, ADR-0015).",
           "properties": {
             "method": {
               "const": "import_media",
