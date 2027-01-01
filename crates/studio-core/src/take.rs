@@ -11,6 +11,7 @@ use crate::compile::CacheKey;
 use crate::fallback::TakeFallback;
 use crate::graph::NodeId;
 use crate::model::Revision;
+use crate::words::WordTimings;
 
 /// A Take's id within its project. Like Asset ids, never reused.
 #[derive(
@@ -52,4 +53,7 @@ pub struct TakeOutput {
     pub key: CacheKey,
     /// The Asset holding the media.
     pub asset: AssetId,
+    /// When each word is said in it, if the Node put that out beside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<WordTimings>,
 }

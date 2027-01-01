@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::asset::AssetId;
 use crate::blobs::BlobHash;
 use crate::character::CharacterId;
-use crate::compile::{CompileWarning, LANGUAGE_PARAM};
+use crate::compile::{CompileWarning, LANGUAGE_PARAM, WORDS_PARAM};
 use crate::exec::MediaRef;
 use crate::fitting::LimitUnmet;
 use crate::graph::ParamValue;
@@ -46,6 +46,9 @@ pub struct SpeechLimits {
     /// The longest text it takes, in characters. Any without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub longest_text: Option<u32>,
+    /// Whether it says when each word is said, every time.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub words: bool,
 }
 
 fn is_zero(count: &u32) -> bool {
@@ -68,6 +71,8 @@ pub struct SpeechWish {
     pub voice: Option<VoiceWish>,
     /// The language of the text, as a tag. `None` leaves it to the Model.
     pub language: Option<String>,
+    /// Whether it must come with its Word Timings.
+    pub words: bool,
 }
 
 /// The Voice that a Node speaks in, and what there is of it to go by.
@@ -132,14 +137,12 @@ impl SpeechLimits {
     }
 
     /// How an Endpoint of `provider` with these limits would speak as `wished`
-    /// a text of this many characters, where that is known, or why it can't. A
-    /// voice of its own goes before the sounds of one. `None` if the wish has
-    /// no Voice.
+    /// or why it can't. A voice of its own goes before the sounds of one. `None`
+    /// if the wish has no Voice.
     pub(crate) fn fit(
         &self,
         provider: &ProviderId,
         wished: &SpeechWish,
-        text_length: Option<u32>,
     ) -> Result<Option<FittedVoice>, LimitUnmet> {
         let voice = wished.voice.as_ref();
         let voice = voice
@@ -153,7 +156,9 @@ impl SpeechLimits {
                 offered: self.languages.clone(),
             });
         }
-        text_length.map_or(Ok(()), |given| self.take_text(given))?;
+        if wished.words && !self.words {
+            return Err(LimitUnmet::Words);
+        }
         Ok(voice)
     }
 
@@ -208,6 +213,11 @@ pub fn spoken_language(params: &BTreeMap<String, ParamValue>) -> Option<&str> {
         Some(ParamValue::Text(tag)) => Some(tag.trim()).filter(|tag| !tag.is_empty()),
         _ => None,
     }
+}
+
+/// Whether a Node with these `params` insists on Word Timings.
+pub(crate) fn insists_on_words(params: &BTreeMap<String, ParamValue>) -> bool {
+    params.get(WORDS_PARAM) == Some(&ParamValue::Bool(true))
 }
 
 /// How many characters `text` has, as Providers count and bill them.
@@ -412,8 +422,9 @@ mod tests {
         let wished = SpeechWish {
             voice: Some(voice),
             language: None,
+            words: false,
         };
-        match limits.fit(&provider("test"), &wished, None) {
+        match limits.fit(&provider("test"), &wished) {
             Ok(fitted) => Ok(fitted.expect("a Voice was wished for")),
             Err(LimitUnmet::Voice { why, .. }) => Err(why),
             Err(other) => panic!("{other}"),
@@ -474,30 +485,51 @@ mod tests {
     }
 
     #[test]
+    fn who_insists_on_word_timings_rules_out_what_gives_none() {
+        let fits = |words, wanted| {
+            let limits = SpeechLimits {
+                words,
+                ..SpeechLimits::default()
+            };
+            let wished = SpeechWish {
+                words: wanted,
+                ..SpeechWish::default()
+            };
+            limits.fit(&provider("test"), &wished)
+        };
+        assert_eq!(fits(false, true), Err(LimitUnmet::Words));
+        for (words, wanted) in [(false, false), (true, false), (true, true)] {
+            assert_eq!(fits(words, wanted), Ok(None));
+        }
+    }
+
+    #[test]
     fn a_language_and_a_long_text_rule_out() {
         let limits = SpeechLimits {
             languages: vec!["en".to_owned(), "pt-BR".to_owned()],
             longest_text: Some(10),
             ..limits(None, 1)
         };
-        let fits = |language: Option<&str>, text_length| {
+        let fits = |language: Option<&str>| {
             let wished = SpeechWish {
                 voice: None,
                 language: language.map(str::to_owned),
+                words: false,
             };
-            let fitted = limits.fit(&provider("test"), &wished, text_length);
+            let fitted = limits.fit(&provider("test"), &wished);
             fitted.map_err(|unmet| unmet.to_string())
         };
 
         for language in [None, Some("en"), Some("EN-gb"), Some("pt-br"), Some("pt")] {
-            assert_eq!(fits(language, Some(10)), Ok(None), "{language:?}");
+            assert_eq!(fits(language), Ok(None), "{language:?}");
         }
         for language in ["pt-PT", "de"] {
             let told = format!("it doesn't speak {language}, only en, pt-BR");
-            assert_eq!(fits(Some(language), None), Err(told));
+            assert_eq!(fits(Some(language)), Err(told));
         }
         let told = "it takes at most 10 characters of text, not 11";
-        assert_eq!(fits(None, Some(11)), Err(told.to_owned()));
+        assert_eq!(limits.take_text(10), Ok(()));
+        assert_eq!(limits.take_text(11).unwrap_err().to_string(), told);
         assert_eq!(text_length("wörld"), 5);
     }
 }

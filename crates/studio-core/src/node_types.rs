@@ -71,6 +71,8 @@ pub enum PortType {
     Faces,
     /// Whose a face is. No Node type has a port of it either.
     FaceEmbedding,
+    /// When each word is said. It flows by value and is not media.
+    Words,
 }
 
 impl PortType {
@@ -83,6 +85,7 @@ impl PortType {
                 | PortType::Camera
                 | PortType::Faces
                 | PortType::FaceEmbedding
+                | PortType::Words
         )
     }
 
@@ -113,6 +116,7 @@ impl fmt::Display for PortType {
             PortType::Camera => "camera",
             PortType::Faces => "faces",
             PortType::FaceEmbedding => "face embedding",
+            PortType::Words => "word timings",
         })
     }
 }
@@ -124,7 +128,7 @@ pub struct PortDecl {
     pub ty: PortType,
     /// Whether an input of this port may be left unconnected. Its Node then
     /// runs without it, under the key it would have if the input didn't
-    /// exist. No output is optional.
+    /// exist. An output that is optional may be left empty.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,
     /// The params that say what to do with what this input is given, in the
@@ -145,7 +149,8 @@ impl PortDecl {
         }
     }
 
-    /// An input named `name` that takes `ty`, or nothing.
+    /// An input named `name` that takes `ty`, or nothing, or an output of it
+    /// that not every Endpoint fills.
     pub fn optional(name: &str, ty: PortType) -> PortDecl {
         PortDecl {
             optional: true,

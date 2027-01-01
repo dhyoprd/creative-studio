@@ -917,6 +917,7 @@ impl Change {
                         node,
                         key,
                         media,
+                        words,
                         user_media,
                     } = made;
                     let asset = state.next_ids.asset();
@@ -927,7 +928,12 @@ impl Change {
                         spec: media.spec,
                         user_media,
                     });
-                    outputs.push(TakeOutput { node, key, asset });
+                    outputs.push(TakeOutput {
+                        node,
+                        key,
+                        asset,
+                        words,
+                    });
                 }
                 let take = Take {
                     id,

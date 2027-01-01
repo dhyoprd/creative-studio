@@ -17,6 +17,7 @@ use crate::jobs::{
 };
 use crate::machine::DeviceNeed;
 use crate::money::Usd;
+use crate::node_types::PortType;
 use crate::pricing::{Estimate, Extent, Price};
 
 /// A kind of generation or analysis a Node asks for, independent of which
@@ -33,6 +34,8 @@ pub enum Capability {
     /// A text said in a Voice. An Endpoint that makes video with sound of its
     /// own doesn't offer it: what is said there is in nobody's Voice.
     TextToSpeech,
+    /// When each word of a text is said in a sound.
+    Alignment,
     /// How near each part of a picture is, as a depth Control Map.
     DepthEstimation,
     /// Where the faces are in each Frame.
@@ -51,6 +54,7 @@ impl fmt::Display for Capability {
             Capability::ImageToVideo => "image_to_video",
             Capability::TextToSoundEffect => "text_to_sound_effect",
             Capability::TextToSpeech => "text_to_speech",
+            Capability::Alignment => "alignment",
             Capability::DepthEstimation => "depth_estimation",
             Capability::FaceDetection => "face_detection",
             Capability::FaceEmbedding => "face_embedding",
@@ -229,14 +233,23 @@ impl EndpointDescriptor {
         self.capabilities.contains(&capability)
     }
 
+    /// Whether what it makes always comes with something of type `ty`, which
+    /// others may leave out.
+    pub(crate) fn promises(&self, ty: PortType) -> bool {
+        ty == PortType::Words && self.limits.speech.words
+    }
+
     /// Fits `wishes` to this Endpoint's limits and prices the result, or
     /// says which limit rules it out. It looks at nothing else, so Routing
     /// can ask it of every candidate.
     pub fn quote(&self, wishes: &Wishes) -> Result<Quote, LimitUnmet> {
         let mut fitted = self.limits.fit(wishes)?;
-        if let Some(speech) = &wishes.speech {
-            let length = wishes.source.text_length;
-            fitted.voice = self.limits.speech.fit(&self.provider, speech, length)?;
+        let speech = &self.limits.speech;
+        if let Some(wished) = &wishes.speech {
+            fitted.voice = speech.fit(&self.provider, wished)?;
+        }
+        if let Some(length) = wishes.source.text_length {
+            speech.take_text(length)?;
         }
         let mut made = wishes.made(&fitted);
         if wishes.any_duration {

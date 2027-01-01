@@ -21,6 +21,7 @@ use crate::model::{EditRate, Format, Resolution};
 use crate::preview::PreviewSink;
 use crate::providers::Capability;
 use crate::time::Rational;
+use crate::words::Word;
 
 /// One serde variant per Capability. Adding a Capability adds a variant.
 ///
@@ -105,7 +106,8 @@ pub enum JobRequest {
         duration: Option<Rational>,
         seed: u64,
     },
-    /// `text` said aloud, word for word, in one Voice.
+    /// `text` said aloud, word for word, in one Voice. After the sound comes
+    /// a [`JobOutput::Words`], if the Endpoint gives any.
     TextToSpeech {
         /// As its author wrote it, with whatever the Model reads into it.
         text: String,
@@ -114,6 +116,14 @@ pub enum JobRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         language: Option<String>,
         seed: u64,
+    },
+    /// When each word of `text` is said in `audio`, which the Node passes on.
+    /// The one output is a [`JobOutput::Words`].
+    Alignment {
+        /// By reference, as every input is.
+        audio: MediaRef,
+        /// What is said in it, word for word.
+        text: String,
     },
     /// The depth Control Map of `media`: media of the same kind and size, in
     /// greys that are brighter the nearer what they stand for is. Depth is
@@ -178,6 +188,7 @@ impl JobRequest {
             JobRequest::ImageToVideo { .. } => Capability::ImageToVideo,
             JobRequest::TextToSoundEffect { .. } => Capability::TextToSoundEffect,
             JobRequest::TextToSpeech { .. } => Capability::TextToSpeech,
+            JobRequest::Alignment { .. } => Capability::Alignment,
             JobRequest::DepthEstimation { .. } => Capability::DepthEstimation,
             JobRequest::FaceDetection { .. } => Capability::FaceDetection,
             JobRequest::FaceEmbedding { .. } => Capability::FaceEmbedding,
@@ -193,6 +204,7 @@ impl JobRequest {
             | JobRequest::ImageToVideo { characters, .. } => characters,
             JobRequest::TextToSoundEffect { .. }
             | JobRequest::TextToSpeech { .. }
+            | JobRequest::Alignment { .. }
             | JobRequest::DepthEstimation { .. }
             | JobRequest::FaceDetection { .. }
             | JobRequest::FaceEmbedding { .. }
@@ -208,6 +220,7 @@ impl JobRequest {
             | JobRequest::ImageToVideo { controls, .. } => controls,
             JobRequest::TextToSoundEffect { .. }
             | JobRequest::TextToSpeech { .. }
+            | JobRequest::Alignment { .. }
             | JobRequest::DepthEstimation { .. }
             | JobRequest::FaceDetection { .. }
             | JobRequest::FaceEmbedding { .. }
@@ -242,6 +255,15 @@ impl JobRequest {
             | JobRequest::FaceDetection { media }
             | JobRequest::PoseEstimation { media } => vec![media],
             JobRequest::FaceEmbedding { crop, .. } => vec![crop],
+            JobRequest::Alignment { audio, .. } => vec![audio],
+        }
+    }
+
+    /// The input that its Node puts out as it is, before what the Job makes.
+    pub fn passed_on(&self) -> Option<&MediaRef> {
+        match self {
+            JobRequest::Alignment { audio, .. } => Some(audio),
+            _ => None,
         }
     }
 }
@@ -410,8 +432,11 @@ pub enum JobOutput {
     /// ingest byte-exact as an Asset (ADR-0015).
     File(PathBuf),
     /// What an analysis found, by value. Never [`Value::Media`]: media is a
-    /// file.
+    /// file. Nor [`Value::Words`], which nobody has checked yet.
     Value(Value),
+    /// When each word is said in the sound before it, as the Provider says.
+    /// The Job layer holds it against that sound.
+    Words(Vec<Word>),
 }
 
 /// Where a Job is at, as its Provider reports it on a poll.

@@ -31,6 +31,7 @@ use crate::providers::EndpointId;
 use crate::run::{NodeEnv, RunId};
 use crate::speech::{DagVoiceReference, ToldVoice};
 use crate::time::Rational;
+use crate::words::WordTimings;
 
 /// Media by reference (ADR-0015): bytes kept as a blob of the project's
 /// bundle, and what a probe of them found.
@@ -61,6 +62,8 @@ pub enum Value {
     FaceEmbedding(FaceEmbedding),
     PoseTrack(PoseTrack),
     Camera(CameraPath),
+    /// When each word is said in the sound that is put out beside it.
+    Words(WordTimings),
 }
 
 impl Value {
@@ -88,6 +91,14 @@ impl Value {
         }
     }
 
+    /// The Word Timings, if these are some.
+    pub fn as_words(&self) -> Option<&WordTimings> {
+        match self {
+            Value::Words(words) => Some(words),
+            _ => None,
+        }
+    }
+
     /// Whether this is what a port of type `ty` carries.
     pub(crate) fn fits(&self, ty: PortType) -> bool {
         let media = match self {
@@ -97,6 +108,7 @@ impl Value {
             Value::Camera(_) => return ty == PortType::Camera,
             Value::Faces(_) => return ty == PortType::Faces,
             Value::FaceEmbedding(_) => return ty == PortType::FaceEmbedding,
+            Value::Words(_) => return ty == PortType::Words,
         };
         ty.carries(match media.spec.kind() {
             MediaKind::Video => PortType::Video,
@@ -149,7 +161,7 @@ impl ExecError {
 /// context is cancelled.
 pub trait Executor: Send + Sync {
     /// Runs the Node with `inputs` on its input ports, returning a value for
-    /// each of its type's output ports. Blocks until done.
+    /// each of its type's output ports that isn't optional. Blocks until done.
     fn execute(&self, ctx: &ExecCtx<'_>, inputs: &Values) -> Result<Values, ExecError>;
 
     /// How long, in seconds, the sound is that a Node with these `params`
@@ -381,7 +393,8 @@ impl ExecCtx<'_> {
 
     /// Submits `request` to the Node's routed Endpoint and blocks this
     /// worker until the Job is over (ADR-0019). What the Job makes is the
-    /// Node's outputs, on the output ports named in `ports`, in order: it is
+    /// Node's outputs, on the output ports named in `ports`, in order, after
+    /// the media that the request [passes on](JobRequest::passed_on): it is
     /// cached as that even if the engine stops before this returns and
     /// another picks the Job up. Its media comes back already ingested
     /// byte-exact into the project's bundle. If a Job is already making
@@ -398,11 +411,15 @@ impl ExecCtx<'_> {
         })?;
         let port = |name: &String| {
             let declared = self.outputs.iter().find(|port| port.name == *name);
-            declared.cloned().ok_or_else(|| {
+            let declared = declared.ok_or_else(|| {
                 ExecError::failed(format!(
                     "the Node type {} has no output port {name:?}",
                     self.node.node_type
                 ))
+            })?;
+            Ok(PortDecl {
+                optional: declared.optional && !endpoint.promises(declared.ty),
+                ..declared.clone()
             })
         };
         let order = JobOrder {

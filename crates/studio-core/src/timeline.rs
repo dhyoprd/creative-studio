@@ -805,6 +805,7 @@ pub(crate) mod tests {
             node: NodeId(node),
             key: CacheKey(BlobHash::of(b"take")),
             asset,
+            words: None,
         });
         shot.takes.push(Take {
             id,

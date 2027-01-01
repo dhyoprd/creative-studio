@@ -751,6 +751,11 @@
           "type": "string"
         },
         {
+          "const": "alignment",
+          "description": "When each word of a text is said in a sound.",
+          "type": "string"
+        },
+        {
           "const": "depth_estimation",
           "description": "How near each part of a picture is, as a depth Control Map.",
           "type": "string"
@@ -1973,6 +1978,27 @@
             "node",
             "endpoint",
             "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Something takes the Word Timings of a Node, and the Endpoint chosen for\nit gives none.",
+          "properties": {
+            "endpoint": {
+              "$ref": "#/$defs/EndpointId"
+            },
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "problem": {
+              "const": "no_word_timings",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "node",
+            "endpoint"
           ],
           "type": "object"
         },
@@ -7573,6 +7599,19 @@
             "most"
           ],
           "type": "object"
+        },
+        {
+          "description": "The Node insists on Word Timings, and it gives none.",
+          "properties": {
+            "limit": {
+              "const": "words",
+              "type": "string"
+            }
+          },
+          "required": [
+            "limit"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -8964,7 +9003,7 @@
           "type": "string"
         },
         "optional": {
-          "description": "Whether an input of this port may be left unconnected. Its Node then\nruns without it, under the key it would have if the input didn't\nexist. No output is optional.",
+          "description": "Whether an input of this port may be left unconnected. Its Node then\nruns without it, under the key it would have if the input didn't\nexist. An output that is optional may be left empty.",
           "type": "boolean"
         },
         "params": {
@@ -9035,6 +9074,11 @@
         {
           "const": "face_embedding",
           "description": "Whose a face is. No Node type has a port of it either.",
+          "type": "string"
+        },
+        {
+          "const": "words",
+          "description": "When each word is said. It flows by value and is not media.",
           "type": "string"
         }
       ]
@@ -15420,6 +15464,10 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "words": {
+          "description": "Whether it says when each word is said, every time.",
+          "type": "boolean"
         }
       },
       "type": "object"
@@ -15659,6 +15707,17 @@
         "node": {
           "$ref": "#/$defs/NodeId",
           "description": "The Output Node that produced it."
+        },
+        "words": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WordTimings"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When each word is said in it, if the Node put that out beside it."
         }
       },
       "required": [
@@ -16812,6 +16871,34 @@
           "type": "object"
         }
       ]
+    },
+    "Word": {
+      "description": "One word and when it is said, in seconds from the start of the sound.",
+      "properties": {
+        "end": {
+          "$ref": "#/$defs/Rational"
+        },
+        "start": {
+          "$ref": "#/$defs/Rational"
+        },
+        "text": {
+          "description": "As the text writes it, with the punctuation it has there.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "start",
+        "end"
+      ],
+      "type": "object"
+    },
+    "WordTimings": {
+      "description": "The words said in one sound, in order. None ends before it starts, starts\nbefore the one before it has ended, or lies outside the sound. They are\ncheap to clone.",
+      "items": {
+        "$ref": "#/$defs/Word"
+      },
+      "type": "array"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

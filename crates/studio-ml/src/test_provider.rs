@@ -9,7 +9,8 @@
 //! nothing without any. The others take a camera in words. With
 //! [`TestProviderConfig::faces`] it finds [`MadeUpFace`]s and embeds them, and
 //! with [`TestProviderConfig::sounds`] it makes [`Tone`]s for sound effects and
-//! speech, which says whose it is, as [`SpokenStamp::read`] reads it. With
+//! speech, which says whose it is, as [`SpokenStamp::read`] reads it, and finds
+//! the words of a text in any sound. With
 //! [`TestProviderConfig::cloud`] they all pass for cloud ones.
 //!
 //! A Job writes the [`Frames`] of its request, and of its inputs if it has
@@ -25,8 +26,9 @@
 //! Markers in the prompt script what else a Job does: it fails with
 //! [`FAIL_MARKER`] or a [`fail_marker`], is turned away with a
 //! [`refuse_marker`], loses its answer with [`LOSE_ANSWER_MARKER`], shows a
-//! Preview with [`PREVIEW_MARKER`], reports a value with [`ANALYSE_MARKER`]
-//! and reports what it cost with a [`charge_marker`]. Otherwise it says
+//! Preview with [`PREVIEW_MARKER`], reports a value with [`ANALYSE_MARKER`],
+//! gets the last of its Word Timings wrong with a [`mistime_marker`] and
+//! reports what it cost with a [`charge_marker`]. Otherwise it says
 //! nothing of its cost. Inside [`only_on`] they count on one Endpoint alone.
 
 mod faces;
@@ -37,6 +39,7 @@ use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
 use std::path::PathBuf;
+use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -57,6 +60,7 @@ pub use frames::{
     CameraStamp, Frames, InputStamp, MIN_SIDE, Stamp, read_camera_stamp, read_input_stamp,
     read_stamp,
 };
+use serde::{Deserialize, Serialize};
 use tones::Tones;
 pub use tones::{LEVEL as TONE_LEVEL, SpokenStamp, Tone};
 
@@ -127,14 +131,17 @@ pub const SPEECH_ENDPOINT: &str = "test/text-to-speech";
 /// The most sounds of a Voice that [`SPEECH_ENDPOINT`] takes.
 pub const SPEECH_REFERENCES: u32 = 2;
 /// An Endpoint that speaks only in voices of its own, English or Spanish, up to
-/// [`LONGEST_TEXT`], for $0.10 per 1,000 characters. Whatever id a voice has,
-/// it knows it.
+/// [`LONGEST_TEXT`], for $0.10 per 1,000 characters, and tells when each word is
+/// said. Whatever id a voice has, it knows it.
 pub const VOICES_ENDPOINT: &str = "test/voices";
 /// The most characters that [`VOICES_ENDPOINT`] says at once.
 pub const LONGEST_TEXT: u32 = 200;
 /// An Endpoint of [`OTHER_MODEL`] with the same set of voices as
 /// [`VOICES_ENDPOINT`].
 pub const OTHER_MODEL_VOICES_ENDPOINT: &str = "test/other-model-voices";
+/// Its Endpoint for `Capability::Alignment`, which spreads the text evenly over
+/// the sound, for a cent a second.
+pub const ALIGNMENT_ENDPOINT: &str = "test/alignment";
 /// How alike two of [`MadeUpFace`]s are if they are one person's.
 pub const SAME_PERSON: SamePerson = SamePerson {
     likely: Similarity::from_millionths(400_000).expect("in range"),
@@ -164,6 +171,15 @@ pub const PREVIEW_MARKER: &str = "[test-provider:preview]";
 /// A prompt containing this makes the Job report how many frames it made,
 /// as text, after its video.
 pub const ANALYSE_MARKER: &str = "[test-provider:analyse]";
+
+/// How a [`mistime_marker`] starts.
+const MISTIME_MARKER: &str = "[test-provider:mistime:";
+
+/// A text containing this makes the last of its Word Timings end `late`
+/// hundredths of a second after the sound does.
+pub fn mistime_marker(late: u32) -> String {
+    format!("{MISTIME_MARKER}{late}]")
+}
 
 /// How often a waiting Job checks whether it was cancelled.
 const CANCEL_CHECK: Duration = Duration::from_millis(10);
@@ -217,7 +233,13 @@ fn script(prompt: &str, endpoint: &str) -> String {
 
 /// What the script's [`charge_marker`] says, if it has one.
 fn charge(script: &str) -> Option<f64> {
-    let (_, marked) = script.split_once(CHARGE_MARKER)?;
+    number_in(script, CHARGE_MARKER)
+}
+
+/// The number that the marker in `script` that starts as `marker` holds, if
+/// there is one.
+fn number_in<T: FromStr>(script: &str, marker: &str) -> Option<T> {
+    let (_, marked) = script.split_once(marker)?;
     marked.split_once(']')?.0.parse().ok()
 }
 
@@ -269,7 +291,8 @@ fn prompt(request: &JobRequest) -> &str {
         | JobRequest::TextToImage { prompt, .. }
         | JobRequest::ImageToVideo { prompt, .. }
         | JobRequest::TextToSoundEffect { prompt, .. }
-        | JobRequest::TextToSpeech { text: prompt, .. } => prompt,
+        | JobRequest::TextToSpeech { text: prompt, .. }
+        | JobRequest::Alignment { text: prompt, .. } => prompt,
         // It has none.
         JobRequest::DepthEstimation { .. }
         | JobRequest::FaceDetection { .. }
@@ -289,10 +312,18 @@ pub struct TestProvider {
     jobs: Mutex<HashMap<JobId, Arc<Job>>>,
 }
 
-/// What a Job does, which is also its handle's state: its request, the Move it
-/// was told by name and the digest of its inputs, if there are any, and its
-/// script.
-type Work = (JobRequest, Option<MoveDirection>, Option<u64>, String);
+/// What a Job does, which is also its handle's state.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Work {
+    request: JobRequest,
+    /// The Move it was told by name.
+    named: Option<MoveDirection>,
+    /// That of its inputs, if there are any.
+    digest: Option<u64>,
+    script: String,
+    /// Whether its Endpoint tells when each word is said.
+    gives_words: bool,
+}
 
 /// One Job this instance knows.
 #[derive(Debug)]
@@ -402,7 +433,13 @@ impl TestProvider {
         }
         let number = self.next_job.fetch_add(1, Ordering::Relaxed);
         let id = JobId(format!("test-{:08x}-{number}", self.instance));
-        let work: Work = (request.clone(), *named, digest, script);
+        let work = Work {
+            request: request.clone(),
+            named: *named,
+            digest,
+            script,
+            gives_words: ours.limits.speech.words,
+        };
         self.jobs()
             .insert(id.clone(), Arc::new(Job::new(work.clone())));
         Ok(if self.can_resume() {
@@ -455,7 +492,7 @@ impl TestProvider {
             }
         }
         let outcome = progress.finish().await;
-        if let Some(usd) = charge(&job.work.3) {
+        if let Some(usd) = charge(&job.work.script) {
             workspace.phases.charged(usd);
         }
         Ok(outcome)
@@ -501,7 +538,7 @@ impl Job {
     }
 
     fn scripted_failure(&self) -> Option<JobFailure> {
-        let (.., script) = &self.work;
+        let script = &self.work.script;
         scripted(script, fail_marker).or_else(|| {
             script
                 .contains(FAIL_MARKER)
@@ -578,7 +615,7 @@ fn read(input: &JobInput, reader: &dyn MediaReader, digest: u64) -> Result<u64, 
 fn analyses(request: &JobRequest) -> bool {
     matches!(
         request.capability(),
-        Capability::FaceDetection | Capability::FaceEmbedding
+        Capability::FaceDetection | Capability::FaceEmbedding | Capability::Alignment
     )
 }
 
@@ -606,20 +643,40 @@ fn can_say(endpoint: &EndpointDescriptor, request: &JobRequest) -> Result<(), Pr
         })
 }
 
+/// The Word Timings of `text`, said over `length` seconds, as `script` has them.
+fn timed(text: &str, length: Rational, script: &str) -> JobOutput {
+    let mut words = tones::words(text, length);
+    let late = number_in(script, MISTIME_MARKER);
+    let late = late.and_then(|late| length.checked_add(Rational::new(late, 100).ok()?));
+    if let (Some(late), Some(last)) = (late, words.last_mut()) {
+        last.end = late;
+    }
+    JobOutput::Words(words)
+}
+
 /// What the Job finds in its one input.
-fn analyse(request: &JobRequest, workspace: &JobWorkspace) -> JobStatus {
+fn analyse(request: &JobRequest, workspace: &JobWorkspace, script: &str) -> JobStatus {
     let reader = &*workspace.media_reader;
     let input = workspace.inputs.first();
     let found = match (request, input.ok_or("it has no input".to_owned())) {
+        // It was read when it was submitted, and a resumed Job has it no more.
+        (JobRequest::Alignment { audio, text }, _) => {
+            let sound = audio.spec.sound().ok_or("it is silent".to_owned());
+            sound.map(|sound| timed(text, sound.duration, script))
+        }
         (_, Err(reason)) => Err(reason),
         (JobRequest::FaceEmbedding { landmarks, .. }, Ok(input)) => {
-            faces::embed(input, landmarks, reader).map(Value::FaceEmbedding)
+            let found = faces::embed(input, landmarks, reader);
+            found.map(|found| JobOutput::Value(Value::FaceEmbedding(found)))
         }
-        (_, Ok(input)) => faces::find(input, reader).map(Value::Faces),
+        (_, Ok(input)) => {
+            let found = faces::find(input, reader);
+            found.map(|found| JobOutput::Value(Value::Faces(found)))
+        }
     };
     match found {
         Ok(found) => JobStatus::Succeeded {
-            outputs: vec![JobOutput::Value(found)],
+            outputs: vec![found],
         },
         Err(reason) => JobStatus::Failed(JobFailure::other(reason)),
     }
@@ -628,9 +685,15 @@ fn analyse(request: &JobRequest, workspace: &JobWorkspace) -> JobStatus {
 /// Renders the Job into `file`, through the workspace's writer, with the
 /// extension of what it makes added.
 fn write(job: &Job, workspace: &JobWorkspace, file: PathBuf) -> JobStatus {
-    let (request, named, digest, script) = &job.work;
+    let Work {
+        request,
+        named,
+        digest,
+        script,
+        gives_words,
+    } = &job.work;
     if analyses(request) {
-        return analyse(request, workspace);
+        return analyse(request, workspace, script);
     }
     if makes_sound(request) {
         let tones = match Tones::new(request, *digest) {
@@ -640,9 +703,17 @@ fn write(job: &Job, workspace: &JobWorkspace, file: PathBuf) -> JobStatus {
         workspace.phases.enter(JobPhase::Saving);
         let file = file.with_extension("wav");
         return match tones.write(&file, &*workspace.media_writer) {
-            Ok(()) => JobStatus::Succeeded {
-                outputs: vec![JobOutput::File(file)],
-            },
+            Ok(()) => {
+                let text = match request {
+                    JobRequest::TextToSpeech { text, .. } if *gives_words => Some(text),
+                    _ => None,
+                };
+                let words = text.map(|text| timed(text, tones.length(), script));
+                let sound = JobOutput::File(file);
+                JobStatus::Succeeded {
+                    outputs: [sound].into_iter().chain(words).collect(),
+                }
+            }
             Err(error) => unwritten(&error),
         };
     }
@@ -886,6 +957,7 @@ fn speaking() -> [EndpointDescriptor; 2] {
     let in_own_voices = SpeechLimits {
         languages: ["en", "es"].map(str::to_owned).into(),
         longest_text: Some(LONGEST_TEXT),
+        words: true,
         ..own_voices()
     };
     let price = Price::new(
@@ -960,6 +1032,14 @@ impl Provider for TestProvider {
                 Capability::TextToSoundEffect,
             ));
             endpoints.extend(speaking());
+            endpoints.push(EndpointDescriptor {
+                price: Some(Price::new(
+                    Usd::from_cents(1),
+                    PriceUnit::OutputSecond,
+                    PRICED_ON,
+                )),
+                ..endpoint(ALIGNMENT_ENDPOINT, Capability::Alignment)
+            });
         }
         if self.config.sounds && self.config.other_model {
             let mut speech = endpoint(OTHER_MODEL_VOICES_ENDPOINT, Capability::TextToSpeech);

@@ -22,13 +22,14 @@ use studio_core::{
     EndpointDescriptor, EndpointId, FaceLandmarks, FailureKind, Format, JobHandle, JobId,
     JobOutput, JobPhase, JobRequest, JobStatus, MediaReader, MediaRef, MediaSpec, Millionths,
     MoveDirection, PixelFormat, Provider, ProviderError, Rational, Resolution, Value, VoiceSource,
+    Word, WordTimings,
 };
 use studio_media::{Decoding, Reader};
 use studio_ml::loopback::{Fault, Loopback, Recording};
 use studio_ml::test_provider::{
-    CAMERA_MOVES_ENDPOINT, CAMERA_PATH_ENDPOINT, CHARACTER_VIEWS_ENDPOINT, CHARACTERS_ENDPOINT,
-    CONTROL_MAPS_ENDPOINT, CameraStamp, InputStamp, LAYOUT_ENDPOINT, SPEECH_ENDPOINT,
-    VOICES_ENDPOINT, read_camera_stamp, read_input_stamp,
+    ALIGNMENT_ENDPOINT, CAMERA_MOVES_ENDPOINT, CAMERA_PATH_ENDPOINT, CHARACTER_VIEWS_ENDPOINT,
+    CHARACTERS_ENDPOINT, CONTROL_MAPS_ENDPOINT, CameraStamp, InputStamp, LAYOUT_ENDPOINT,
+    SPEECH_ENDPOINT, VOICES_ENDPOINT, read_camera_stamp, read_input_stamp,
 };
 use studio_ml::weights::fixtures;
 
@@ -122,9 +123,22 @@ async fn outputs_what_was_asked_for(subject: Subject) {
 
     let made = made(&statuses);
     assert!(!made.is_empty());
+    if let JobRequest::TextToSpeech { .. } = &subject.request {
+        let timed = matches!(made.last(), Some(JobOutput::Words(_)));
+        assert_eq!(timed, subject.endpoint.limits.speech.words);
+    }
+    let length = |spec: &MediaSpec| spec.sound().map(|sound| sound.duration);
+    let mut heard = match &subject.request {
+        JobRequest::Alignment { audio, .. } => length(&audio.spec),
+        _ => None,
+    };
     for output in made {
         let output = match output {
             JobOutput::File(file) => file.clone(),
+            JobOutput::Words(words) => {
+                words_are_as_asked(words, &subject.request, heard.expect("they are of a sound"));
+                continue;
+            }
             JobOutput::Value(value) => {
                 value_is_as_asked(value, &subject.request);
                 assert!(workspace.is_empty(), "a value is in no file");
@@ -138,6 +152,7 @@ async fn outputs_what_was_asked_for(subject: Subject) {
             output.display()
         );
         let spec = Reader::new(Decoding::Software).probe(&output).unwrap();
+        heard = length(&spec).or(heard);
         match subject.hosts {
             Some(_) => is_of_the_shape_asked(&spec, &subject.request),
             None => is_as_asked(&spec, &subject.request),
@@ -175,6 +190,7 @@ fn is_of_the_shape_asked(made: &MediaSpec, request: &JobRequest) {
         JobRequest::FaceDetection { .. }
         | JobRequest::FaceEmbedding { .. }
         | JobRequest::PoseEstimation { .. } => panic!("no vendor does this yet: {request:?}"),
+        JobRequest::Alignment { .. } => panic!("{request:?} makes no media"),
     };
     let (width, height) = made.size().expect("a picture");
     let asked = f64::from(frame_size.width()) / f64::from(frame_size.height());
@@ -209,7 +225,8 @@ fn is_as_asked(made: &MediaSpec, request: &JobRequest) {
         } => (*frame_size, Some((duration, rate))),
         JobRequest::FaceDetection { .. }
         | JobRequest::FaceEmbedding { .. }
-        | JobRequest::PoseEstimation { .. } => {
+        | JobRequest::PoseEstimation { .. }
+        | JobRequest::Alignment { .. } => {
             panic!("{request:?} makes no media")
         }
         JobRequest::TextToSoundEffect { duration, .. } => {
@@ -257,6 +274,21 @@ fn is_the_map_of(source: &MediaSpec, made: &MediaSpec) {
         }
         _ => panic!("the map of {source:?} is {made:?}"),
     }
+}
+
+/// Whether `words` are those of the text in `request`, in order, and at times
+/// that can be right in a sound of `length` seconds.
+fn words_are_as_asked(words: &[Word], request: &JobRequest, length: Rational) {
+    let (JobRequest::TextToSpeech { text, .. } | JobRequest::Alignment { text, .. }) = request
+    else {
+        panic!("{request:?} says nothing, yet it has words: {words:?}");
+    };
+    let told = words.iter().map(|word| word.text.as_str());
+    assert_eq!(
+        Vec::from_iter(told),
+        Vec::from_iter(text.split_whitespace())
+    );
+    WordTimings::within(words.to_vec(), length).expect("they fit the sound");
 }
 
 /// Whether `value` is what `request` asks an analysis for.
@@ -376,9 +408,10 @@ async fn another_instance_carries_on_from_a_stored_handle_or_it_says_it_cannot(s
     assert_eq!(provider.can_resume(), fresh.can_resume());
 
     if fresh.can_resume() {
-        let resumed = outputs(&finish(fresh, &handles[0], &workspace).await);
-        assert!(!resumed.is_empty());
-        assert!(resumed.iter().all(|file| file.starts_with(workspace.dir())));
+        let resumed = finish(fresh, &handles[0], &workspace).await;
+        assert!(!made(&resumed).is_empty());
+        let files = outputs(&resumed);
+        assert!(files.iter().all(|file| file.starts_with(workspace.dir())));
         let cancelled = fresh.cancel(&handles[1]).await.unwrap();
         ends_as_the_cancel_said(fresh, &handles[1], cancelled).await;
     } else {
@@ -476,7 +509,7 @@ async fn the_same_request_gives_the_same_result_and_any_change_another(subject: 
         .await;
         let results = made(&statuses).iter().map(|output| match output {
             JobOutput::File(file) => (frames(file), None),
-            JobOutput::Value(value) => (Vec::new(), Some(value.clone())),
+            other => (Vec::new(), Some(other.clone())),
         });
         decoded.push(results.collect::<Vec<_>>());
     }
@@ -1391,6 +1424,25 @@ fn speaking_by_sounds() -> Subject {
     subject
 }
 
+/// The test Provider finding the words of a text in a sound.
+fn aligning() -> Subject {
+    let in_sound = |file: &str, text: &str| JobRequest::Alignment {
+        audio: media(&fixture(file)),
+        text: text.to_owned(),
+    };
+    let mut subject = test_provider(false, |text, _| JobRequest::Alignment {
+        audio: media(&fixture("tone.wav")),
+        text: text.to_owned(),
+    });
+    assert_eq!(subject.endpoint.id.0, ALIGNMENT_ENDPOINT);
+    subject.others = vec![
+        in_sound("tone.wav", "A lighthouse at dawn"),
+        in_sound("clicks.flac", "A lighthouse at dusk"),
+    ];
+    subject.files = ["tone.wav", "clicks.flac"].map(fixture).into();
+    subject
+}
+
 /// `request`, steered by as many maps as `endpoint` takes, one of each file
 /// in `files`.
 fn laid_out(
@@ -1619,6 +1671,8 @@ input_suite!(
     the_test_provider_given_sounds_of_a_voice,
     speaking_by_sounds()
 );
+contract_suite!(the_test_provider_aligning, aligning());
+input_suite!(the_test_provider_given_a_sound_to_align, aligning());
 contract_suite!(the_test_provider_animating, animating(false));
 contract_suite!(
     the_test_provider_following_a_camera_path,

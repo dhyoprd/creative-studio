@@ -273,7 +273,7 @@ pub fn made(statuses: &[JobStatus]) -> &[JobOutput] {
 pub fn outputs(statuses: &[JobStatus]) -> Vec<PathBuf> {
     let files = made(statuses).iter().filter_map(|output| match output {
         JobOutput::File(file) => Some(file.clone()),
-        JobOutput::Value(_) => None,
+        JobOutput::Value(_) | JobOutput::Words(_) => None,
     });
     files.collect()
 }

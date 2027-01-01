@@ -5,7 +5,7 @@ use std::path::Path;
 
 use studio_core::{
     JobRequest, MediaError, MediaWriter, ProviderError, Rational, SampleDepth, SoundFormat,
-    SoundLayout, VoiceSource, text_length,
+    SoundLayout, VoiceSource, Word, text_length,
 };
 
 use super::frames::{FOLD_START, fold};
@@ -93,6 +93,30 @@ impl SpokenStamp {
     }
 }
 
+/// When each word of `text` is said if every character of it takes as long, over
+/// `length` seconds.
+pub(super) fn words(text: &str, length: Rational) -> Vec<Word> {
+    let share = |characters: u32| {
+        let share = Rational::new(i64::from(characters), text_length(text).max(1)).ok()?;
+        length.checked_mul(share)
+    };
+    let mut from = 0;
+    let parts = text.split(char::is_whitespace).map(|word| {
+        let (start, end) = (from, from + text_length(word));
+        from = end + 1;
+        (word, start, end)
+    });
+    let words = parts.filter(|(word, ..)| !word.is_empty());
+    let word = |(word, start, end): (&str, u32, u32)| {
+        Some(Word {
+            text: word.to_owned(),
+            start: share(start)?,
+            end: share(end)?,
+        })
+    };
+    words.filter_map(word).collect()
+}
+
 /// The sound a Job makes: one tone after another.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Tones {
@@ -144,6 +168,13 @@ impl Tones {
                 reason: format!("{} makes no sound", other.capability()),
             }),
         }
+    }
+
+    /// How long all of it is, in seconds.
+    pub(super) fn length(&self) -> Rational {
+        let samples = self.tones.iter().map(|tone| tone.samples).sum::<u64>();
+        let samples = i64::try_from(samples).unwrap_or(i64::MAX);
+        Rational::new(samples, SoundFormat::PROJECT.sample_rate).expect("the rate isn't 0")
     }
 
     /// Writes all of it to `file`.

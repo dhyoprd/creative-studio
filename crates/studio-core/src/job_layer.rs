@@ -461,6 +461,7 @@ impl JobLayer {
                 local: job.local,
                 handle,
                 ports: job.ports,
+                passed_on: job.passed_on,
                 live,
                 home: JobHome {
                     blobs: blobs.clone(),
@@ -562,6 +563,7 @@ impl Submission {
             provider: self.provider,
             local: self.endpoint.local,
             handle,
+            passed_on: self.request.passed_on().cloned(),
             ports: self.ports,
             live: self.live,
             home: self.home,

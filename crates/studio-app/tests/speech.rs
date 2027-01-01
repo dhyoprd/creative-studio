@@ -11,16 +11,16 @@ use common::headless::Headless;
 use common::sounds::{RATE, compiled, read, refusals, write};
 use common::studio::{InProcess, Studio};
 use common::{TestRoot, blob};
-use studio_core::api::{Command, Event, NodeOutcome, Reply, RunOutcome};
+use studio_core::api::{Command, Event, NodeOutcome, RunOutcome};
 use studio_core::{
     AssetId, BlobHash, CompileError, EndpointId, Error, FailureKind, LimitUnmet, MediaWriter,
-    ModelId, NodeId, ParamValue, ProviderId, ProviderVoice, Rational, RejectionReason,
-    RunAcceptance, RunNeed, SampleDepth, SoundFormat, SoundLayout, TimeRange, ToldVoice,
-    VoiceChoice, VoiceGap, VoiceId, VoiceRecording, VoiceReference, WhyMissed,
+    ModelId, NodeId, ParamValue, Rational, RejectionReason, RunAcceptance, RunNeed, SampleDepth,
+    SoundFormat, SoundLayout, TimeRange, ToldVoice, VoiceChoice, VoiceGap, VoiceId, VoiceRecording,
+    VoiceReference, WhyMissed,
 };
 use studio_media::Writer;
 use studio_ml::test_provider::{
-    LONGEST_TEXT, MODEL, OTHER_MODEL_VOICES_ENDPOINT, PROVIDER, SPEECH_ENDPOINT, SpokenStamp,
+    LONGEST_TEXT, MODEL, OTHER_MODEL_VOICES_ENDPOINT, SPEECH_ENDPOINT, SpokenStamp,
     VOICES_ENDPOINT, fail_marker, only_on,
 };
 
@@ -54,14 +54,6 @@ fn recording(bundles: &Path) -> PathBuf {
     file
 }
 
-fn create_voice(film: &mut Film<'_>, name: &str) -> VoiceId {
-    let (project, name) = (film.project, name.to_owned());
-    match film.send(Command::CreateVoice { project, name }) {
-        Reply::VoiceCreated { voice, .. } => voice,
-        other => panic!("expected VoiceCreated, got {other:?}"),
-    }
-}
-
 /// From one to another, both counted in half seconds.
 fn half_seconds(range: [i64; 2]) -> Option<TimeRange> {
     let [start, end] = range.map(|half| Rational::new(half, 2).unwrap());
@@ -78,22 +70,10 @@ fn refer(film: &mut Film<'_>, voice: VoiceId, asset: AssetId, halves: Option<[i6
     });
 }
 
-fn bind(film: &mut Film<'_>, voice: VoiceId, voice_id: &str) {
-    film.send(Command::AddVoiceBinding {
-        project: film.project,
-        voice,
-        of: ProviderVoice {
-            provider: ProviderId(PROVIDER.to_owned()),
-            set: None,
-            voice_id: voice_id.to_owned(),
-        },
-    });
-}
-
 /// A Character with a new Voice, both called `name`.
 fn cast(film: &mut Film<'_>, name: &str) -> (VoiceChoice, VoiceId) {
     let character = film.create_character(name);
-    let voice = create_voice(film, name);
+    let voice = film.create_voice(name);
     film.send(Command::SetCharacterVoice {
         project: film.project,
         character,
@@ -166,7 +146,7 @@ fn two_characters_speak(studio: &mut dyn Studio, bundles: &Path) {
     let (ana, ana_voice) = cast(film, "Ana");
     refer(film, ana_voice, recording, Some([1, 3]));
     let (bo, bo_voice) = cast(film, "Bo");
-    bind(film, bo_voice, "bo-1");
+    film.bind(bo_voice, "bo-1");
 
     // Bo sends nothing of the user's, so nothing is asked.
     let (_, speaks) = line(film, bo, ANSWER);
@@ -260,7 +240,7 @@ fn a_line_is_made_again_only_when_its_voice_changed(studio: &mut dyn Studio, bun
     let film = &mut Film::new(studio, bundles, 24, (640, 360));
     let project = film.project;
     let (bo, voice) = cast(film, "Bo");
-    bind(film, voice, "bo-1");
+    film.bind(voice, "bo-1");
     line(film, bo, LINE);
     speech(film, bundles, Vec::new());
     assert_eq!(film.jobs().len(), 1);
@@ -279,8 +259,8 @@ fn a_line_is_made_again_only_when_its_voice_changed(studio: &mut dyn Studio, bun
     assert_eq!(film.jobs().len(), 1, "it is in the cache");
 
     // Bo is given another Voice, which reaches the line.
-    let other = create_voice(film, "Older Bo");
-    bind(film, other, "bo-2");
+    let other = film.create_voice("Older Bo");
+    film.bind(other, "bo-2");
     let VoiceChoice::Character(character) = bo else {
         unreachable!("Bo is a Character");
     };
@@ -321,7 +301,7 @@ fn a_line_nobody_can_say_is_refused_with_the_reason(studio: &mut dyn Studio, bun
     );
 
     // No Endpoint takes a longer text in his voice, and none gets a part of it.
-    bind(film, voice, "bo-1");
+    film.bind(voice, "bo-1");
     let long = "a".repeat(LONGEST_TEXT as usize + 1);
     film.set_param(prompt, "text", Some(ParamValue::Text(long)));
     let too_long = LimitUnmet::TextLength {
@@ -393,7 +373,7 @@ fn a_fallback_keeps_the_voice() {
     let film = &mut Film::new(&mut studio, root.bundles(), 24, (640, 360));
     let recording = film.import(&file);
     let (bo, voice) = cast(film, "Bo");
-    bind(film, voice, "bo-1");
+    film.bind(voice, "bo-1");
     refer(film, voice, recording, None);
     let down = |endpoint| {
         let marker = fail_marker(FailureKind::Unavailable);
