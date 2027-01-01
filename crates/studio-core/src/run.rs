@@ -24,7 +24,7 @@ use crate::blobs::BlobStore;
 use crate::cache::{NodeCache, Tier};
 use crate::character::Crop;
 use crate::character_lock::{self, TakeCharacter};
-use crate::cloning::{Cloning, Clonings, Plan};
+use crate::cloning::{Clonings, Plan};
 use crate::compile::{CacheKey, DagNode, ExecutionDag, RunPlan};
 use crate::consents::Consent;
 use crate::control_map;
@@ -62,6 +62,7 @@ use crate::sound_io::SoundIo;
 use crate::sounds::measure_values;
 use crate::speech::{DagVoice, DagVoiceReference, ToldVoice, insists_on_words};
 use crate::time::{Rational, TimeRange};
+use crate::voice::VoiceId;
 use crate::words::WordTimings;
 use crate::writer::{OwnerLedger, WriterClient};
 
@@ -231,9 +232,15 @@ impl Runner {
         Ok(run)
     }
 
-    /// Carries out `plan`, which clones a Voice of `project`, on a thread of its
-    /// own, and submits only what its `clearance` covers. The project keeps the
-    /// clone, and `voice_cloning_finished` says how it ended.
+    /// Whether the Job that clones `voice` of `project` is yet to be in the
+    /// ledger.
+    pub(crate) fn is_submitting_clone(&self, project: ProjectId, voice: VoiceId) -> bool {
+        self.clonings.is_submitting(project, voice)
+    }
+
+    /// Submits the Job of `plan`, which clones a Voice of `project`, if its
+    /// `clearance` covers that by then. The project keeps the clone, and
+    /// `voice_cloning_finished` says how it ended.
     pub(crate) fn clone_voice(
         &self,
         project: ProjectId,
@@ -242,7 +249,6 @@ impl Runner {
         writer: &WriterClient,
         events: EventBus,
     ) -> Result<(), Error> {
-        let voice = plan.of.voice;
         let home = JobProject {
             cloning: Some(plan.of.clone()),
             ..self.job_project(project, None, writer)
@@ -255,8 +261,7 @@ impl Runner {
             clearance: Some((clearance, ledger)),
             ..self.env(home)
         };
-        let cloning = Cloning::New(Box::new(plan), env);
-        self.clonings.start((project, voice), cloning, events)
+        self.clonings.start(project, plan, env, events)
     }
 
     /// What Nodes work with for `home`, with nothing to hold them to.
@@ -341,20 +346,9 @@ impl Runner {
         project: ProjectId,
         writer: &WriterClient,
         unfinished: Vec<Unfinished>,
-        events: &EventBus,
     ) {
         let home = self.job_project(project, None, writer);
-        let clones = self.jobs.resume(&home, writer.blobs(), unfinished);
-        for (voice, live) in clones {
-            let cloning = Cloning::Resumed(live, self.env(home.clone()));
-            let started = self
-                .clonings
-                .start((project, voice), cloning, events.clone());
-            if let Err(error) = started {
-                // The Job goes on, and the ledger has how it ends.
-                tracing::warn!(%project, %error, "nobody follows a Voice that is being cloned");
-            }
-        }
+        self.jobs.resume(&home, writer.blobs(), unfinished);
     }
 
     /// Ends the Runs of `project`, which is closing, and stops waiting on its
@@ -652,16 +646,6 @@ impl NodeEnv {
                 Ok(VoiceSource::References(sounds))
             }
         }
-    }
-
-    /// Waits for `live`, a Job that is there already.
-    pub(crate) fn follow(
-        &self,
-        live: &LiveJob,
-        supervisor: &dyn Supervisor,
-    ) -> Result<NodeOutputs, ExecError> {
-        let made = self.jobs.follow(live, &self.home, supervisor);
-        made.map_err(|error| error.error)
     }
 
     /// The Control Map `map` at `size`, or as it was scaled before. One that

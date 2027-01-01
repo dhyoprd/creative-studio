@@ -8,13 +8,13 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::SystemTime;
 
 use crate::acceptance::{RunAcceptance, RunNeed, Terms};
-use crate::accounts::{AccountError, AccountHash, AccountWatch, KeyAccount, account_of};
+use crate::accounts::{AccountHash, AccountWatch, KeyAccount, account_of};
 use crate::analysis::{self, AnalysisId, Experts, Inquiry, NothingRepeated};
 use crate::api::{Command, EngineEvent, Event, OpenProject, Reply, Request};
 use crate::asset::AssetId;
 use crate::bundle::Bundle;
 use crate::camera::CameraPath;
-use crate::cloning::{Chosen, CloneRefusal};
+use crate::cloning::{CloneRefusal, Plan};
 use crate::compile::{DagNode, ExecutionDag};
 use crate::consents::{Consent, Consents};
 use crate::date::Date;
@@ -959,13 +959,20 @@ impl Engine {
         let circumstances = self.inner.circumstances();
         let endpoints = services.providers.endpoints().to_vec();
         let provider = provider.as_ref();
-        let chosen = Chosen::new(&current, voice, provider, endpoints, &circumstances)?;
+        if current.routing_policy.reach == Reach::Any {
+            self.inner.price_watch.look(&circumstances);
+        }
+        let plan = Plan::new(&current, voice, provider, endpoints, &circumstances)?;
         let runner = self.inner.runner().map_err(|error| Error::Internal {
             message: format!("cannot start cloning the Voice: {error}"),
         })?;
-        let endpoint = chosen.endpoint.id.clone();
-        let account = self.account(&chosen.endpoint.provider, &circumstances, runner.jobs())?;
-        let plan = chosen.into(account);
+        // In this order: it is in the one until it is in the other.
+        if runner.is_submitting_clone(project, voice) || writer.is_cloning(voice)? {
+            return Err(CloneRefusal::UnderWay.into());
+        }
+        let endpoint = plan.endpoint.id.clone();
+        // Without it nobody could tell later whether the clone is there.
+        self.account(&plan.endpoint.provider, &circumstances, runner.jobs())?;
         let policy = &current.routing_policy;
         if let Some(budget) = policy.budget {
             writer.spend()?.hold_to(budget, plan.cost())?;
@@ -1014,18 +1021,36 @@ impl Engine {
         let provider = provider.clone();
         match learned {
             Ok(KeyAccount::As { account }) => Ok(account),
-            Ok(KeyAccount::NotAllowed { permission })
-            | Err(AccountError::NotAllowed { permission }) => {
-                Err(CloneRefusal::AccountNotAllowed {
-                    provider,
-                    permission,
-                }
-                .into())
+            Ok(KeyAccount::NotAllowed { permission }) => Err(CloneRefusal::AccountNotAllowed {
+                provider,
+                permission,
             }
-            Err(AccountError::Unanswered { reason }) => {
-                Err(CloneRefusal::AccountUnknown { provider, reason }.into())
-            }
+            .into()),
+            Err(reason) => Err(CloneRefusal::AccountUnknown { provider, reason }.into()),
         }
+    }
+
+    /// Learns whose accounts the clones are in that speak for `owner`, as far as
+    /// nobody knows yet, which is so right after the engine started. Otherwise a
+    /// Run would pay for lines again in another voice. Where the Provider
+    /// doesn't say, the clone stays absent.
+    fn learn_accounts(&self, writer: &WriterClient, owner: Owner) -> Result<(), Error> {
+        let current = writer.project(None)?;
+        let circumstances = self.inner.circumstances();
+        let unknown = current.cloners_of(owner)?.into_iter().filter(|provider| {
+            !circumstances.accounts.contains_key(provider)
+                && !circumstances.without_key.contains_key(provider)
+        });
+        if current.routing_policy.reach != Reach::Any {
+            return Ok(());
+        }
+        for provider in unknown {
+            let runner = self.inner.runner().map_err(|error| Error::Internal {
+                message: format!("cannot ask the Provider: {error}"),
+            })?;
+            let _ = self.account(&provider, &circumstances, runner.jobs());
+        }
+        Ok(())
     }
 
     /// Has the Provider of `clone`, one of the project's, delete it, unless the
@@ -1071,7 +1096,7 @@ impl Engine {
             let nobody = || JobFailure::other("the Provider keeps no clones");
             let provider = provider.ok_or_else(nobody)?;
             let cloner = provider.cloner().ok_or_else(nobody)?;
-            cloner.remove(&asked).await
+            cloner.remove(&asked, account).await
         });
         let stopped = || Err(JobFailure::other("it stopped without an answer"));
         let removed = removed.unwrap_or_else(stopped);
@@ -1102,6 +1127,7 @@ impl Engine {
     ) -> Result<Reply, Error> {
         let writer = self.writer(project)?;
         self.inner.provider_keys.ask_again();
+        self.learn_accounts(&writer, owner)?;
         let Compiled {
             dag, asks, policy, ..
         } = self.compile(&writer, expect, owner)?;
@@ -1636,7 +1662,7 @@ impl Inner {
         if !unfinished.is_empty() {
             // Before the project is known, so that no Run misses a Job.
             match self.runner() {
-                Ok(runner) => runner.resume(id, &writer.client(), unfinished, &self.events),
+                Ok(runner) => runner.resume(id, &writer.client(), unfinished),
                 // Without one nothing can Run either.
                 Err(error) => tracing::warn!(%error, "cannot pick up the project's Jobs"),
             }

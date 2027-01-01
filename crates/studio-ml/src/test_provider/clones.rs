@@ -6,9 +6,10 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use serde::{Deserialize, Serialize};
 use studio_core::{
-    AccountError, AccountId, JobFailure, JobId, JobOutput, KeyReader, MadeClone, ProviderFuture,
-    ProviderId, ProviderVoice, VoiceCloner,
+    AccountError, AccountHash, FailureKind, JobFailure, JobId, JobOutput, KeyReader, MadeClone,
+    ProviderFuture, ProviderId, ProviderVoice, VoiceCloner,
 };
 
 use super::PROVIDER;
@@ -29,6 +30,14 @@ pub const ACCOUNT_PERMISSION: &str = "account_read";
 /// starts with.
 pub fn account_of_key(owner: &str) -> String {
     format!("account-of-{owner}")
+}
+
+/// Whose a clone is.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct Holder {
+    account: AccountHash,
+    /// Whether the clones of the account have to be verified.
+    needs_proof: bool,
 }
 
 /// What looks after the clones in the accounts that keys are for.
@@ -54,21 +63,38 @@ impl Clones {
         }
     }
 
-    /// The clone that the Job `id` makes: another one for every Job.
-    pub(super) fn made_by(id: &JobId, needs_proof: bool) -> JobOutput {
+    /// The clone that the Job `id` makes in `of`: another one for every Job.
+    pub(super) fn made_by(id: &JobId, of: &Holder) -> JobOutput {
         JobOutput::Clone(MadeClone {
             voice_id: format!("clone-{id}"),
-            verified: !needs_proof,
+            account: of.account,
+            verified: !of.needs_proof,
         })
     }
 
-    /// Whether the clones of the account have to be verified.
-    pub(super) async fn need_proof(&self) -> bool {
+    /// Whose account the key is for right now.
+    pub(super) async fn holder(&self) -> Result<Holder, AccountError> {
         let key = self.key().await;
-        key.is_ok_and(|key| key.starts_with(UNVERIFIED_KEY))
+        let key = key.map_err(|reason| AccountError::Unanswered { reason })?;
+        if key.starts_with(BLIND_KEY) {
+            return Err(AccountError::NotAllowed {
+                permission: ACCOUNT_PERMISSION.to_owned(),
+            });
+        }
+        if key.starts_with(UNREACHABLE_KEY) {
+            return Err(AccountError::Unanswered {
+                reason: "it can't be reached".to_owned(),
+            });
+        }
+        let owner = key.strip_prefix(UNVERIFIED_KEY);
+        let id = account_of_key(owner.unwrap_or(&key));
+        Ok(Holder {
+            account: AccountHash::of(&ProviderId(PROVIDER.to_owned()), &id),
+            needs_proof: owner.is_some(),
+        })
     }
 
-    /// Whether `voice_id` was a clone once.
+    /// Whether `voice_id` is a clone that was removed.
     pub(super) fn is_removed(&self, voice_id: &str) -> bool {
         lock(&self.removed).contains(voice_id)
     }
@@ -82,21 +108,8 @@ impl Clones {
 }
 
 impl VoiceCloner for Clones {
-    fn account(&self) -> ProviderFuture<'_, Result<AccountId, AccountError>> {
-        Box::pin(async move {
-            let unanswered = |reason| AccountError::Unanswered { reason };
-            let key = self.key().await.map_err(unanswered)?;
-            if key.starts_with(BLIND_KEY) {
-                return Err(AccountError::NotAllowed {
-                    permission: ACCOUNT_PERMISSION.to_owned(),
-                });
-            }
-            if key.starts_with(UNREACHABLE_KEY) {
-                return Err(unanswered("it can't be reached".to_owned()));
-            }
-            let owner = key.strip_prefix(UNVERIFIED_KEY).unwrap_or(&key);
-            Ok(AccountId::new(account_of_key(owner)))
-        })
+    fn account(&self) -> ProviderFuture<'_, Result<AccountHash, AccountError>> {
+        Box::pin(async move { Ok(self.holder().await?.account) })
     }
 
     fn is_verified<'a>(
@@ -104,18 +117,29 @@ impl VoiceCloner for Clones {
         voice: &'a ProviderVoice,
     ) -> ProviderFuture<'a, Result<bool, JobFailure>> {
         Box::pin(async move {
-            let is_proven = !self.need_proof().await;
+            let holder = self
+                .holder()
+                .await
+                .map_err(|why| JobFailure::other(why.to_string()))?;
             let is_new = lock(&self.asked_about).insert(voice.voice_id.clone());
-            Ok(is_proven || !is_new)
+            Ok(!holder.needs_proof || !is_new)
         })
     }
 
     fn remove<'a>(
         &'a self,
         voice: &'a ProviderVoice,
+        account: AccountHash,
     ) -> ProviderFuture<'a, Result<(), JobFailure>> {
         Box::pin(async move {
-            self.key().await.map_err(JobFailure::other)?;
+            let holder = self
+                .holder()
+                .await
+                .map_err(|why| JobFailure::other(why.to_string()))?;
+            if holder.account != account {
+                let reason = "the key is for another account";
+                return Err(JobFailure::new(FailureKind::BadKey, reason));
+            }
             lock(&self.removed).insert(voice.voice_id.clone());
             Ok(())
         })

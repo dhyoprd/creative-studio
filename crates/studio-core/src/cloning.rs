@@ -6,6 +6,8 @@
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -14,28 +16,25 @@ use serde::{Deserialize, Serialize};
 
 use crate::accounts::{AccountHash, KeyAccount, KnownAccounts};
 use crate::api::Event;
-use crate::blobs::BlobHash;
 use crate::compile::{CacheKey, CompileWarning, DagNode};
 use crate::error::Error;
 use crate::events::EventBus;
 use crate::exec::{ExecError, GivesUp, Supervisor};
-use crate::fallback::{Fallbacks, NodeOutputs};
+use crate::fallback::{Ask, Asks, Fallbacks};
 use crate::fitting::Wishes;
-use crate::graph::NodeId;
 use crate::in_flight::{StopFlag, Stopped};
 use crate::job_layer::JobOrder;
 use crate::jobs::{FailureKind, JobRequest, VoiceSource};
-use crate::live_jobs::LiveJob;
+use crate::ledger::{JobRecord, JobState};
 use crate::model::{Project, ProjectId};
-use crate::node_types::{NodeTypeId, NodeVersion};
-use crate::pricing::Estimate;
+use crate::pricing::{Estimate, Extent};
 use crate::providers::{Capability, EndpointDescriptor, ProviderId};
 use crate::routing::{Circumstances, Rejection, Router, RoutingError};
 use crate::run::NodeEnv;
 use crate::speech::SpeechWish;
 use crate::voice::{ProviderVoice, VoiceBinding, VoiceId, VoiceMade};
 
-/// How long a project that closes waits for those who follow its clones. They
+/// How long a project that closes waits for those who submit its clones. They
 /// only have to notice.
 const CLOSING_PATIENCE: Duration = Duration::from_secs(10);
 
@@ -54,6 +53,8 @@ pub struct VoiceClone {
     /// Whether the Provider lets it be used. Some want the user to prove first
     /// that they may.
     pub verified: bool,
+    /// The Voice whose sounds it was made from, which may be deleted by now.
+    pub cloned_from: VoiceId,
 }
 
 /// A [`VoiceClone`], and whether it can be used now.
@@ -139,6 +140,9 @@ impl VoiceClone {
 pub struct MadeClone {
     /// Its own id of the clone.
     pub voice_id: String,
+    /// The account it is in: that of the very key that the request was sent
+    /// with, as the user may have set another since.
+    pub account: AccountHash,
     /// Whether it may be used right away. If not,
     /// [`VoiceCloner::is_verified`](crate::VoiceCloner::is_verified) says when.
     pub verified: bool,
@@ -156,8 +160,6 @@ pub struct JobCloning {
     /// Which of the Provider's sets of voices it goes into.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set: Option<String>,
-    /// The account that the Provider Key was for.
-    pub account: AccountHash,
 }
 
 impl JobCloning {
@@ -168,9 +170,10 @@ impl JobCloning {
                 set: self.set,
                 voice_id: made.voice_id,
             },
-            account: self.account,
+            account: made.account,
             name: self.name,
             verified: made.verified,
+            cloned_from: self.voice,
         }
     }
 }
@@ -182,15 +185,35 @@ pub enum CloningOutcome {
     /// The project has the clone, and the Voice is bound to it if it is still
     /// there and nobody cancelled the Job.
     Succeeded,
-    /// There is no clone, for `reason`. `failure` is what went wrong with the
-    /// Job, if that is why and a kind fits.
+    /// There is no clone that the project knows of, for `reason`. `failure` is
+    /// what went wrong with the Job, if that is why and a kind fits.
     Failed {
         reason: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         failure: Option<FailureKind>,
     },
-    /// It was cancelled before the Provider heard of it.
+    /// Its Job was cancelled, and the Provider made none.
     Cancelled,
+}
+
+impl CloningOutcome {
+    /// How cloning a Voice ended by `job`, if that did and is over.
+    pub(crate) fn of(job: &JobRecord) -> Option<CloningOutcome> {
+        job.cloning.as_ref()?;
+        match job.state {
+            JobState::Submitting | JobState::Submitted => None,
+            JobState::Succeeded => Some(CloningOutcome::Succeeded),
+            JobState::Cancelled => Some(CloningOutcome::Cancelled),
+            JobState::Failed | JobState::Expired | JobState::Unknown => {
+                let why = job.error.as_ref();
+                let untold = || "nobody knows what became of its Job".to_owned();
+                Some(CloningOutcome::Failed {
+                    reason: why.map_or_else(untold, ToString::to_string),
+                    failure: why.and_then(|why| why.kind),
+                })
+            }
+        }
+    }
 }
 
 /// Why a Voice can't be cloned, or a clone not be removed.
@@ -249,23 +272,18 @@ impl From<CloneRefusal> for Error {
     }
 }
 
-/// An Endpoint chosen to clone a Voice, before anybody knows the account.
-pub(crate) struct Chosen {
-    pub(crate) voice: VoiceId,
-    name: String,
-    pub(crate) endpoint: EndpointDescriptor,
+/// All that there is to do to clone a Voice, at the Endpoint chosen for it.
+pub(crate) struct Plan {
     /// The Job as Run acceptance and the Job layer know Jobs: by a Node, which
     /// no Node Graph has.
-    node: DagNode,
-}
-
-/// All that there is to do to clone a Voice.
-pub(crate) struct Plan {
     pub(crate) node: DagNode,
+    pub(crate) endpoint: EndpointDescriptor,
+    /// What Routing was asked for, in case the price changes.
+    ask: Ask,
     pub(crate) of: JobCloning,
 }
 
-impl Chosen {
+impl Plan {
     /// Chooses among `endpoints`, or only those of `provider`, for the Voice
     /// `id` of `project`.
     pub(crate) fn new(
@@ -274,7 +292,7 @@ impl Chosen {
         provider: Option<&ProviderId>,
         mut endpoints: Vec<EndpointDescriptor>,
         circumstances: &Circumstances,
-    ) -> Result<Chosen, Error> {
+    ) -> Result<Plan, Error> {
         let voice = project.voice(id)?;
         if voice.references.is_empty() {
             return Err(CloneRefusal::NoReferences.into());
@@ -301,7 +319,11 @@ impl Chosen {
         let routed = routed.map_err(|error| CloneRefusal::NoEndpoint {
             rejected: match error {
                 RoutingError::NoEligibleEndpoint(rejected) => rejected,
-                _ => Vec::new(),
+                // Only a pinned Node can come to these.
+                RoutingError::UnknownEndpoint(_)
+                | RoutingError::PinLacksCapability(_)
+                | RoutingError::PinRuledOut(..)
+                | RoutingError::PinnedModelRuledOut(..) => Vec::new(),
             },
         })?;
         let fitted = routed.quote.fitted.voice.as_ref();
@@ -313,63 +335,43 @@ impl Chosen {
             .iter()
             .filter_map(|sent| project.asset(sent.asset).ok());
         let is_users = media.into_iter().any(|asset| asset.user_media);
+        let (endpoint, cost) = (routed.endpoint.clone(), routed.quote.cost);
+        // By its key the ledger knows an earlier Job that came to the same, and
+        // nothing else: no two clones are one.
+        let heard = told.sent().iter().map(|sent| (sent.media.blob, sent.range));
+        let heard = Vec::from_iter(heard);
+        let key = CacheKey::of(&("clone", 1, &endpoint.id, &voice.name, heard));
         let node = DagNode {
-            id: NodeId::NONE,
-            node_type: NodeTypeId::new("clone_voice"),
-            version: NodeVersion::Native(1),
-            params: Default::default(),
-            assets: Default::default(),
-            set: None,
-            seed: 0,
-            endpoint: Some(routed.endpoint.clone()),
-            cost: Some(routed.quote.cost),
-            camera: None,
-            characters: Vec::new(),
             voice: Some(told),
             takes_user_media: is_users,
             makes_user_media: is_users,
             warnings,
             rejected: routed.rejected,
-            sound_length: None,
-            inputs: Vec::new(),
-            output: false,
-            key: CacheKey(BlobHash::of(&[])),
+            ..DagNode::outside_a_graph("clone_voice", endpoint, cost, key)
         };
-        Ok(Chosen {
-            voice: id,
-            name: voice.name.clone(),
+        let ask = Ask {
+            key,
+            capability: Capability::VoiceClone,
+            pin: None,
+            allow_other_models: false,
+            wishes,
+            made: Extent::default(),
+            feeds: None,
+        };
+        let own_voices = routed.endpoint.limits.speech.own_voices.as_ref();
+        Ok(Plan {
+            of: JobCloning {
+                voice: id,
+                name: voice.name.clone(),
+                provider: routed.endpoint.provider.clone(),
+                set: own_voices.and_then(|set| set.name.clone()),
+            },
             endpoint: routed.endpoint,
             node,
+            ask,
         })
     }
 
-    /// The same, for the user's `account` with the Provider.
-    pub(crate) fn into(self, account: AccountHash) -> Plan {
-        let endpoint = &self.endpoint;
-        let heard = self.node.voice.iter().flat_map(|voice| voice.sent());
-        let heard: Vec<_> = heard.map(|sent| (sent.media.blob, sent.range)).collect();
-        // By it the ledger knows an earlier Job that came to the same, and
-        // nothing else: no two clones are one.
-        let keyed = ("clone", 1, &endpoint.id, account, &self.name, heard);
-        let keyed = serde_json::to_vec(&keyed).expect("the keyed fields always serialise");
-        let own_voices = endpoint.limits.speech.own_voices.as_ref();
-        Plan {
-            of: JobCloning {
-                voice: self.voice,
-                name: self.name,
-                provider: endpoint.provider.clone(),
-                set: own_voices.and_then(|set| set.name.clone()),
-                account,
-            },
-            node: DagNode {
-                key: CacheKey(BlobHash::of(&keyed)),
-                ..self.node
-            },
-        }
-    }
-}
-
-impl Plan {
     pub(crate) fn cost(&self) -> Estimate {
         self.node.cost.unwrap_or_default()
     }
@@ -378,23 +380,19 @@ impl Plan {
         &self.node.warnings
     }
 
-    /// Runs the Job, and returns once it is over.
-    fn carry_out(
-        &self,
-        env: &NodeEnv,
-        supervisor: &dyn Supervisor,
-    ) -> Result<NodeOutputs, ExecError> {
-        let (voice, endpoint) = (&self.node.voice, &self.node.endpoint);
-        let voice = voice.as_ref().zip(endpoint.as_ref());
-        let (voice, endpoint) = voice.ok_or_else(|| ExecError::failed("there is no Voice"))?;
+    /// Submits the Job. `supervisor` leaves it once the ledger has it.
+    fn submit(&self, env: &NodeEnv, supervisor: &Submitter) -> Result<(), ExecError> {
+        let (voice, endpoint) = (self.node.voice.as_ref(), &self.endpoint);
+        let voice = voice.ok_or_else(|| ExecError::failed("there is no Voice"))?;
         let VoiceSource::References(references) = env.told_voice(voice, supervisor)? else {
             return Err(ExecError::failed("the Voice has no sounds to clone"));
         };
+        let asks = Asks([(self.node.id, self.ask.clone())].into());
         let order = JobOrder {
             node: &self.node,
             endpoint,
             fallbacks: &Fallbacks::new(),
-            asks: None,
+            asks: Some(&asks),
             request: JobRequest::VoiceClone {
                 name: self.of.name.clone(),
                 references,
@@ -402,13 +400,13 @@ impl Plan {
             ports: Vec::new(),
             live: None,
         };
-        let made = env.run_job(order, Estimate::default(), supervisor);
-        made.map_err(|error| error.error)
+        let submitted = env.run_job(order, Estimate::default(), supervisor);
+        submitted.map(drop).map_err(|error| error.error)
     }
 }
 
-/// The Voices being cloned, each followed by a thread of its own that says how
-/// it ended. The Job goes on without it, and after a restart another follows.
+/// The Voices whose cloning is being submitted, each on a thread of its own.
+/// From then on the ledger has the Job, and says how it ends.
 #[derive(Default)]
 pub(crate) struct Clonings {
     /// Each is told by its flag that its project closes.
@@ -416,23 +414,23 @@ pub(crate) struct Clonings {
     ended: Condvar,
 }
 
-/// What a thread of [`Clonings`] does.
-pub(crate) enum Cloning {
-    /// Submits the Job, and follows it.
-    New(Box<Plan>, NodeEnv),
-    /// Follows a Job that an earlier engine submitted.
-    Resumed(Arc<LiveJob>, NodeEnv),
-}
-
-/// Whoever follows the Job of a clone: it leaves only with the project, and
-/// then the Job goes on.
-struct Follower {
+/// Whoever submits the Job of a clone. It waits for a slot and the like, but
+/// not for the Job.
+struct Submitter {
     closing: StopFlag,
+    /// Whether the ledger has the Job.
+    is_recorded: AtomicBool,
 }
 
-impl Supervisor for Follower {
+impl Submitter {
+    fn is_recorded(&self) -> bool {
+        self.is_recorded.load(Ordering::SeqCst)
+    }
+}
+
+impl Supervisor for Submitter {
     fn is_cancelled(&self) -> bool {
-        self.closing.get().is_some()
+        self.is_recorded() || self.closing.get().is_some()
     }
 
     fn gives_up_its_job(&self) -> bool {
@@ -442,6 +440,10 @@ impl Supervisor for Follower {
     fn gives_up(&self) -> GivesUp {
         Box::new(|| false)
     }
+
+    fn recorded(&self) {
+        self.is_recorded.store(true, Ordering::SeqCst);
+    }
 }
 
 impl Clonings {
@@ -450,14 +452,23 @@ impl Clonings {
         self.live.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Clones `voice` of `project` as `cloning` says, on a thread of its own.
-    /// Refused if it is being cloned already.
+    /// Whether the Job that clones `voice` of `project` is yet to be in the
+    /// ledger.
+    pub(crate) fn is_submitting(&self, project: ProjectId, voice: VoiceId) -> bool {
+        self.live().contains_key(&(project, voice))
+    }
+
+    /// Submits the Job of `plan`, for a Voice of `project`, on a thread of its
+    /// own, working with `env`. Refused if that is being done already. If it
+    /// doesn't come to a Job, `voice_cloning_finished` says so.
     pub(crate) fn start(
         self: &Arc<Self>,
-        (project, voice): (ProjectId, VoiceId),
-        cloning: Cloning,
+        project: ProjectId,
+        plan: Plan,
+        env: NodeEnv,
         events: EventBus,
     ) -> Result<(), Error> {
+        let voice = plan.of.voice;
         let closing = StopFlag::default();
         match self.live().entry((project, voice)) {
             Entry::Occupied(_) => return Err(CloneRefusal::UnderWay.into()),
@@ -467,17 +478,29 @@ impl Clonings {
         let spawned = std::thread::Builder::new()
             .name("studio-clone".to_owned())
             .spawn(move || {
-                let follower = Follower { closing };
-                let ended = cloning.run(&follower);
+                let submitter = Submitter {
+                    closing,
+                    is_recorded: AtomicBool::new(false),
+                };
+                let submitted = catch_unwind(AssertUnwindSafe(|| plan.submit(&env, &submitter)));
                 all.forget((project, voice));
-                // The next engine to open the project says how it ended.
-                if let Some(outcome) = ended.filter(|_| !follower.is_cancelled()) {
-                    events.publish(&Event::VoiceCloningFinished {
-                        project,
-                        voice,
-                        outcome,
-                    });
+                if submitter.is_recorded() {
+                    return;
                 }
+                let failed = |reason: &str, failure| CloningOutcome::Failed {
+                    reason: reason.to_owned(),
+                    failure,
+                };
+                let outcome = match submitted {
+                    Ok(Err(ExecError::Failed { reason, failure })) => failed(&reason, failure),
+                    Ok(Err(ExecError::Cancelled)) => failed("the project was closed", None),
+                    Ok(Ok(())) | Err(_) => failed("its Job was never submitted", None),
+                };
+                events.publish(&Event::VoiceCloningFinished {
+                    project,
+                    voice,
+                    outcome,
+                });
             });
         spawned.map(drop).map_err(|error| {
             self.forget((project, voice));
@@ -492,8 +515,8 @@ impl Clonings {
         self.ended.notify_all();
     }
 
-    /// Has nobody follow a Job of `project` any more, which is closing. The
-    /// Jobs go on.
+    /// Stops submitting for `project`, which is closing, and waits until that
+    /// has stopped.
     pub(crate) fn close_project(&self, project: ProjectId) {
         let live = self.live();
         for ((of, _), closing) in live.iter() {
@@ -501,35 +524,12 @@ impl Clonings {
                 let _ = closing.set(Stopped::ProjectClosed);
             }
         }
-        let is_followed = |live: &mut BTreeMap<(ProjectId, VoiceId), StopFlag>| {
+        let is_going = |live: &mut BTreeMap<(ProjectId, VoiceId), StopFlag>| {
             live.keys().any(|(of, _)| *of == project)
         };
-        let waited = (self.ended).wait_timeout_while(live, CLOSING_PATIENCE, is_followed);
+        let waited = (self.ended).wait_timeout_while(live, CLOSING_PATIENCE, is_going);
         if waited.is_ok_and(|(_, waited)| waited.timed_out()) {
             tracing::warn!(%project, "a Voice is still being cloned after its project was closed");
-        }
-    }
-}
-
-impl Cloning {
-    /// How it ended. `None` if nobody can say, as its project closes.
-    fn run(self, follower: &Follower) -> Option<CloningOutcome> {
-        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &self {
-            Cloning::New(plan, env) => plan.carry_out(env, follower),
-            Cloning::Resumed(live, env) => env.follow(live, follower),
-        }));
-        let stopped = |_| {
-            Err(ExecError::failed(
-                "cloning the Voice stopped without a result",
-            ))
-        };
-        match ended.unwrap_or_else(stopped) {
-            Ok(_) => Some(CloningOutcome::Succeeded),
-            Err(ExecError::Cancelled) if follower.is_cancelled() => None,
-            Err(ExecError::Cancelled) => Some(CloningOutcome::Cancelled),
-            Err(ExecError::Failed { reason, failure }) => {
-                Some(CloningOutcome::Failed { reason, failure })
-            }
         }
     }
 }
@@ -537,7 +537,6 @@ impl Cloning {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::accounts::AccountId;
 
     const ADA: &str = "ada";
 
@@ -547,7 +546,7 @@ mod tests {
 
     fn account(id: &str) -> KeyAccount {
         KeyAccount::As {
-            account: AccountId::new(id).hash(&provider()),
+            account: AccountHash::of(&provider(), id),
         }
     }
 
@@ -558,9 +557,10 @@ mod tests {
                 set: None,
                 voice_id: "clone-1".to_owned(),
             },
-            account: AccountId::new(id).hash(&provider()),
+            account: AccountHash::of(&provider(), id),
             name: "Mara".to_owned(),
             verified,
+            cloned_from: VoiceId(1),
         }
     }
 

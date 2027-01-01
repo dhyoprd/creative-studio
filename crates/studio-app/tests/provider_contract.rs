@@ -18,11 +18,12 @@ use common::local::{Local, depth_fixture, ml_fixture, rembrandts_landmarks};
 use common::secrecy::KEY;
 use serde_json::json;
 use studio_core::{
-    BlobHash, CameraForm, CameraMove, CameraPath, CancelOutcome, ControlKind, ControlMap, EditRate,
-    EndpointDescriptor, EndpointId, FaceLandmarks, FailureKind, Format, JobHandle, JobId,
-    JobOutput, JobPhase, JobRequest, JobStatus, KeyReader, MediaReader, MediaRef, MediaSpec,
-    Millionths, MoveDirection, PixelFormat, Provider, ProviderError, ProviderId, ProviderKey,
-    ProviderVoice, Rational, Resolution, SecretError, Value, VoiceSource, Word, WordTimings,
+    AccountHash, BlobHash, CameraForm, CameraMove, CameraPath, CancelOutcome, ControlKind,
+    ControlMap, EditRate, EndpointDescriptor, EndpointId, FaceLandmarks, FailureKind, Format,
+    JobHandle, JobId, JobOutput, JobPhase, JobRequest, JobStatus, KeyReader, MediaReader, MediaRef,
+    MediaSpec, Millionths, MoveDirection, PixelFormat, Provider, ProviderError, ProviderId,
+    ProviderKey, ProviderVoice, Rational, Resolution, SecretError, Value, VoiceSource, Word,
+    WordTimings,
 };
 use studio_media::{Decoding, Reader};
 use studio_ml::loopback::{Fault, Loopback, Recording};
@@ -535,7 +536,7 @@ async fn the_same_request_gives_the_same_result_and_any_change_another(subject: 
 }
 
 /// Whether `subject`'s Provider looks after the clone that its Job made.
-async fn a_clone_is_in_one_account_until_it_is_removed(subject: Subject) {
+async fn a_clone_is_in_the_account_of_the_key_and_is_removed_from_no_other(subject: Subject) {
     let workspace = subject.workspace(&subject.request);
     let (provider, endpoint) = (subject.provider.as_ref(), &subject.endpoint);
     let statuses = run(provider, endpoint, &subject.request, &workspace).await;
@@ -551,13 +552,17 @@ async fn a_clone_is_in_one_account_until_it_is_removed(subject: Subject) {
 
     let cloner = provider.cloner().expect("it clones voices");
     let account = cloner.account().await.expect("the key may read it");
-    let of_another = subject.fresh.cloner().unwrap().account().await;
-    assert_eq!(of_another, Ok(account), "one key is for one account");
+    assert_eq!(clone.account, account);
+    let again = subject.fresh.cloner().unwrap().account().await;
+    assert_eq!(again, Ok(account), "one key is for one account");
     if clone.verified {
         assert_eq!(cloner.is_verified(&voice).await, Ok(true));
     }
-    assert_eq!(cloner.remove(&voice).await, Ok(()));
-    assert_eq!(cloner.remove(&voice).await, Ok(()), "it is gone already");
+    let elsewhere = AccountHash::of(&endpoint.provider, "somebody else's");
+    assert!(cloner.remove(&voice, elsewhere).await.is_err());
+    assert_eq!(cloner.remove(&voice, account).await, Ok(()));
+    let again = cloner.remove(&voice, account).await;
+    assert_eq!(again, Ok(()), "it is gone already");
 }
 
 async fn refuses_foreign_endpoints_and_unknown_jobs(subject: Subject) {
@@ -1750,7 +1755,7 @@ input_suite!(the_test_provider_given_sounds_to_clone, cloning());
 
 #[tokio::test]
 async fn the_test_provider_looks_after_its_clones() {
-    a_clone_is_in_one_account_until_it_is_removed(cloning()).await;
+    a_clone_is_in_the_account_of_the_key_and_is_removed_from_no_other(cloning()).await;
 }
 contract_suite!(the_test_provider_animating, animating(false));
 contract_suite!(

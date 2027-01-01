@@ -33,7 +33,7 @@ pub struct NodeId(pub u64);
 
 impl NodeId {
     /// What a Job that no Node submits goes by. No Node has it.
-    pub(crate) const NONE: NodeId = NodeId(0);
+    pub const NONE: NodeId = NodeId(0);
 }
 
 impl fmt::Display for NodeId {

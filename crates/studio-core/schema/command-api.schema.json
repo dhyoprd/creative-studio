@@ -1400,6 +1400,10 @@
           "$ref": "#/$defs/AccountHash",
           "description": "The account that has it."
         },
+        "cloned_from": {
+          "$ref": "#/$defs/VoiceId",
+          "description": "The Voice whose sounds it was made from, which may be deleted by now."
+        },
         "gap": {
           "anyOf": [
             {
@@ -1439,7 +1443,8 @@
         "voice_id",
         "account",
         "name",
-        "verified"
+        "verified",
+        "cloned_from"
       ],
       "type": "object"
     },
@@ -1460,7 +1465,7 @@
           "type": "object"
         },
         {
-          "description": "There is no clone, for `reason`. `failure` is what went wrong with the\nJob, if that is why and a kind fits.",
+          "description": "There is no clone that the project knows of, for `reason`. `failure` is\nwhat went wrong with the Job, if that is why and a kind fits.",
           "properties": {
             "failure": {
               "anyOf": [
@@ -1487,7 +1492,7 @@
           "type": "object"
         },
         {
-          "description": "It was cancelled before the Provider heard of it.",
+          "description": "Its Job was cancelled, and the Provider made none.",
           "properties": {
             "outcome": {
               "const": "cancelled",
@@ -6980,10 +6985,6 @@
     "JobCloning": {
       "description": "What a Job clones, as its ledger has it: all there is to know of the clone\nbefore its Provider has made it.",
       "properties": {
-        "account": {
-          "$ref": "#/$defs/AccountHash",
-          "description": "The account that the Provider Key was for."
-        },
         "name": {
           "description": "What the Voice was called.",
           "type": "string"
@@ -7006,8 +7007,7 @@
       "required": [
         "voice",
         "name",
-        "provider",
-        "account"
+        "provider"
       ],
       "type": "object"
     },
@@ -10442,7 +10442,7 @@
           "description": "`delete_voice` was applied; the project is now at `revision`.",
           "properties": {
             "clones_left": {
-              "description": "The clones it was bound to, which the user's accounts still have.",
+              "description": "The clones that were made of it, which the user's accounts still\nhave.",
               "items": {
                 "$ref": "#/$defs/VoiceClone"
               },
@@ -17015,6 +17015,10 @@
           "$ref": "#/$defs/AccountHash",
           "description": "The account that has it."
         },
+        "cloned_from": {
+          "$ref": "#/$defs/VoiceId",
+          "description": "The Voice whose sounds it was made from, which may be deleted by now."
+        },
         "name": {
           "description": "What the Voice was called when it was cloned, which is also the clone's\nname at its Provider.",
           "type": "string"
@@ -17043,7 +17047,8 @@
         "voice_id",
         "account",
         "name",
-        "verified"
+        "verified",
+        "cloned_from"
       ],
       "type": "object"
     },

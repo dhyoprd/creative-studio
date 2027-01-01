@@ -58,8 +58,8 @@ use studio_core::{
     VoiceSet, VoiceSource,
 };
 
-use clones::Clones;
 pub use clones::{ACCOUNT_PERMISSION, BLIND_KEY, UNREACHABLE_KEY, UNVERIFIED_KEY, account_of_key};
+use clones::{Clones, Holder};
 pub use faces::{MadeUpFace, embedding_of};
 pub use frames::{
     CameraStamp, Frames, InputStamp, MIN_SIDE, Stamp, read_camera_stamp, read_input_stamp,
@@ -338,8 +338,8 @@ struct Work {
     script: String,
     /// Whether its Endpoint tells when each word is said.
     gives_words: bool,
-    /// Whether a clone it makes has to be verified.
-    needs_proof: bool,
+    /// Whose account the clone goes into, if it makes one.
+    holder: Option<Holder>,
 }
 
 /// One Job this instance knows.
@@ -459,9 +459,15 @@ impl TestProvider {
                 reason: format!("the prompt holds {LOSE_ANSWER_MARKER}"),
             });
         }
-        let needs_proof = match &self.clones {
-            Some(clones) => clones.need_proof().await,
-            None => false,
+        let holder = match &self.clones {
+            Some(clones) if request.makes_clone() => {
+                let holder = clones.holder().await;
+                Some(
+                    holder
+                        .map_err(|why| ProviderError::Failed(JobFailure::other(why.to_string())))?,
+                )
+            }
+            _ => None,
         };
         let number = self.next_job.fetch_add(1, Ordering::Relaxed);
         let id = JobId(format!("test-{:08x}-{number}", self.instance));
@@ -471,7 +477,7 @@ impl TestProvider {
             digest,
             script,
             gives_words: ours.limits.speech.words,
-            needs_proof,
+            holder,
         };
         self.jobs()
             .insert(id.clone(), Arc::new(Job::new(work.clone())));
@@ -528,15 +534,14 @@ impl TestProvider {
                 });
             } else {
                 workspace.phases.enter(JobPhase::Running);
-                let makes_clone = job.work.request.capability() == Capability::VoiceClone;
-                match job.scripted_failure() {
-                    Some(failure) => progress.outcome = Some(JobStatus::Failed(failure)),
-                    None if makes_clone => {
+                match (job.scripted_failure(), &job.work.holder) {
+                    (Some(failure), _) => progress.outcome = Some(JobStatus::Failed(failure)),
+                    (None, Some(holder)) => {
                         progress.outcome = Some(JobStatus::Succeeded {
-                            outputs: vec![Clones::made_by(&handle.id, job.work.needs_proof)],
+                            outputs: vec![Clones::made_by(&handle.id, holder)],
                         });
                     }
-                    None => {
+                    (None, None) => {
                         let file = workspace.dir.join(handle.id.to_string());
                         let (job, workspace) = (job.clone(), workspace.clone());
                         progress.writing = Some(tokio::task::spawn_blocking(move || {

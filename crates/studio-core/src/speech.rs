@@ -3,7 +3,7 @@
 //! Endpoint as one of its Provider's own voices, which the Voice is bound to,
 //! or as the sounds of it to go by.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -14,13 +14,15 @@ use crate::blobs::BlobHash;
 use crate::character::CharacterId;
 use crate::cloning::CloneGap;
 use crate::compile::{CompileWarning, LANGUAGE_PARAM, WORDS_PARAM};
+use crate::error::Error;
 use crate::exec::MediaRef;
 use crate::fitting::LimitUnmet;
 use crate::graph::ParamValue;
 use crate::model::Project;
+use crate::owner::Owner;
 use crate::providers::ProviderId;
 use crate::time::TimeRange;
-use crate::voice::{ProviderVoice, Voice, VoiceId};
+use crate::voice::{ProviderVoice, Voice, VoiceId, VoiceMade};
 
 /// Who speaks: a Voice, or whichever one a Character has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -101,6 +103,8 @@ pub struct VoiceWish {
 pub struct AbsentClone {
     pub voice: ProviderVoice,
     pub gap: CloneGap,
+    /// How many of the voices that may be used the Voice prefers to it.
+    pub after: usize,
 }
 
 /// How an Endpoint would speak in a Voice.
@@ -206,7 +210,10 @@ impl SpeechLimits {
         if sent > 0 {
             return Ok(FittedVoice::References(sent));
         }
-        let absent = wish.absent.iter().find(|absent| is_own(&absent.voice));
+        // One that the user only has to wait for, or to allow, before one that
+        // they would have to pay for again.
+        let absent = wish.absent.iter().filter(|absent| is_own(&absent.voice));
+        let absent = absent.min_by_key(|absent| absent.gap.needs_another_clone());
         Err(LimitUnmet::Voice {
             voice: wish.voice,
             name: wish.name.clone(),
@@ -334,10 +341,25 @@ impl DagVoice {
         bindings: &[ProviderVoice],
         absent: Vec<AbsentClone>,
     ) -> Vec<CompileWarning> {
-        let ToldVoice::References { sent, left_out } = &self.told else {
-            return Vec::new();
-        };
         let (voice, name) = (self.voice, &self.name);
+        let clone_absent = |absent: AbsentClone| CompileWarning::CloneAbsent {
+            voice,
+            name: name.clone(),
+            clone: absent.voice,
+            gap: absent.gap,
+        };
+        let (sent, left_out) = match &self.told {
+            ToldVoice::References { sent, left_out } => (sent, left_out),
+            ToldVoice::Bound { bound_to } => {
+                let place = bindings.iter().position(|bound| bound == bound_to);
+                let is_preferred = |absent: &AbsentClone| {
+                    absent.voice.is_in_the_set_of(bound_to)
+                        && place.is_some_and(|place| absent.after <= place)
+                };
+                let absent = absent.into_iter().filter(is_preferred);
+                return absent.map(clone_absent).collect();
+            }
+        };
         let unlike = (!bindings.is_empty()).then(|| CompileWarning::VoiceNotAsBound {
             voice,
             name: name.clone(),
@@ -349,14 +371,7 @@ impl DagVoice {
             sent: count(sent),
             left_out: count(left_out),
         });
-        let absent = absent
-            .into_iter()
-            .map(|absent| CompileWarning::CloneAbsent {
-                voice,
-                name: name.clone(),
-                clone: absent.voice,
-                gap: absent.gap,
-            });
+        let absent = absent.into_iter().map(clone_absent);
         unlike.into_iter().chain(absent).chain(short).collect()
     }
 
@@ -411,7 +426,11 @@ impl Project {
             let voice = binding.voice.clone();
             match CloneGap::of(binding, &self.clones, accounts) {
                 None => bindings.push(voice),
-                Some(gap) => absent.push(AbsentClone { voice, gap }),
+                Some(gap) => absent.push(AbsentClone {
+                    voice,
+                    gap,
+                    after: bindings.len(),
+                }),
             }
         }
         Ok(VoiceOnOffer {
@@ -422,6 +441,27 @@ impl Project {
             absent,
             references: references.collect::<Result<_, _>>()?,
         })
+    }
+}
+
+impl Project {
+    /// The Providers that have a clone of some Voice that speaks in the Node
+    /// Graph of `owner`.
+    pub(crate) fn cloners_of(&self, owner: Owner) -> Result<BTreeSet<ProviderId>, Error> {
+        let params = self.owned(owner)?.graph.nodes.iter();
+        let params = params.flat_map(|node| node.params.values());
+        let voices = params.filter_map(|param| match param {
+            ParamValue::Voice(Some(VoiceChoice::Voice(voice))) => Some(*voice),
+            ParamValue::Voice(Some(VoiceChoice::Character(character))) => {
+                let mut cast = self.characters.iter();
+                cast.find(|one| one.id == *character)?.voice
+            }
+            _ => None,
+        });
+        let voices = voices.filter_map(|voice| self.voice(voice).ok());
+        let bindings = voices.flat_map(|voice| &voice.bindings);
+        let clones = bindings.filter(|binding| binding.made != VoiceMade::ReadyMade);
+        Ok(clones.map(|clone| clone.voice.provider.clone()).collect())
     }
 }
 

@@ -1,10 +1,9 @@
 //! Which account of a Provider the user's Provider Key is for (ADR-0027): a
 //! clone exists only in the one that made it. The Provider is asked in the
 //! background, and nothing waits for it but a command that can't do without.
-//! Its answer leaves this module only as a hash.
+//! Its adapter says it as a hash, so the core never has the account's id.
 
-use std::collections::{BTreeMap, VecDeque};
-use std::fmt;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -22,37 +21,29 @@ use crate::routing::{Circumstances, Reach, RoutingPolicy};
 use crate::voice::ProviderVoice;
 use crate::writer::WriterClient;
 
-/// How long a question that got no answer, or not the one hoped for, isn't
-/// asked again.
+/// How long a question is left alone after an answer that didn't settle it,
+/// whoever wants to know. By itself it is asked again after this at first, and
+/// after twice as long each time.
 const AGAIN_AFTER: Duration = Duration::from_secs(2);
-
-/// An account as its Provider knows it. It is the user's, so like a Provider
-/// Key it can't be serialized, and its `Debug` form hides it.
-#[derive(Clone, PartialEq, Eq)]
-pub struct AccountId(String);
-
-impl AccountId {
-    pub fn new(id: impl Into<String>) -> AccountId {
-        AccountId(id.into())
-    }
-
-    /// What is kept of it, as an account with `provider`.
-    pub(crate) fn hash(&self, provider: &ProviderId) -> AccountHash {
-        let keyed = serde_json::to_vec(&("account", 1, provider, &self.0));
-        AccountHash(BlobHash::of(&keyed.expect("plain data serialises")))
-    }
-}
-
-impl fmt::Debug for AccountId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("AccountId(..)")
-    }
-}
+/// The longest it waits between two times.
+const LONGEST_WAIT: Duration = Duration::from_secs(60);
+/// How often in a row it is asked with nobody looking.
+const MOST_TRIES: u32 = 10;
 
 /// Tells one account with a Provider from another without naming either.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
 pub struct AccountHash(pub BlobHash);
+
+impl AccountHash {
+    /// That of the account that `provider` calls `id`. An adapter makes it as
+    /// soon as it reads the id, which is the user's and goes no further: into
+    /// no error, log or handle.
+    pub fn of(provider: &ProviderId, id: &str) -> AccountHash {
+        let keyed = serde_json::to_vec(&("account", 1, provider, id));
+        AccountHash(BlobHash::of(&keyed.expect("plain data serialises")))
+    }
+}
 
 /// Why a Provider didn't say which account the Provider Key is for.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -83,37 +74,50 @@ pub type KnownAccounts = BTreeMap<ProviderId, KeyAccount>;
 /// does is a Job or costs anything.
 pub trait VoiceCloner: Send + Sync {
     /// The account that the Provider Key is for, as of now.
-    fn account(&self) -> ProviderFuture<'_, Result<AccountId, AccountError>>;
+    fn account(&self) -> ProviderFuture<'_, Result<AccountHash, AccountError>>;
     /// Whether `voice`, a clone that had to be verified, may be used by now.
     fn is_verified<'a>(
         &'a self,
         voice: &'a ProviderVoice,
     ) -> ProviderFuture<'a, Result<bool, JobFailure>>;
-    /// Deletes `voice`, a clone, from the account for good. One that isn't
-    /// there any more counts as deleted.
-    fn remove<'a>(&'a self, voice: &'a ProviderVoice)
-    -> ProviderFuture<'a, Result<(), JobFailure>>;
+    /// Deletes `voice`, a clone, for good from `account`, which has to be the
+    /// one that the key it does so with is for. One that isn't there any more
+    /// counts as deleted.
+    fn remove<'a>(
+        &'a self,
+        voice: &'a ProviderVoice,
+        account: AccountHash,
+    ) -> ProviderFuture<'a, Result<(), JobFailure>>;
 }
 
 /// Asks Providers about accounts and clones, on a thread of its own.
 pub(crate) struct AccountWatch {
     asker: Arc<Asker>,
-    stop: Arc<Notify>,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 struct Asker {
     providers: Arc<ProviderRegistry>,
     keys: Arc<ProviderKeys>,
-    questions: Mutex<Questions>,
+    open: Mutex<Open>,
+    /// Woken when a question may be due sooner than it was, or when the engine
+    /// closes.
+    woken: Notify,
 }
 
 #[derive(Default)]
-struct Questions {
-    /// Those yet to be asked, the first one being asked right now.
-    open: VecDeque<Question>,
-    /// Those asked in vain, and when.
-    in_vain: Vec<(Question, Instant)>,
+struct Open {
+    questions: Vec<Pending>,
+    /// Whether the thread runs that asks them.
+    is_asking: bool,
+    /// Whether the engine closes.
+    is_closed: bool,
+}
+
+struct Pending {
+    question: Question,
+    due: Instant,
+    tries: u32,
 }
 
 #[derive(Clone)]
@@ -136,15 +140,52 @@ impl Question {
     }
 }
 
+impl Open {
+    /// Adds `question`, or has it asked soon if it waits already.
+    fn add(&mut self, question: Question, now: Instant) {
+        let waiting = self.questions.iter_mut();
+        match waiting.into_iter().find(|p| p.question.is(&question)) {
+            Some(pending) => {
+                pending.due = pending.due.min(now + AGAIN_AFTER);
+                pending.tries = pending.tries.min(1);
+            }
+            None => self.questions.push(Pending {
+                question,
+                due: now,
+                tries: 0,
+            }),
+        }
+    }
+
+    /// The question to ask next, and when.
+    fn next(&self) -> Option<(Question, Instant)> {
+        let first = self.questions.iter().min_by_key(|pending| pending.due)?;
+        Some((first.question.clone(), first.due))
+    }
+
+    /// `question` was asked, which may have `settled` it.
+    fn asked(&mut self, question: &Question, settled: bool, now: Instant) {
+        self.questions.retain_mut(|pending| {
+            if !pending.question.is(question) {
+                return true;
+            }
+            let wait = AGAIN_AFTER * 2_u32.saturating_pow(pending.tries);
+            pending.due = now + wait.min(LONGEST_WAIT);
+            pending.tries += 1;
+            !settled && pending.tries < MOST_TRIES
+        });
+    }
+}
+
 impl AccountWatch {
     pub(crate) fn new(providers: Arc<ProviderRegistry>, keys: Arc<ProviderKeys>) -> AccountWatch {
         AccountWatch {
             asker: Arc::new(Asker {
                 providers,
                 keys,
-                questions: Mutex::default(),
+                open: Mutex::default(),
+                woken: Notify::new(),
             }),
-            stop: Arc::default(),
             thread: Mutex::default(),
         }
     }
@@ -167,7 +208,10 @@ impl AccountWatch {
                 return None;
             }
             match circumstances.accounts.get(provider) {
-                None => Some(Question::Account(provider.clone())),
+                // What a key may do can be changed at its Provider.
+                None | Some(KeyAccount::NotAllowed { .. }) => {
+                    Some(Question::Account(provider.clone()))
+                }
                 Some(KeyAccount::As { account })
                     if !clone.verified && *account == clone.account =>
                 {
@@ -176,28 +220,36 @@ impl AccountWatch {
                 Some(_) => None,
             }
         });
-        if self.asker.note(questions.collect()) {
-            self.start();
+        let questions = Vec::from_iter(questions);
+        if questions.is_empty() {
+            return;
         }
-    }
-
-    /// Starts the thread, which has ended or never was.
-    fn start(&self) {
-        let (asker, stop) = (self.asker.clone(), self.stop.clone());
+        let now = Instant::now();
+        let mut open = lock(&self.asker.open);
+        for question in questions {
+            open.add(question, now);
+        }
+        if open.is_asking {
+            self.asker.woken.notify_one();
+            return;
+        }
+        let asker = self.asker.clone();
         let spawned = std::thread::Builder::new()
             .name("studio-accounts".to_owned())
-            .spawn(move || asker.ask(&stop));
-        match spawned {
-            Ok(thread) => *lock(&self.thread) = Some(thread),
-            // Until the next look they stay unknown.
-            Err(_) => lock(&self.asker.questions).open.clear(),
+            .spawn(move || asker.ask());
+        // Without a thread they stay open until the next look.
+        if let Ok(thread) = spawned {
+            open.is_asking = true;
+            drop(open);
+            *lock(&self.thread) = Some(thread);
         }
     }
 }
 
 impl Drop for AccountWatch {
     fn drop(&mut self) {
-        self.stop.notify_one();
+        lock(&self.asker.open).is_closed = true;
+        self.asker.woken.notify_one();
         if let Some(thread) = lock(&self.thread).take() {
             let _ = thread.join();
         }
@@ -205,111 +257,94 @@ impl Drop for AccountWatch {
 }
 
 impl Asker {
-    /// Adds `new` questions to the open ones. Says whether nobody is asking
-    /// any, so that somebody has to start.
-    fn note(&self, new: Vec<Question>) -> bool {
-        let mut questions = lock(&self.questions);
-        let is_idle = questions.open.is_empty();
-        let in_vain = &mut questions.in_vain;
-        in_vain.retain(|(_, since)| since.elapsed() < AGAIN_AFTER);
-        for question in new {
-            let asked = questions.in_vain.iter().map(|(asked, _)| asked);
-            if !asked
-                .chain(&questions.open)
-                .any(|asked| asked.is(&question))
-            {
-                questions.open.push_back(question);
-            }
-        }
-        is_idle && !questions.open.is_empty()
-    }
-
-    /// Asks the open questions until there are none left, or until told to
-    /// `stop`.
-    fn ask(&self, stop: &Notify) {
+    /// Asks the open questions, each when it is due, until there are none left
+    /// or the engine closes.
+    fn ask(&self) {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build();
         let Ok(runtime) = runtime else {
-            lock(&self.questions).open.clear();
+            lock(&self.open).is_asking = false;
             return;
         };
-        let mut is_stopped = false;
         loop {
-            let first = lock(&self.questions).open.front().cloned();
-            let Some(question) = first.filter(|_| !is_stopped) else {
-                break;
+            let (question, due) = {
+                let mut open = lock(&self.open);
+                let next = open.next().filter(|_| !open.is_closed);
+                let Some(next) = next else {
+                    // Held, so that whoever adds one next knows to start again.
+                    open.is_asking = false;
+                    break;
+                };
+                next
             };
-            let found = self.answer(&question, |asking| {
+            if due > Instant::now() {
                 runtime.block_on(async {
                     tokio::select! {
-                        biased;
-                        () = stop.notified() => {
-                            is_stopped = true;
-                            None
-                        }
-                        answer = asking => Some(answer),
+                        () = self.woken.notified() => {}
+                        () = tokio::time::sleep_until(due.into()) => {}
                     }
-                })
-            });
-            let mut questions = lock(&self.questions);
-            questions.open.pop_front();
-            if !found {
-                questions.in_vain.push((question, Instant::now()));
+                });
+                continue;
             }
-            if questions.open.is_empty() {
-                // Held, so that whoever adds one next knows to start again.
-                break;
-            }
+            let settled = self.is_settled(&question, &runtime);
+            lock(&self.open).asked(&question, settled, Instant::now());
         }
         // A store that is waiting for the user to unlock it isn't waited for.
         runtime.shutdown_background();
     }
 
-    /// Has `question` answered by what `wait` waits for, and passes it on.
-    /// Says whether that was of any use.
-    fn answer(&self, question: &Question, mut wait: impl FnMut(Asking) -> Option<Answer>) -> bool {
+    /// Asks `question` and passes the answer on. Says whether there is no more
+    /// to ask.
+    fn is_settled(&self, question: &Question, runtime: &tokio::runtime::Runtime) -> bool {
         match question {
-            Question::Account(provider) => self
-                .keys
-                .learn_account(provider, |provider| {
-                    match wait(Box::pin(async move {
-                        Answer::Account(account_of(&*provider).await)
-                    })) {
-                        Some(Answer::Account(answer)) => Some(answer),
-                        _ => None,
-                    }
-                })
-                .is_ok(),
+            Question::Account(provider) => {
+                let learned = self.keys.learn_account(provider, |provider| {
+                    self.wait(runtime, async move { account_of(&*provider).await })
+                });
+                matches!(learned, Ok(KeyAccount::As { .. }))
+            }
             Question::Verified(voice, writer) => {
                 let Some(provider) = self.providers.provider(&voice.provider) else {
-                    return false;
+                    return true;
                 };
-                let asked = voice.clone();
-                let answer = wait(Box::pin(async move {
-                    Answer::Verified(match provider.cloner() {
-                        Some(cloner) => cloner.is_verified(&asked).await.unwrap_or(false),
-                        None => false,
-                    })
-                }));
+                let asked = async {
+                    let cloner = provider.cloner()?;
+                    cloner.is_verified(voice).await.ok()
+                };
+                let verified = self.wait(runtime, asked).flatten();
                 // A project that has closed asks again once it is open.
-                matches!(answer, Some(Answer::Verified(true)))
-                    && writer.clone_is_verified(voice.clone()).is_ok()
+                verified == Some(true) && {
+                    let _ = writer.clone_is_verified(voice.clone());
+                    true
+                }
             }
         }
     }
-}
 
-/// A question on its way.
-type Asking = ProviderFuture<'static, Answer>;
-
-enum Answer {
-    Account(Result<AccountId, AccountError>),
-    Verified(bool),
+    /// What comes of `asking`, or `None` if the engine closes first.
+    fn wait<T>(
+        &self,
+        runtime: &tokio::runtime::Runtime,
+        asking: impl Future<Output = T>,
+    ) -> Option<T> {
+        runtime.block_on(async {
+            let closed = async {
+                while !lock(&self.open).is_closed {
+                    self.woken.notified().await;
+                }
+            };
+            tokio::select! {
+                biased;
+                () = closed => None,
+                answer = asking => Some(answer),
+            }
+        })
+    }
 }
 
 /// Which account the key of `provider` is for, if it has any.
-pub(crate) async fn account_of(provider: &dyn Provider) -> Result<AccountId, AccountError> {
+pub(crate) async fn account_of(provider: &dyn Provider) -> Result<AccountHash, AccountError> {
     match provider.cloner() {
         Some(cloner) => cloner.account().await,
         None => Err(AccountError::Unanswered {
@@ -319,7 +354,7 @@ pub(crate) async fn account_of(provider: &dyn Provider) -> Result<AccountId, Acc
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    // Every update is a single insert, remove or take.
+    // No update can panic half-way.
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -327,15 +362,45 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use super::*;
 
+    fn provider(id: &str) -> ProviderId {
+        ProviderId(id.to_owned())
+    }
+
     #[test]
     fn a_hash_tells_accounts_apart_and_names_none() {
-        let (one, other) = (ProviderId("one".to_owned()), ProviderId("other".to_owned()));
-        let hash = |id: &str, provider: &ProviderId| AccountId::new(id).hash(provider);
+        let (one, other) = (provider("one"), provider("other"));
 
-        assert_eq!(hash("ada", &one), hash("ada", &one));
-        assert_ne!(hash("ada", &one), hash("bo", &one));
-        assert_ne!(hash("ada", &one), hash("ada", &other));
-        assert!(!format!("{:?}", hash("ada", &one)).contains("ada"));
-        assert_eq!(format!("{:?}", AccountId::new("ada")), "AccountId(..)");
+        assert_eq!(AccountHash::of(&one, "ada"), AccountHash::of(&one, "ada"));
+        assert_ne!(AccountHash::of(&one, "ada"), AccountHash::of(&one, "bo"));
+        assert_ne!(AccountHash::of(&one, "ada"), AccountHash::of(&other, "ada"));
+        assert!(!format!("{:?}", AccountHash::of(&one, "ada")).contains("ada"));
+    }
+
+    #[test]
+    fn a_question_is_asked_ever_less_often_until_somebody_looks_again() {
+        let mut open = Open::default();
+        let question = Question::Account(provider("one"));
+        let mut now = Instant::now();
+        open.add(question.clone(), now);
+
+        let mut waits = Vec::new();
+        while let Some((_, due)) = open.next() {
+            waits.push((due - now).as_secs());
+            now = due;
+            open.asked(&question, false, now);
+        }
+        assert_eq!(waits, [0, 2, 4, 8, 16, 32, 60, 60, 60, 60]);
+
+        // Somebody who looks needn't wait out the longest wait.
+        open.add(question.clone(), now);
+        for _ in 0..6 {
+            open.asked(&question, false, now);
+        }
+        open.add(question.clone(), now);
+        assert_eq!(open.next().unwrap().1, now + AGAIN_AFTER);
+        open.add(Question::Account(provider("other")), now);
+        assert_eq!(open.next().unwrap().1, now, "another is asked at once");
+        open.asked(&question, true, now);
+        assert_eq!(open.questions.len(), 1);
     }
 }

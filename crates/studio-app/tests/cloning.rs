@@ -15,17 +15,18 @@ use common::spoken::{agreeing_to, cast, line, recording, refer, speech};
 use common::studio::{InProcess, Studio};
 use common::{TestRoot, files_under};
 use studio_app::AppConfig;
-use studio_core::api::{Command, EngineEvent, Event, Mutation, Reply, Request};
+use studio_core::api::{Command, EngineEvent, Event, Mutation, Reply, Request, RunOutcome};
 use studio_core::{
     CloneGap, CloneRefusal, CloneStanding, CloningOutcome, CompileError, CompileWarning,
     EncodedFrame, EndpointId, Error, FailureKind, FrameOptions, FrameStreamId, JobState,
     LimitUnmet, NodeId, ProjectId, ProviderId, ProviderVoice, Reach, RejectionReason,
-    RoutingPolicy, RunAcceptance, RunNeed, SoundLayout, ToldVoice, Usd, VoiceBinding, VoiceClone,
-    VoiceGap, VoiceId, VoiceMade,
+    RoutingPolicy, RunAcceptance, RunNeed, SoundLayout, ToldVoice, Usd, VoiceBinding, VoiceChoice,
+    VoiceClone, VoiceGap, VoiceId, VoiceMade,
 };
 use studio_ml::test_provider::{
-    ACCOUNT_PERMISSION, BLIND_KEY, PROVIDER, SPEECH_ENDPOINT, SpokenStamp, UNREACHABLE_KEY,
-    UNVERIFIED_KEY, VOICE_CLONE_ENDPOINT, VOICES_ENDPOINT, account_of_key, fail_marker,
+    ACCOUNT_PERMISSION, BLIND_KEY, LOSE_ANSWER_MARKER, PROVIDER, SPEECH_ENDPOINT, SpokenStamp,
+    UNREACHABLE_KEY, UNVERIFIED_KEY, VOICE_CLONE_ENDPOINT, VOICES_ENDPOINT, account_of_key,
+    fail_marker,
 };
 
 const LINE: &str = "Nobody has lit the lamp for years.";
@@ -236,7 +237,7 @@ fn told(film: &mut Film<'_>, node: NodeId) -> ToldVoice {
 }
 
 /// A Character whose Voice goes by a recording of the user's.
-fn recorded_cast(film: &mut Film<'_>, bundles: &Path) -> (studio_core::VoiceChoice, VoiceId) {
+fn recorded_cast(film: &mut Film<'_>, bundles: &Path) -> (VoiceChoice, VoiceId) {
     let recording = film.import(&recording(bundles));
     let (ana, voice) = cast(film, "Ana");
     refer(film, voice, recording, None);
@@ -644,7 +645,7 @@ fn a_cloning_can_be_cancelled() {
     let (_, voice) = recorded_cast(film, root.bundles());
 
     start_cloning(film, voice);
-    let job = film.job_once(|job| job.cloning.is_some()).id;
+    let job = film.job_once(|job| job.job.is_some()).id;
     film.send(Command::CancelJob {
         project: film.project,
         job,
@@ -652,4 +653,117 @@ fn a_cloning_can_be_cancelled() {
     assert_eq!(cloned(film), CloningOutcome::Cancelled);
     assert_eq!(film.snapshot().project.clones, []);
     assert_eq!(bindings(film, voice), []);
+}
+
+#[test]
+fn a_clone_is_in_the_account_of_the_key_it_was_made_with() {
+    let root = TestRoot::with_config(slow);
+    let mut studio = InProcess::new(&root.engine);
+    let film = &mut Film::new(&mut studio, root.bundles(), 24, (640, 360));
+    film.send(set(PROVIDER, ADA));
+    let (_, voice) = recorded_cast(film, root.bundles());
+
+    start_cloning(film, voice);
+    film.job_once(|job| job.job.is_some());
+    film.send(set(PROVIDER, BO));
+    assert_eq!(cloned(film), CloningOutcome::Succeeded);
+    assert_eq!(gaps(film), [Some(CloneGap::OtherAccount)]);
+    film.send(set(PROVIDER, ADA));
+    assert_eq!(gaps(film), [None]);
+}
+
+#[test]
+fn a_cloning_whose_fate_is_unknown_asks_before_another() {
+    with_a_recorded_voice(ADA, |film, _, voice| {
+        film.send(Command::RenameVoice {
+            project: film.project,
+            voice,
+            name: LOSE_ANSWER_MARKER.to_owned(),
+        });
+        start_cloning(film, voice);
+        let outcome = cloned(film);
+        assert!(
+            matches!(outcome, CloningOutcome::Failed { .. }),
+            "{outcome:?}"
+        );
+        let job = film.jobs().pop().unwrap();
+        assert_eq!(job.state, JobState::Unknown);
+        let repeat = RunNeed::RepeatUnknownJob {
+            node: NodeId::NONE,
+            job: job.id,
+        };
+        assert_eq!(needs_to_clone(film, voice), [repeat]);
+    });
+}
+
+#[test]
+fn a_ready_made_voice_does_not_stand_in_for_a_clone_unsaid() {
+    with_a_recorded_voice(ADA, |film, _, voice| {
+        film.bind(voice, "bo-1");
+        let clone = cloning(film, voice);
+        let (_, speaks) = line(film, VoiceChoice::Voice(voice), LINE);
+        film.pin(speaks, VOICES_ENDPOINT);
+        let bound_to = clone.voice.clone();
+        assert_eq!(told(film, speaks), ToldVoice::Bound { bound_to });
+
+        film.send(set(PROVIDER, BO));
+        assert_eq!(gaps(film), [Some(CloneGap::OtherAccount)]);
+        let node = compiled(film, speaks);
+        assert!(matches!(
+            node.voice.unwrap().told,
+            ToldVoice::Bound { bound_to } if bound_to.voice_id == "bo-1"
+        ));
+        let warning = CompileWarning::CloneAbsent {
+            voice,
+            name: "Ana".to_owned(),
+            clone: clone.voice.clone(),
+            gap: CloneGap::OtherAccount,
+        };
+        assert_eq!(node.warnings, [warning]);
+
+        // It is what the user wants if they choose it after they cloned.
+        film.bind(voice, "bo-1");
+        assert_eq!(compiled(film, speaks).warnings, []);
+    });
+}
+
+#[test]
+fn deleting_a_voice_names_the_clones_it_is_no_longer_bound_to() {
+    with_a_recorded_voice(ADA, |film, _, voice| {
+        let project = film.project;
+        let clone = cloning(film, voice);
+        film.send(Command::Undo { project });
+        let deleted = film.send(Command::DeleteVoice { project, voice });
+        assert!(
+            matches!(&deleted, Reply::VoiceDeleted { clones_left, .. }
+                if *clones_left == [clone.clone()]),
+            "{deleted:?}"
+        );
+    });
+}
+
+/// Whose account the key is for isn't known right after a start. The first Run
+/// learns it, and so finds what was said before.
+#[test]
+fn a_line_said_by_a_clone_is_not_said_again_after_a_restart() {
+    let root = TestRoot::with_config(cloud);
+    let mut studio = InProcess::new(&root.engine);
+    let film = &mut Film::new(&mut studio, root.bundles(), 24, (640, 360));
+    film.send(set(PROVIDER, ADA));
+    let (ana, voice) = recorded_cast(film, root.bundles());
+    cloning(film, voice);
+    line(film, ana, LINE);
+    assert_eq!(film.run(), RunOutcome::Succeeded);
+    let (shot, owner, jobs) = (film.shot, film.owner, film.jobs().len());
+
+    let root = root.restart_with(cloud);
+    let mut studio = InProcess::new(&root.engine);
+    let path = root.bundles().join("Lighthouse.studio");
+    studio
+        .request(Request::new(set(PROVIDER, ADA)))
+        .expect("a key");
+    let film = &mut Film::reopened(&mut studio, &path, shot);
+    film.owner = owner;
+    assert_eq!(film.run(), RunOutcome::Succeeded);
+    assert_eq!(film.jobs().len(), jobs);
 }

@@ -1025,7 +1025,8 @@ pub enum Reply {
     /// `delete_voice` was applied; the project is now at `revision`.
     VoiceDeleted {
         revision: Revision,
-        /// The clones it was bound to, which the user's accounts still have.
+        /// The clones that were made of it, which the user's accounts still
+        /// have.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         clones_left: Vec<VoiceClone>,
     },

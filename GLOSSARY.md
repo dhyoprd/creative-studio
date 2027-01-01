@@ -238,7 +238,7 @@ _Avoid_: voice mapping, voice preset
 
 **Clone**:
 A voice that a Provider made from the references of a Voice, and keeps in the user's account there. It is of use only with a Provider Key for that account, and stays until the user removes it, whatever becomes of the Voice and its binding.
-_Avoid_: voice clone, cloned voice, custom voice
+_Avoid_: cloned voice, custom voice
 
 **Word Timings**:
 When each word of a text is said in a sound; spoken sound can come with them, and an Alignment Node finds them in any. They are not media, so a Take records them beside the sound they are of.

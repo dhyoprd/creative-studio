@@ -190,7 +190,7 @@ impl ProviderVoice {
         Ok(kept)
     }
 
-    fn is_in_the_set_of(&self, other: &ProviderVoice) -> bool {
+    pub(crate) fn is_in_the_set_of(&self, other: &ProviderVoice) -> bool {
         self.provider == other.provider && self.set == other.set
     }
 }
@@ -238,12 +238,11 @@ impl Project {
         Ok(bindings)
     }
 
-    /// The clones that the Voice `id` is bound to and that there are.
+    /// The clones that there are of the Voice `id`, whether it is bound to them
+    /// or not.
     pub(crate) fn clones_of(&self, id: VoiceId) -> Vec<VoiceClone> {
-        let bindings = self.voice(id).map(|voice| &*voice.bindings);
-        let bindings = bindings.unwrap_or_default();
-        let is_bound = |clone: &&VoiceClone| bindings.iter().any(|b| b.voice == clone.voice);
-        self.clones.iter().filter(is_bound).cloned().collect()
+        let clones = self.clones.iter().filter(|clone| clone.cloned_from == id);
+        clones.cloned().collect()
     }
 
     /// The bindings of the Voice `id` without that to `voice`.

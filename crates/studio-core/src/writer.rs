@@ -15,7 +15,7 @@ use crate::blobs::{BlobHash, BlobStore};
 use crate::bundle::Bundle;
 use crate::cache::MemoryCache;
 use crate::camera::CameraTimes;
-use crate::cloning::{MadeClone, VoiceClone};
+use crate::cloning::{CloningOutcome, MadeClone, VoiceClone};
 use crate::compile::{CacheKey, DagNode, ExecutionDag, choices, compile_asking, rejected};
 use crate::cue::CueId;
 use crate::edit::{Change, Edit, Report};
@@ -36,7 +36,7 @@ use crate::routing::{Circumstances, RoutingPolicy};
 use crate::run::NewTake;
 use crate::storyboard::{Shot, ShotId};
 use crate::take::TakeId;
-use crate::voice::ProviderVoice;
+use crate::voice::{ProviderVoice, VoiceId};
 
 /// What a project's writer can be asked to do.
 pub(crate) enum ProjectOp {
@@ -99,6 +99,9 @@ enum Work {
     /// Keeps the clone that a Job made, and binds the Job's Voice to it. Only
     /// the binding is recorded for undo.
     KeepClone { job: JobRecordId, made: MadeClone },
+    /// Says whether a Job in the ledger is cloning this Voice, which nobody has
+    /// cancelled.
+    IsCloning(VoiceId),
     /// Notes that the Provider lets this clone be used. Not recorded for undo.
     VerifyClone(ProviderVoice),
     /// Forgets this clone, which its Provider has removed, and every binding to
@@ -151,6 +154,7 @@ enum Done {
     /// An Export, ready to render.
     Export(Box<Export>),
     Recorded,
+    IsCloning(bool),
     /// A Playback plan, ready to play.
     Playback(PlaybackPlan),
     /// A Job's place in the ledger.
@@ -422,6 +426,15 @@ impl WriterClient {
         }
     }
 
+    /// Whether a Job in the ledger is cloning `voice`, which nobody has
+    /// cancelled.
+    pub(crate) fn is_cloning(&self, voice: VoiceId) -> Result<bool, Error> {
+        match self.send(None, Work::IsCloning(voice))? {
+            Done::IsCloning(is_cloning) => Ok(is_cloning),
+            _ => Err(unexpected()),
+        }
+    }
+
     /// Notes that `clone` is verified.
     pub(crate) fn clone_is_verified(&self, clone: ProviderVoice) -> Result<(), Error> {
         match self.send(None, Work::VerifyClone(clone))? {
@@ -525,6 +538,15 @@ impl Writer {
                 self.keep_clone(job, made)?;
                 Ok(Done::Recorded)
             }
+            Work::IsCloning(voice) => {
+                let going = self.bundle.unfinished_jobs()?;
+                let is_it = |job: &JobRecord| {
+                    let of = job.cloning.as_ref().map(|of| of.voice);
+                    of == Some(voice) && job.cancel_requested_at.is_none()
+                };
+                let is_cloning = going.iter().any(|job| is_it(&job.record));
+                Ok(Done::IsCloning(is_cloning))
+            }
             Work::VerifyClone(clone) => {
                 self.verify_clone(&clone)?;
                 Ok(Done::Recorded)
@@ -602,11 +624,22 @@ impl Writer {
         Ok(())
     }
 
+    /// Announces where `job` stands by now, and how cloning a Voice ended if it
+    /// did by that.
     fn publish_job(&self, job: JobRecord) {
+        let cloned = job.cloning.as_ref().zip(CloningOutcome::of(&job));
+        let cloned = cloned.map(|(of, outcome)| (of.voice, outcome));
         self.events.publish(&Event::JobUpdated {
             project: self.id,
             job: Box::new(job),
         });
+        if let Some((voice, outcome)) = cloned {
+            self.events.publish(&Event::VoiceCloningFinished {
+                project: self.id,
+                voice,
+                outcome,
+            });
+        }
     }
 
     /// Plans playback of `request`'s source at the current revision, with

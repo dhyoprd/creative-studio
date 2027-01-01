@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use crate::accounts::{AccountError, AccountId, KeyAccount, KnownAccounts};
+use crate::accounts::{AccountError, AccountHash, KeyAccount, KnownAccounts};
 use crate::api::EngineEvent;
 use crate::error::Error;
 use crate::events::EventBus;
@@ -148,15 +148,13 @@ impl ProviderKeys {
     /// Learns which account the key of `provider` is for from what `ask` hears
     /// from it, and publishes the Provider if that is news. If the key changes
     /// meanwhile it asks again. `None` says that nobody waits for the answer
-    /// any more.
+    /// any more. The error is why there was no answer.
     pub(crate) fn learn_account(
         &self,
         provider: &ProviderId,
-        mut ask: impl FnMut(Arc<dyn Provider>) -> Option<Result<AccountId, AccountError>>,
-    ) -> Result<KeyAccount, AccountError> {
-        let unanswered = |reason: &str| AccountError::Unanswered {
-            reason: reason.to_owned(),
-        };
+        mut ask: impl FnMut(Arc<dyn Provider>) -> Option<Result<AccountHash, AccountError>>,
+    ) -> Result<KeyAccount, String> {
+        let unanswered = str::to_owned;
         let asked = self.providers.provider(provider);
         let asked = asked.ok_or_else(|| unanswered("this engine doesn't have the Provider"))?;
         let keyed = self.keyed(provider);
@@ -170,13 +168,11 @@ impl ProviderKeys {
             let key = key.ok_or_else(|| unanswered("it has no Provider Key"))?;
             let answer = ask(asked.clone());
             let account = match answer.ok_or_else(|| unanswered("the engine is closing"))? {
-                Ok(account) => KeyAccount::As {
-                    account: account.hash(provider),
-                },
+                Ok(account) => KeyAccount::As { account },
                 Err(AccountError::NotAllowed { permission }) => {
                     KeyAccount::NotAllowed { permission }
                 }
-                Err(error) => return Err(error),
+                Err(AccountError::Unanswered { reason }) => return Err(reason),
             };
             let _changing = self.changing();
             let now = self.identity(provider);

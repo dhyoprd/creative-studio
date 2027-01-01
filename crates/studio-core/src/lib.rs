@@ -92,7 +92,7 @@ mod words;
 mod writer;
 
 pub use acceptance::{RunAcceptance, RunNeed};
-pub use accounts::{AccountError, AccountHash, AccountId, KeyAccount, KnownAccounts, VoiceCloner};
+pub use accounts::{AccountError, AccountHash, KeyAccount, KnownAccounts, VoiceCloner};
 pub use analysis::{
     AnalysisId, AnalysisOutcome, AnalysisSubject, Findings, JobAnalysis, ReferenceFindings,
 };

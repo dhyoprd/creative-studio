@@ -211,6 +211,9 @@ pub(crate) trait Supervisor: Sync {
     /// estimated to cost `_cost`. Told before `submitted`.
     fn fell_back(&self, _fallback: &Fallback, _cost: Estimate) {}
 
+    /// The project's ledger has the Job, which is submitted from here on.
+    fn recorded(&self) {}
+
     /// The Provider of `_endpoint` accepted the Job as `_job`.
     fn submitted(&self, _job: &JobId, _endpoint: &EndpointId) {}
 

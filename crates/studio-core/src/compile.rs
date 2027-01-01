@@ -178,6 +178,14 @@ fn full_cost(nodes: &[DagNode]) -> Estimate {
 #[serde(transparent)]
 pub struct CacheKey(pub BlobHash);
 
+impl CacheKey {
+    /// That of what `keyed` holds.
+    pub(crate) fn of(keyed: &impl Serialize) -> CacheKey {
+        let bytes = serde_json::to_vec(keyed).expect("the keyed fields always serialise");
+        CacheKey(BlobHash::of(&bytes))
+    }
+}
+
 impl fmt::Display for CacheKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)
@@ -256,6 +264,38 @@ pub struct DagNode {
 }
 
 impl DagNode {
+    /// A Node that no Node Graph has, for a Job outside any Run: Run acceptance
+    /// and the Job layer know Jobs by a Node.
+    pub(crate) fn outside_a_graph(
+        does: &str,
+        endpoint: EndpointDescriptor,
+        cost: Estimate,
+        key: CacheKey,
+    ) -> DagNode {
+        DagNode {
+            id: NodeId::NONE,
+            node_type: NodeTypeId::new(does),
+            version: NodeVersion::Native(1),
+            params: BTreeMap::new(),
+            assets: BTreeMap::new(),
+            set: None,
+            seed: 0,
+            endpoint: Some(endpoint),
+            cost: Some(cost),
+            camera: None,
+            characters: Vec::new(),
+            voice: None,
+            takes_user_media: false,
+            makes_user_media: false,
+            warnings: Vec::new(),
+            rejected: Vec::new(),
+            sound_length: None,
+            inputs: Vec::new(),
+            output: false,
+            key,
+        }
+    }
+
     /// The key over everything that determines this Node's outputs, given
     /// its type and the keys of the Nodes feeding it. What the type gained
     /// since it was first Run counts only where the Node makes use of it: an
@@ -535,8 +575,7 @@ impl fmt::Display for CompileWarning {
                 name, clone, gap, ..
             } => write!(
                 f,
-                "the Endpoint goes by the sounds of the Voice {name}, as its clone with {} can't \
-                 be used: {gap}",
+                "the Voice {name} won't sound like its clone with {}, which can't be used: {gap}",
                 clone.provider.0
             ),
             CompileWarning::PriceInDoubt {

@@ -29,7 +29,6 @@ use crate::node_types::PortDecl;
 use crate::pricing::Estimate;
 use crate::providers::{EndpointDescriptor, Provider, ProviderError, ProviderRegistry};
 use crate::services::Services;
-use crate::voice::VoiceId;
 use crate::writer::WriterClient;
 
 /// How often a worker waiting on a Job checks whether its Run was cancelled.
@@ -238,7 +237,10 @@ impl JobLayer {
             })
         });
         let entry = match recorded.transpose() {
-            Ok(entry) => entry,
+            Ok(entry) => {
+                supervisor.recorded();
+                entry
+            }
             Err(error) => {
                 let error = unrecorded(error);
                 self.live.end(&live, Err(error.clone()));
@@ -299,19 +301,6 @@ impl JobLayer {
             endpoint: Some(now.clone()),
             ..order.node.clone()
         }))
-    }
-
-    /// Waits for `live`, which a client follows for a project, as
-    /// [`JobLayer::run`] does for the Job it submits.
-    pub(crate) fn follow(
-        &self,
-        live: &LiveJob,
-        home: &JobHome,
-        supervisor: &dyn Supervisor,
-    ) -> Result<NodeOutputs, JobError> {
-        let given_up = || Err(ExecError::failed("the Job was cancelled").into());
-        self.join(live, None, home, supervisor)
-            .unwrap_or_else(given_up)
     }
 
     /// The outputs of `live`, once it has made them, for `home`. `None` if it
@@ -426,14 +415,13 @@ impl JobLayer {
 
     /// Picks up the Jobs an earlier engine left in the ledger of `project`,
     /// polling again those their Providers still have. Call it before any Run
-    /// of the project can start. Returns those that clone a Voice, and which.
+    /// of the project can start.
     pub(crate) fn resume(
         &self,
         project: &JobProject,
         blobs: &BlobStore,
         unfinished: Vec<Unfinished>,
-    ) -> Vec<(VoiceId, Arc<LiveJob>)> {
-        let mut cloning = Vec::new();
+    ) {
         for job in unfinished {
             let entry = LedgerEntry {
                 writer: project.writer.clone(),
@@ -479,9 +467,6 @@ impl JobLayer {
                 // Nobody can tell whether the Provider heard of it.
                 live.give_up_again();
             }
-            if let Some(of) = &job.record.cloning {
-                cloning.push((of.voice, live.clone()));
-            }
             let watch = Watch {
                 provider,
                 local: job.local,
@@ -504,7 +489,6 @@ impl JobLayer {
             };
             self.runtime().spawn(watch.see_through(self.live.clone()));
         }
-        cloning
     }
 
     /// Stops waiting on the Jobs of `project`, which is closing, without
