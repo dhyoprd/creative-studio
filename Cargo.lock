@@ -5517,6 +5517,7 @@ version = "0.0.0"
 dependencies = [
  "cpal",
  "ffmpeg-sys-next",
+ "half",
  "image",
  "libc",
  "studio-core",

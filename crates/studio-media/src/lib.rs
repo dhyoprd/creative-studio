@@ -1,6 +1,7 @@
 //! Engine: the only crate that decodes and encodes media, through an LGPL-only FFmpeg (ADR-0013, ADR-0015).
 
 mod audio;
+mod bright;
 mod device;
 mod jpeg;
 #[expect(
@@ -9,6 +10,7 @@ mod jpeg;
 )]
 pub mod libav;
 mod license;
+mod linear;
 mod mixer;
 mod playback;
 mod proxy;

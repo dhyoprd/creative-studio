@@ -114,9 +114,12 @@ fn it_lists_a_still_with_its_kind_and_size_but_no_duration_or_frame_rate() {
     let mut ui = UiHarness::open();
     open_project(&mut ui, |root, project| {
         import(root, project, "quadrants.png");
+        import(root, project, "bright.hdr");
     });
 
-    assert!(ui.has("quadrants.png"));
+    for name in ["quadrants.png", "bright.hdr"] {
+        assert!(ui.has(name));
+    }
     assert!(ui.has("Image"));
     assert!(ui.has("64 × 48"));
     assert!(!ui.mentions(" fps"));

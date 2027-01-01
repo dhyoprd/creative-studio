@@ -126,7 +126,7 @@ pub(super) fn sws_matrix(matrix: YuvMatrix) -> c_int {
 
 /// The largest size within `max` that keeps `width`:`height`, never larger
 /// than the source.
-fn fit(width: c_int, height: c_int, max: Option<(u32, u32)>) -> (c_int, c_int) {
+pub(crate) fn fit(width: u32, height: u32, max: Option<(u32, u32)>) -> (u32, u32) {
     let Some((max_w, max_h)) = max else {
         return (width, height);
     };
@@ -141,8 +141,8 @@ fn fit(width: c_int, height: c_int, max: Option<(u32, u32)>) -> (c_int, c_int) {
     } else {
         (((w * mh * 2 + h) / (h * 2)).max(1), mh)
     };
-    // Both are at most the source's size, which fits a c_int.
-    (out_w as c_int, out_h as c_int)
+    // Both are at most the source's size.
+    (out_w as u32, out_h as u32)
 }
 
 struct Scaler {
@@ -159,7 +159,9 @@ unsafe impl Send for Scaler {}
 
 impl Scaler {
     fn new(source: Source, request: FrameRequest) -> Result<Scaler, MediaError> {
-        let (width, height) = fit(source.width, source.height, request.max_size);
+        let (width, height) = fit(source.width as u32, source.height as u32, request.max_size);
+        // No larger than the source's, which fit.
+        let (width, height) = (width as c_int, height as c_int);
         let target = match request.format {
             PixelFormat::Rgba8 => sys::AVPixelFormat::AV_PIX_FMT_RGBA,
             PixelFormat::Rgb8 => sys::AVPixelFormat::AV_PIX_FMT_RGB24,
@@ -167,6 +169,11 @@ impl Scaler {
             PixelFormat::P010 => {
                 return Err(MediaError::Unsupported {
                     reason: "10-bit P010 frames cannot be decoded yet".to_owned(),
+                });
+            }
+            PixelFormat::RgbaF32 => {
+                return Err(MediaError::Unsupported {
+                    reason: "only pictures are read in linear light, not video".to_owned(),
                 });
             }
         };
@@ -272,7 +279,9 @@ impl Scaler {
         match format {
             PixelFormat::Rgba8 => pack(0, width * 4, height),
             PixelFormat::Rgb8 => pack(0, width * 3, height),
-            PixelFormat::P010 => unreachable!("a Scaler is never made for P010"),
+            PixelFormat::P010 | PixelFormat::RgbaF32 => {
+                unreachable!("a Scaler is never made for these")
+            }
             PixelFormat::Nv12 => {
                 pack(0, width, height);
                 pack(1, 2 * width.div_ceil(2), height.div_ceil(2));
@@ -280,7 +289,7 @@ impl Scaler {
         }
         let range = match format {
             PixelFormat::Nv12 | PixelFormat::P010 => ColorRange::Limited,
-            PixelFormat::Rgba8 | PixelFormat::Rgb8 => ColorRange::Full,
+            PixelFormat::Rgba8 | PixelFormat::Rgb8 | PixelFormat::RgbaF32 => ColorRange::Full,
         };
         Ok(Picture {
             width: width as u32,

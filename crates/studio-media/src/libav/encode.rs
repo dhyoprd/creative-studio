@@ -45,7 +45,7 @@ fn recipe(encoding: &VideoEncoding) -> Recipe {
                 PixelFormat::Nv12 | PixelFormat::P010 => AV_PIX_FMT_YUV420P,
                 // FFV1's 8-bit RGB is packed; every target is little-endian.
                 PixelFormat::Rgb8 => AV_PIX_FMT_BGR0,
-                PixelFormat::Rgba8 => AV_PIX_FMT_BGRA,
+                PixelFormat::Rgba8 | PixelFormat::RgbaF32 => AV_PIX_FMT_BGRA,
             },
             // libav picks how many slices fit the size, but always at least
             // two rows of them, which the smallest pictures have no room for.
@@ -94,7 +94,7 @@ fn input_format(format: PixelFormat) -> sys::AVPixelFormat {
     match format {
         PixelFormat::Nv12 | PixelFormat::P010 => sys::AVPixelFormat::AV_PIX_FMT_NV12,
         PixelFormat::Rgb8 => sys::AVPixelFormat::AV_PIX_FMT_RGB24,
-        PixelFormat::Rgba8 => sys::AVPixelFormat::AV_PIX_FMT_RGBA,
+        PixelFormat::Rgba8 | PixelFormat::RgbaF32 => sys::AVPixelFormat::AV_PIX_FMT_RGBA,
     }
 }
 
@@ -417,7 +417,7 @@ impl Encoder {
                 [base, ptr::null(), ptr::null(), ptr::null()],
                 [self.width * 3, 0, 0, 0],
             ),
-            PixelFormat::Rgba8 => (
+            PixelFormat::Rgba8 | PixelFormat::RgbaF32 => (
                 [base, ptr::null(), ptr::null(), ptr::null()],
                 [self.width * 4, 0, 0, 0],
             ),

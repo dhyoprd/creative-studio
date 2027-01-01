@@ -400,7 +400,7 @@ fn quadrant_colours(frame: &Frame) -> [[u8; 3]; 4] {
     let channels = match frame.format {
         PixelFormat::Rgba8 => 4,
         PixelFormat::Rgb8 => 3,
-        PixelFormat::Nv12 | PixelFormat::P010 => panic!("not RGB"),
+        PixelFormat::Nv12 | PixelFormat::P010 | PixelFormat::RgbaF32 => panic!("not 8-bit RGB"),
     };
     let (w, h) = (frame.width as usize, frame.height as usize);
     [
@@ -483,6 +483,161 @@ pub fn gives_each_consumer_the_format_and_size_it_asks_for(reader: &dyn MediaRea
     for px in grey.data.chunks(4) {
         assert!(px[..3].iter().all(|c| c.abs_diff(82) <= 2), "{px:?}");
     }
+}
+
+/// The colour at the centre of each quadrant of `file` in linear light, and the
+/// size it comes in.
+fn light(
+    reader: &dyn MediaReader,
+    file: &Path,
+    max_size: Option<(u32, u32)>,
+) -> ((u32, u32), [[f32; 4]; 4]) {
+    let request = FrameRequest {
+        format: PixelFormat::RgbaF32,
+        max_size,
+    };
+    let frame = reader.open(file, request).unwrap().next_frame().unwrap();
+    let frame = frame.expect("a picture has one frame");
+    assert_eq!(frame.format, PixelFormat::RgbaF32);
+    assert_eq!(frame.color.range, ColorRange::Full);
+    let (w, h) = (frame.width, frame.height);
+    assert_eq!(frame.data.len(), frame.format.frame_len(w, h));
+    let number = |at: usize| f32::from_le_bytes(frame.data[at * 4..][..4].try_into().unwrap());
+    let places = [(1, 1), (3, 1), (1, 3), (3, 3)];
+    let colors = places.map(|(x, y)| {
+        let at = (y * h / 4 * w + x * w / 4) as usize * 4;
+        [0, 1, 2, 3].map(|channel| number(at + channel))
+    });
+    ((w, h), colors)
+}
+
+/// What `make_bright.py` put into the quadrants of each.
+const LIGHTS: [[f32; 4]; 4] = [
+    [0.5, 0.0, 0.0, 1.0],
+    [0.0, 1.0, 0.0, 1.0],
+    [0.0, 0.0, 0.25, 1.0],
+    [40.0, 40.0, 40.0, 1.0],
+];
+
+/// A lamp that is 40 times as bright as white is so when it is read.
+pub fn a_bright_picture_keeps_its_brightness(reader: &dyn MediaReader) {
+    for (name, codec) in [("bright.exr", "exr"), ("bright.hdr", "hdr")] {
+        // By what is in it, as a name can be wrong.
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("picture.png");
+        std::fs::copy(fixture(name), &file).unwrap();
+
+        let spec = reader.probe(&file).unwrap();
+
+        let MediaSpec::Image(image) = &spec else {
+            panic!("{name}: expected an image, got {spec:?}");
+        };
+        let (width, height) = (image.width, image.height);
+        assert_eq!((width, height, image.codec.as_str()), (64, 48, codec));
+        assert_eq!(light(reader, &file, None), ((64, 48), LIGHTS), "{name}");
+        let small = light(reader, &file, Some((32, 32)));
+        assert_eq!(small, ((32, 24), LIGHTS), "{name}");
+        assert!(matches!(
+            reader.open_sound(&file, SoundFormat::PROJECT),
+            Err(MediaError::NoSound)
+        ));
+    }
+}
+
+/// Whoever asks for 8 bits gets what a screen would show.
+pub fn a_bright_picture_is_one_like_any_other(reader: &dyn MediaReader) {
+    // Half the light is more than half the way up sRGB's curve.
+    let shown = [[188, 0, 0], [0, 255, 0], [0, 0, 137], [255, 255, 255]];
+    for name in ["bright.exr", "bright.hdr"] {
+        for format in [PixelFormat::Rgb8, PixelFormat::Rgba8] {
+            let mut stream = reader
+                .open(&fixture(name), FrameRequest::new(format))
+                .unwrap();
+
+            let frame = stream.next_frame().unwrap().unwrap();
+
+            assert!(close(quadrant_colours(&frame), shown, 1), "{name}");
+            assert_eq!(stream.next_frame(), Ok(None), "{name}");
+        }
+        let [nv12] = every_frame(reader, &fixture(name)).try_into().unwrap();
+        assert!(nv12.data[36 * 64 + 48].abs_diff(235) <= 2, "{name}");
+    }
+}
+
+/// One with brightness alone is grey, and what is in a picture beside its
+/// colours doesn't disturb them. See-through colours are given in full.
+pub fn a_picture_with_other_channels_is_read(reader: &dyn MediaReader) {
+    let gray = [[0.5; 3], [1.0; 3], [0.25; 3], [40.0; 3]];
+    let gray = gray.map(|[r, g, b]| [r, g, b, 1.0]);
+    let sheer = LIGHTS.map(|[r, g, b, _]| [r, g, b, 0.5]);
+
+    assert_eq!(light(reader, &fixture("luminance.exr"), None).1, gray);
+    assert_eq!(light(reader, &fixture("layers.exr"), None).1, sheer);
+}
+
+/// An ordinary picture has no more light than a screen.
+pub fn any_picture_can_be_read_in_linear_light(reader: &dyn MediaReader) {
+    let screen = [
+        [1.0, 0.0, 0.0, 1.0],
+        [0.0, 1.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0, 1.0],
+        [1.0, 1.0, 1.0, 1.0],
+    ];
+    assert_eq!(
+        light(reader, &fixture("quadrants.png"), None),
+        ((64, 48), screen)
+    );
+    // Video isn't, and says so.
+    let request = FrameRequest::new(PixelFormat::RgbaF32);
+    let video = reader.open(&fixture(VP9.file), request);
+    let video = video.and_then(|mut video| video.next_frame().map(|_| ()));
+    assert!(matches!(video, Err(MediaError::Unsupported { .. })));
+}
+
+/// Nothing is made up for a part that is missing.
+pub fn a_damaged_bright_picture_is_refused(reader: &dyn MediaReader) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("picture");
+    for name in ["bright.exr", "bright.hdr", "luminance.exr", "layers.exr"] {
+        let whole = std::fs::read(fixture(name)).unwrap();
+        for length in (16..whole.len()).step_by(41) {
+            std::fs::write(&file, &whole[..length]).unwrap();
+
+            let refused = reader.probe(&file);
+
+            let Err(MediaError::Unsupported { reason }) = refused else {
+                panic!("{name} at {length}: {refused:?}");
+            };
+            assert!(!reason.is_empty());
+        }
+    }
+    let radiance = |size: &str| format!("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n{size}\n\0\0\0\0");
+    for (size, expected) in [
+        ("-Y 100000 +X 100000", "more than 134 million pixels"),
+        ("+Y 1 +X 1", "from top to bottom"),
+        ("-Y 0 +X 1", "damaged"),
+        ("-Y 1 +X 2", "cut short"),
+    ] {
+        std::fs::write(&file, radiance(size)).unwrap();
+        let refused = reader.probe(&file).unwrap_err().to_string();
+        assert!(refused.contains(expected), "{size}: {refused}");
+    }
+    // The size of an OpenEXR, whose last corner is made far away.
+    let mut vast = std::fs::read(fixture("bright.exr")).unwrap();
+    for window in ["dataWindow", "displayWindow"] {
+        let at = vast
+            .windows(window.len())
+            .position(|part| part == window.as_bytes());
+        let corner = at.unwrap() + window.len() + 1 + "box2i".len() + 1 + 4 + 8;
+        vast[corner..corner + 4].copy_from_slice(&99_999_i32.to_le_bytes());
+        vast[corner + 4..corner + 8].copy_from_slice(&99_999_i32.to_le_bytes());
+    }
+    std::fs::write(&file, vast).unwrap();
+    let refused = reader.probe(&file).unwrap_err().to_string();
+    assert!(
+        refused.contains("more than 134 million pixels"),
+        "{refused}"
+    );
 }
 
 pub fn a_jpeg_decodes_close_to_its_source(reader: &dyn MediaReader) {
@@ -921,6 +1076,26 @@ macro_rules! contract_suite {
             #[test]
             fn probes_stills_as_images() {
                 super::probes_stills_as_images(&reader());
+            }
+            #[test]
+            fn a_bright_picture_keeps_its_brightness() {
+                super::a_bright_picture_keeps_its_brightness(&reader());
+            }
+            #[test]
+            fn a_bright_picture_is_one_like_any_other() {
+                super::a_bright_picture_is_one_like_any_other(&reader());
+            }
+            #[test]
+            fn a_picture_with_other_channels_is_read() {
+                super::a_picture_with_other_channels_is_read(&reader());
+            }
+            #[test]
+            fn any_picture_can_be_read_in_linear_light() {
+                super::any_picture_can_be_read_in_linear_light(&reader());
+            }
+            #[test]
+            fn a_damaged_bright_picture_is_refused() {
+                super::a_damaged_bright_picture_is_refused(&reader());
             }
             #[test]
             fn probes_audio_with_its_exact_length() {

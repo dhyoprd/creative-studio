@@ -1,23 +1,32 @@
-//! Stills through the pure-Rust `image` crate (ADR-0015).
+//! Stills through the pure-Rust `image` crate (ADR-0015), and through libav
+//! those that hold real brightness.
 
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufReader, Read, Seek};
 use std::path::Path;
 
 use image::codecs::png::PngEncoder;
-use image::{ExtendedColorType, ImageEncoder, ImageFormat, ImageReader};
+use image::{DynamicImage, ExtendedColorType, ImageEncoder, ImageFormat, ImageReader};
 use studio_core::{
-    Frame, FrameRequest, FrameStream, ImageSpec, MediaError, MediaSpec, PixelFormat, Rational,
+    ColorMeta, ColorRange, Frame, FrameRequest, FrameStream, ImageSpec, MediaError, MediaSpec,
+    PixelFormat, Rational, YuvMatrix,
 };
 
-use crate::libav::Converter;
+use crate::bright;
+use crate::libav::{Converter, Picture};
+use crate::linear::Linear;
 
-/// A decoded still, as packed RGBA.
+/// A decoded still.
 pub(crate) struct Still {
     spec: MediaSpec,
-    width: u32,
-    height: u32,
-    rgba: Vec<u8>,
+    pixels: Pixels,
+}
+
+enum Pixels {
+    /// As bright as a screen gets.
+    Screen(DynamicImage),
+    /// As bright as it is.
+    Bright(Linear),
 }
 
 impl Still {
@@ -27,7 +36,23 @@ impl Still {
         let unreadable = |error: std::io::Error| MediaError::Unreadable {
             reason: error.to_string(),
         };
-        let reader = ImageReader::new(BufReader::new(File::open(file).map_err(unreadable)?))
+        let mut file = BufReader::new(File::open(file).map_err(unreadable)?);
+        let mut head = Vec::new();
+        (&mut file)
+            .take(16)
+            .read_to_end(&mut head)
+            .map_err(unreadable)?;
+        file.rewind().map_err(unreadable)?;
+        if let Some(codec) = bright::codec(&head) {
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).map_err(unreadable)?;
+            let picture = bright::decode(codec, &bytes)?;
+            return Ok(Some(Still {
+                spec: spec(picture.width, picture.height, bright::name(codec)),
+                pixels: Pixels::Bright(picture),
+            }));
+        }
+        let reader = ImageReader::new(file)
             .with_guessed_format()
             .map_err(unreadable)?;
         let codec = match reader.format() {
@@ -41,16 +66,9 @@ impl Still {
         let image = reader.decode().map_err(|error| MediaError::Unsupported {
             reason: format!("it looks like {codec} but does not decode: {error}"),
         })?;
-        let (width, height) = (image.width(), image.height());
         Ok(Some(Still {
-            spec: MediaSpec::Image(ImageSpec {
-                width,
-                height,
-                codec: codec.to_owned(),
-            }),
-            width,
-            height,
-            rgba: image.into_rgba8().into_raw(),
+            spec: spec(image.width(), image.height(), codec),
+            pixels: Pixels::Screen(image),
         }))
     }
 
@@ -59,15 +77,23 @@ impl Still {
     }
 }
 
+fn spec(width: u32, height: u32, codec: &str) -> MediaSpec {
+    MediaSpec::Image(ImageSpec {
+        width,
+        height,
+        codec: codec.to_owned(),
+    })
+}
+
 /// Writes `frame` to `file` as a PNG, which keeps every sample as it is.
 pub(crate) fn write(file: &Path, frame: &Frame) -> Result<(), MediaError> {
     let color = match frame.format {
         PixelFormat::Rgb8 => ExtendedColorType::Rgb8,
         PixelFormat::Rgba8 => ExtendedColorType::Rgba8,
-        PixelFormat::Nv12 | PixelFormat::P010 => {
+        PixelFormat::Nv12 | PixelFormat::P010 | PixelFormat::RgbaF32 => {
             return Err(MediaError::Unsupported {
                 reason: format!(
-                    "a still keeps RGB samples, and a {:?} frame has none",
+                    "a still keeps 8-bit RGB samples, and a {:?} frame has none",
                     frame.format
                 ),
             });
@@ -100,6 +126,40 @@ pub(crate) fn write(file: &Path, frame: &Frame) -> Result<(), MediaError> {
     })
 }
 
+impl Pixels {
+    /// The picture in the layout and the size of `request`.
+    fn into_asked(self, request: FrameRequest) -> Result<Picture, MediaError> {
+        let is_linear = request.format == PixelFormat::RgbaF32;
+        let linear = match self {
+            Pixels::Screen(image) if is_linear => {
+                let (width, height) = (image.width(), image.height());
+                Linear::of_srgb(width, height, &image.into_rgba32f())
+            }
+            Pixels::Screen(image) => {
+                let (width, height) = (image.width(), image.height());
+                let rgba = image.into_rgba8();
+                return Converter::new(request).rgba(width, height, &rgba);
+            }
+            Pixels::Bright(picture) => picture,
+        };
+        // While it is light: a lamp of one pixel shines on its neighbours.
+        let picture = linear.within(request.max_size);
+        if !is_linear {
+            let rgba = picture.rgba();
+            return Converter::new(request).rgba(picture.width, picture.height, &rgba);
+        }
+        Ok(Picture {
+            width: picture.width,
+            height: picture.height,
+            color: ColorMeta {
+                matrix: YuvMatrix::Bt601,
+                range: ColorRange::Full,
+            },
+            data: picture.samples(),
+        })
+    }
+}
+
 /// A still's one frame, shown at every time.
 pub(crate) struct StillStream {
     spec: MediaSpec,
@@ -109,7 +169,7 @@ pub(crate) struct StillStream {
 
 impl StillStream {
     pub(crate) fn new(still: Still, request: FrameRequest) -> Result<StillStream, MediaError> {
-        let picture = Converter::new(request).rgba(still.width, still.height, &still.rgba)?;
+        let picture = still.pixels.into_asked(request)?;
         Ok(StillStream {
             spec: still.spec,
             frame: Frame {

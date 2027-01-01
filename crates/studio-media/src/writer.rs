@@ -44,9 +44,9 @@ fn check(encoding: &VideoEncoding) -> Result<Rational, MediaError> {
             encoding.width, encoding.height
         )));
     }
-    if encoding.format == PixelFormat::P010 {
+    if matches!(encoding.format, PixelFormat::P010 | PixelFormat::RgbaF32) {
         return Err(MediaError::Unsupported {
-            reason: "10-bit P010 frames cannot be encoded yet".to_owned(),
+            reason: format!("{:?} frames cannot be encoded yet", encoding.format),
         });
     }
     (encoding.frame_rate > Rational::ZERO)

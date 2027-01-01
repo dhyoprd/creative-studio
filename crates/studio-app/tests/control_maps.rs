@@ -293,6 +293,31 @@ fn an_imported_pose_steers_a_still_over_json_rpc() {
     over_json_rpc(an_imported_pose_steers_a_still);
 }
 
+/// One that is brighter than any screen is a picture like the others.
+fn a_bright_picture_steers_a_still(studio: &mut dyn Studio, bundles: &Path) {
+    let film = &mut Film::new(studio, bundles, 24, (128, 96));
+    let map = source(film, &quadrants().with_file_name("bright.exr"));
+    let still = still(film, "A dancer");
+    film.connect((map, "media"), (still, POSE.input()));
+
+    run(film);
+
+    let [pose] = &laid_out(film, bundles, &[(POSE, Some(CONTROL_STRENGTH))])[..] else {
+        panic!("expected one map");
+    };
+    assert_eq!((pose.width, pose.height), (128, 96));
+}
+
+#[test]
+fn a_bright_picture_steers_a_still_in_process() {
+    in_process(a_bright_picture_steers_a_still);
+}
+
+#[test]
+fn a_bright_picture_steers_a_still_over_json_rpc() {
+    over_json_rpc(a_bright_picture_steers_a_still);
+}
+
 /// Another Endpoint gets the map too, or the Job goes nowhere. A strength that
 /// it can't set rules it out.
 fn a_fallback_keeps_the_map(studio: &mut dyn Studio, bundles: &Path) {
