@@ -898,6 +898,7 @@ mod tests {
     /// A Node that `slow` makes.
     fn film(slow: &Slow) -> DagNode {
         DagNode {
+            voice: None,
             characters: Vec::new(),
             camera: None,
             sound_length: None,

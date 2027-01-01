@@ -220,7 +220,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use studio_core::{
-        BlobHash, FrameRequest, FrameStream, Gain, MediaSpec, MediaWriter, Pan, TrackSound,
+        BlobHash, FrameRequest, FrameStream, Gain, MediaSpec, MediaWriter, Pan, SampleDepth,
+        TrackSound,
     };
     use tempfile::TempDir;
 
@@ -301,7 +302,9 @@ mod tests {
                 layout,
                 ..SoundFormat::PROJECT
             };
-            let mut sink = Writer::new().create_sound(&file, format).unwrap();
+            let mut sink = Writer::new()
+                .create_sound(&file, format, SampleDepth::Float32)
+                .unwrap();
             sink.write(samples).unwrap();
             sink.finish().unwrap();
             file

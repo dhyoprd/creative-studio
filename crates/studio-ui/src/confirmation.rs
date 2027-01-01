@@ -360,6 +360,17 @@ impl Confirmation {
                 }
                 // Every field by name, so that a new one can't go unsaid.
                 RunNeed::MediaConsent { endpoint: _, terms } => media(ui, terms.as_deref()),
+                RunNeed::VoiceConsent { recordings, .. } => {
+                    let of = match recordings.len() {
+                        1 => "a recording",
+                        _ => "recordings",
+                    };
+                    ui.label(format!(
+                        "An Endpoint would get {of} of this Voice, to speak as whoever is heard \
+                         there. You need that person's leave, unless it is you. You are not \
+                         asked again for the same recording, in any project."
+                    ));
+                }
                 RunNeed::Download { manifest, .. } => {
                     ui.label(format!(
                         "From {}. The files stay on this disk, for all your projects, until you \
@@ -554,6 +565,7 @@ fn question(need: &RunNeed, named: &dyn Fn(NodeId) -> String) -> String {
             format!("Pay whatever {} comes to", named(*node))
         }
         RunNeed::MediaConsent { endpoint, .. } => format!("Send my media to {endpoint}"),
+        RunNeed::VoiceConsent { name, .. } => format!("I may use the voice of {name}"),
         RunNeed::Download { manifest, size: of } => {
             format!("Download {} for {}", size(*of), manifest.endpoint)
         }
@@ -660,8 +672,9 @@ fn runs(graph: &NodeGraph, targets: Option<&[NodeId]>, node: NodeId) -> bool {
 mod tests {
     use studio_core::api::Event as ApiEvent;
     use studio_core::{
-        Connection, EditRate, Format, JobRecordId, MissedFallback, ModelId, Node, NodeEditor,
-        NodeTypeId, PortRef, ProjectId, ProviderId, RunId, ShotId, WeightManifest,
+        BlobHash, Connection, EditRate, Format, JobRecordId, MissedFallback, ModelId, Node,
+        NodeEditor, NodeTypeId, PortRef, ProjectId, ProviderId, RunId, ShotId, VoiceId,
+        VoiceRecording, WeightManifest,
     };
 
     use super::*;
@@ -940,6 +953,14 @@ mod tests {
             RunNeed::MediaConsent {
                 endpoint: endpoint.clone(),
                 terms: Some("it is kept for a day".to_owned()),
+            },
+            RunNeed::VoiceConsent {
+                voice: VoiceId(1),
+                name: "Mara".to_owned(),
+                recordings: vec![VoiceRecording {
+                    recording: BlobHash::of(b"mara"),
+                    range: None,
+                }],
             },
             RunNeed::Download {
                 size: manifest.size(),

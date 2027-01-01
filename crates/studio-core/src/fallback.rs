@@ -15,9 +15,10 @@ use crate::camera_fit::CameraForm;
 use crate::character_lock;
 use crate::character_lock::CharacterWish;
 use crate::compile::{CacheKey, DagNode, resolve_fitted};
+use crate::consents::Consent;
 use crate::error::over_budget;
 use crate::exec::{ExecError, Values};
-use crate::fitting::{Wishes, short_side};
+use crate::fitting::{Fitted, Wishes, short_side};
 use crate::graph::{NodeId, NodePin, ParamValue};
 use crate::jobs::{FailureKind, JobFailure};
 use crate::ledger::Spend;
@@ -29,6 +30,7 @@ use crate::providers::{
     Capability, EndpointDescriptor, EndpointId, ModelId, ProviderRegistry, Quote,
 };
 use crate::routing::{Circumstances, Rejection, RejectionReason, Router};
+use crate::speech::{FittedVoice, SpeechWish};
 use crate::writer::WriterClient;
 
 /// How many Endpoints a Node tries in one Run, the compiled one included, so
@@ -63,6 +65,10 @@ pub struct Fallback {
     /// order, if it takes fewer than `chosen`. It is always the first ones.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub references: Option<Vec<u32>>,
+    /// How many sounds of the Node's Voice `ran_on` was sent, if it takes fewer
+    /// than `chosen`. It is always the first ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_references: Option<u32>,
 }
 
 /// An Endpoint that failed a Node's Job, and how.
@@ -348,8 +354,8 @@ pub(crate) trait Host: Send + Sync {
     /// What Routing goes by now. `None` if the engine is gone.
     fn circumstances(&self) -> Option<Circumstances>;
 
-    /// Remembers that `endpoint` may be sent the user's media.
-    fn remember_consent(&self, endpoint: &EndpointId);
+    /// Remembers what the user agreed to.
+    fn remember(&self, given: &Consent);
 }
 
 /// What finds the Nodes of one Run another Endpoint.
@@ -552,7 +558,11 @@ impl<'a> Tries<'a> {
             changed: changed(&self.node.params, &node.params),
             camera: lesser(self.node.camera.as_ref(), quote.fitted.camera.as_ref()),
             references: fewer(&ask.wishes.characters, &quote.fitted.references),
+            voice_references: fewer_sounds(ask.wishes.speech.as_ref(), &quote.fitted),
         };
+        if let (Some(voice), Some(fitted)) = (&mut node.voice, &quote.fitted.voice) {
+            voice.tell(fitted);
+        }
         character_lock::send(&mut node.characters, &quote.fitted.references);
         node.endpoint = Some(endpoint.clone());
         node.cost = Some(quote.cost);
@@ -664,6 +674,16 @@ fn fewer(compiled: &[CharacterWish], sent: &[u32]) -> Option<Vec<u32>> {
     (!all.eq(sent.iter().copied())).then(|| sent.to_vec())
 }
 
+/// How many sounds of the Voice `asked` for are sent as `fitted`, if that isn't
+/// all that was compiled to be.
+fn fewer_sounds(asked: Option<&SpeechWish>, fitted: &Fitted) -> Option<u32> {
+    let all = asked?.voice.as_ref()?.references;
+    match fitted.voice {
+        Some(FittedVoice::References(sent)) if sent < all => Some(sent),
+        _ => None,
+    }
+}
+
 fn in_order(tried: &[FailedTry]) -> String {
     let tried: Vec<String> = tried.iter().map(ToString::to_string).collect();
     tried.join(", then ")
@@ -700,6 +720,7 @@ pub(crate) mod tests {
     /// is another, because `a` was down.
     pub(crate) fn to(ran_on: &str, other_model: Option<&str>) -> Fallback {
         Fallback {
+            voice_references: None,
             camera: None,
             references: None,
             chosen: EndpointId("a".to_owned()),

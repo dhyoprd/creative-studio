@@ -19,14 +19,17 @@ use crate::fallback::{Attempt, Fallback};
 use crate::fitting::seconds;
 use crate::graph::ParamValue;
 use crate::job_layer::JobOrder;
-use crate::jobs::{CharacterImages, FailureKind, JobId, JobPhase, JobRequest};
-use crate::media::{Frame, FrameRequest, MediaKind, MediaSpec, SampleStream, SoundFormat};
+use crate::jobs::{CharacterImages, FailureKind, JobId, JobPhase, JobRequest, VoiceSource};
+use crate::media::{
+    Frame, FrameRequest, MediaKind, MediaSpec, SampleDepth, SampleStream, SoundFormat,
+};
 use crate::node_types::{PortDecl, PortType};
 use crate::poses::PoseTrack;
 use crate::preview::FrameStreamId;
 use crate::pricing::Estimate;
 use crate::providers::EndpointId;
 use crate::run::{NodeEnv, RunId};
+use crate::speech::{DagVoiceReference, ToldVoice};
 use crate::time::Rational;
 
 /// Media by reference (ADR-0015): bytes kept as a blob of the project's
@@ -160,6 +163,13 @@ pub trait Executor: Send + Sync {
         let _ = (params, sounds);
         Ok(None)
     }
+
+    /// The text that a Node with these `params` puts out, for compile to know
+    /// before it runs. `None` if that can't be told yet, or it puts out none.
+    fn text(&self, params: &BTreeMap<String, ParamValue>) -> Option<String> {
+        let _ = params;
+        None
+    }
 }
 
 /// How long the sound on each audio input that something feeds is, in
@@ -262,6 +272,25 @@ impl ExecCtx<'_> {
         shown.collect()
     }
 
+    /// The Voice compile resolved for the Node, as its Endpoint is told it. A
+    /// reference with a range is cut out as 16-bit WAV, and one without is as
+    /// it is.
+    pub fn voice(&self) -> Result<VoiceSource, ExecError> {
+        let voice = self.node.voice.as_ref();
+        let voice = voice.ok_or_else(|| ExecError::failed("the Node has no Voice"))?;
+        let sound = |sent: &DagVoiceReference| match sent.range {
+            Some(range) => self.env.excerpt(&sent.media, range, self.supervisor),
+            None => Ok(sent.media.clone()),
+        };
+        match &voice.told {
+            ToldVoice::Bound { bound_to } => Ok(VoiceSource::Id(bound_to.voice_id.clone())),
+            ToldVoice::References { sent, .. } => {
+                let sounds = sent.iter().map(sound).collect::<Result<_, _>>()?;
+                Ok(VoiceSource::References(sounds))
+            }
+        }
+    }
+
     /// The Control Maps on the Node's `inputs`, each as strong as compile
     /// resolved and scaled to the frame size it resolved. A video is cut to
     /// the length compile resolved, and one that is shorter is an error.
@@ -344,7 +373,10 @@ impl ExecCtx<'_> {
         format: SoundFormat,
         fill: impl FnMut(&mut [f32]) -> Result<usize, ExecError>,
     ) -> Result<MediaRef, ExecError> {
-        self.env.sound_io().make(self.supervisor, format, fill)
+        let exactly = SampleDepth::Float32;
+        self.env
+            .sound_io()
+            .make(self.supervisor, format, exactly, fill)
     }
 
     /// Submits `request` to the Node's routed Endpoint and blocks this

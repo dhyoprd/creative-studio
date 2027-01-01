@@ -25,10 +25,12 @@ use crate::cache::{NodeCache, Tier};
 use crate::character::Crop;
 use crate::character_lock::{self, TakeCharacter};
 use crate::compile::{CacheKey, DagNode, ExecutionDag, RunPlan};
+use crate::consents::Consent;
 use crate::control_map;
 use crate::crop;
 use crate::error::Error;
 use crate::events::EventBus;
+use crate::excerpt;
 use crate::exec::{ExecCtx, ExecError, MediaRef, Supervisor, Value, Values};
 use crate::fallback::{
     Asks, Attempt, Cause, Fallback, Fallbacks, JobError, NodeFailure, NodeOutputs, StandIn,
@@ -57,7 +59,7 @@ use crate::routing::RejectionReason;
 use crate::services::Services;
 use crate::sound_io::SoundIo;
 use crate::sounds::measure_values;
-use crate::time::Rational;
+use crate::time::{Rational, TimeRange};
 use crate::writer::{OwnerLedger, WriterClient};
 
 /// A Run's id, unique within the engine session.
@@ -492,12 +494,9 @@ impl NodeEnv {
                 Refusal::Unreadable(_) | Refusal::Forgotten(_) => error.into(),
             }
         })?;
-        if let (Some(standby), Some(endpoint)) = (&self.standby, &node.endpoint)
-            && node.takes_user_media
-            && !endpoint.local
-        {
+        if let Some(standby) = &self.standby {
             // A stand-in was agreed to before anybody knew it would be used.
-            standby.host.remember_consent(&endpoint.id);
+            standby.host.remember(&Consent::needed_for(node));
         }
         Ok(())
     }
@@ -561,6 +560,19 @@ impl NodeEnv {
     pub(crate) fn cut_out(&self, still: &MediaRef, crop: Crop) -> Result<MediaRef, ExecError> {
         self.once(crop::key(&still.blob, crop), || {
             crop::cut_out(&self.home.blobs, &*self.reader, &*self.writer, still, crop)
+        })
+    }
+
+    /// Cuts `range` out of `sound`, or finds it as it was cut before. Stops
+    /// between blocks once the `supervisor` is cancelled.
+    pub(crate) fn excerpt(
+        &self,
+        sound: &MediaRef,
+        range: TimeRange,
+        supervisor: &dyn Supervisor,
+    ) -> Result<MediaRef, ExecError> {
+        self.once(excerpt::key(&sound.blob, range), || {
+            excerpt::cut_out(&self.sound_io(), supervisor, sound, range)
         })
     }
 
@@ -939,7 +951,7 @@ struct Coordinator {
     cache: Arc<NodeCache>,
     writer: WriterClient,
     inbox: Receiver<Message>,
-    /// Given to the executions this Run listens to.
+    /// Consent to the executions this Run listens to.
     outbox: Sender<Message>,
     /// Set once this Run is to stop. Shared with those executions.
     stopped: StopFlag,

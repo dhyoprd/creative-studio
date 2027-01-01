@@ -8,7 +8,8 @@
 //! knows Camera Moves by name, one that takes Characters and one that makes
 //! nothing without any. The others take a camera in words. With
 //! [`TestProviderConfig::faces`] it finds [`MadeUpFace`]s and embeds them, and
-//! with [`TestProviderConfig::sounds`] it makes [`Tone`]s for sound effects. With
+//! with [`TestProviderConfig::sounds`] it makes [`Tone`]s for sound effects and
+//! speech, which says whose it is, as [`SpokenStamp::read`] reads it. With
 //! [`TestProviderConfig::cloud`] they all pass for cloud ones.
 //!
 //! A Job writes the [`Frames`] of its request, and of its inputs if it has
@@ -47,7 +48,8 @@ use studio_core::{
     JobWorkspace, Limits, MediaError, MediaKind, MediaReader, MediaRef, Millionths, ModelId,
     MoveDirection, OutputRights, PixelFormat, Price, PriceUnit, Provider, ProviderError,
     ProviderFuture, ProviderId, Rational, RequestPart, Resolution, ResolutionPrice, SamePerson,
-    Similarity, StrengthRange, UsageTerms, Usd, Value,
+    Similarity, SoundFormat, SpeechLimits, StrengthRange, UsageTerms, Usd, Value, VoiceSet,
+    VoiceSource,
 };
 
 pub use faces::{MadeUpFace, embedding_of};
@@ -55,7 +57,8 @@ pub use frames::{
     CameraStamp, Frames, InputStamp, MIN_SIDE, Stamp, read_camera_stamp, read_input_stamp,
     read_stamp,
 };
-pub use tones::{LEVEL as TONE_LEVEL, Tone};
+use tones::Tones;
+pub use tones::{LEVEL as TONE_LEVEL, SpokenStamp, Tone};
 
 use crate::{TestProviderConfig, camera, characters};
 
@@ -118,6 +121,20 @@ pub const FACE_DETECTION_ENDPOINT: &str = "test/face-detection";
 pub const FACE_EMBEDDING_ENDPOINT: &str = "test/face-embedding";
 /// Its Endpoint for `Capability::TextToSoundEffect`, which makes a [`Tone`].
 pub const SOUND_EFFECT_ENDPOINT: &str = "test/text-to-sound-effect";
+/// An Endpoint that speaks by up to [`SPEECH_REFERENCES`] sounds of a Voice,
+/// for `Capability::TextToSpeech`.
+pub const SPEECH_ENDPOINT: &str = "test/text-to-speech";
+/// The most sounds of a Voice that [`SPEECH_ENDPOINT`] takes.
+pub const SPEECH_REFERENCES: u32 = 2;
+/// An Endpoint that speaks only in voices of its own, English or Spanish, up to
+/// [`LONGEST_TEXT`], for $0.10 per 1,000 characters. Whatever id a voice has,
+/// it knows it.
+pub const VOICES_ENDPOINT: &str = "test/voices";
+/// The most characters that [`VOICES_ENDPOINT`] says at once.
+pub const LONGEST_TEXT: u32 = 200;
+/// An Endpoint of [`OTHER_MODEL`] with the same set of voices as
+/// [`VOICES_ENDPOINT`].
+pub const OTHER_MODEL_VOICES_ENDPOINT: &str = "test/other-model-voices";
 /// How alike two of [`MadeUpFace`]s are if they are one person's.
 pub const SAME_PERSON: SamePerson = SamePerson {
     likely: Similarity::from_millionths(400_000).expect("in range"),
@@ -251,7 +268,8 @@ fn prompt(request: &JobRequest) -> &str {
         JobRequest::TextToVideo { prompt, .. }
         | JobRequest::TextToImage { prompt, .. }
         | JobRequest::ImageToVideo { prompt, .. }
-        | JobRequest::TextToSoundEffect { prompt, .. } => prompt,
+        | JobRequest::TextToSoundEffect { prompt, .. }
+        | JobRequest::TextToSpeech { text: prompt, .. } => prompt,
         // It has none.
         JobRequest::DepthEstimation { .. }
         | JobRequest::FaceDetection { .. }
@@ -351,7 +369,10 @@ impl TestProvider {
         }
         let (request, named) = &as_taken(&ours, request);
         match request.capability() {
-            Capability::TextToSoundEffect => drop(Tone::new(request)?),
+            _ if makes_sound(request) => {
+                can_say(&ours, request)?;
+                drop(Tones::new(request, None)?);
+            }
             _ if analyses(request) => {}
             _ => drop(Frames::new(request)?),
         }
@@ -525,7 +546,7 @@ async fn upload(workspace: JobWorkspace) -> Result<u64, ProviderError> {
 }
 
 /// Folds `input` into `digest`: its bytes, which must be the media it says
-/// it is, and its first Frame.
+/// it is, and its first Frame if it has a picture.
 fn read(input: &JobInput, reader: &dyn MediaReader, digest: u64) -> Result<u64, String> {
     let blob = input.media.blob;
     let bytes = std::fs::read(&input.file)
@@ -533,12 +554,24 @@ fn read(input: &JobInput, reader: &dyn MediaReader, digest: u64) -> Result<u64, 
     if BlobHash::of(&bytes) != blob {
         return Err(format!("the input {blob} holds other bytes"));
     }
+    let digest = frames::fold(digest, &bytes);
+    if input.media.kind() == MediaKind::Audio {
+        let samples = &mut [0.0; 2 * 1024];
+        let read = reader
+            .open_sound(&input.file, SoundFormat::PROJECT)
+            .and_then(|mut sound| sound.read(samples))
+            .map_err(|error| format!("the input {blob} can't be decoded: {error}"))?;
+        return match read {
+            0 => Err(format!("the input {blob} has no sound")),
+            _ => Ok(digest),
+        };
+    }
     let frame = reader
         .open(&input.file, FrameRequest::new(PixelFormat::Rgb8))
         .and_then(|mut frames| frames.next_frame())
         .map_err(|error| format!("the input {blob} can't be decoded: {error}"))?
         .ok_or_else(|| format!("the input {blob} has no frames"))?;
-    Ok(frames::fold(frames::fold(digest, &bytes), &frame.data))
+    Ok(frames::fold(digest, &frame.data))
 }
 
 /// Whether `request` asks what is in media, and not for any.
@@ -547,6 +580,30 @@ fn analyses(request: &JobRequest) -> bool {
         request.capability(),
         Capability::FaceDetection | Capability::FaceEmbedding
     )
+}
+
+fn makes_sound(request: &JobRequest) -> bool {
+    matches!(
+        request.capability(),
+        Capability::TextToSoundEffect | Capability::TextToSpeech
+    )
+}
+
+/// Whether `endpoint` takes what `request` tells it of a Voice.
+fn can_say(endpoint: &EndpointDescriptor, request: &JobRequest) -> Result<(), ProviderError> {
+    let JobRequest::TextToSpeech { voice, .. } = request else {
+        return Ok(());
+    };
+    let limits = &endpoint.limits.speech;
+    let takes = match voice {
+        VoiceSource::Id(_) => limits.own_voices.is_some(),
+        VoiceSource::References(sounds) => (1..=limits.references as usize).contains(&sounds.len()),
+    };
+    takes
+        .then_some(())
+        .ok_or_else(|| ProviderError::Unsupported {
+            reason: format!("{} doesn't take a Voice that way", endpoint.id),
+        })
 }
 
 /// What the Job finds in its one input.
@@ -575,14 +632,14 @@ fn write(job: &Job, workspace: &JobWorkspace, file: PathBuf) -> JobStatus {
     if analyses(request) {
         return analyse(request, workspace);
     }
-    if request.capability() == Capability::TextToSoundEffect {
-        let tone = match Tone::new(request) {
-            Ok(tone) => tone,
+    if makes_sound(request) {
+        let tones = match Tones::new(request, *digest) {
+            Ok(tones) => tones,
             Err(error) => return JobStatus::Failed(JobFailure::other(error.to_string())),
         };
         workspace.phases.enter(JobPhase::Saving);
         let file = file.with_extension("wav");
-        return match tone.write(&file, &*workspace.media_writer) {
+        return match tones.write(&file, &*workspace.media_writer) {
             Ok(()) => JobStatus::Succeeded {
                 outputs: vec![JobOutput::File(file)],
             },
@@ -813,6 +870,55 @@ fn steered() -> [EndpointDescriptor; 6] {
     ]
 }
 
+/// The Endpoints that speak, without the one of another Model.
+fn speaking() -> [EndpointDescriptor; 2] {
+    let limited = |id, speech| EndpointDescriptor {
+        limits: Limits {
+            speech,
+            ..Limits::default()
+        },
+        ..endpoint(id, Capability::TextToSpeech)
+    };
+    let by_reference = SpeechLimits {
+        references: SPEECH_REFERENCES,
+        ..SpeechLimits::default()
+    };
+    let in_own_voices = SpeechLimits {
+        languages: ["en", "es"].map(str::to_owned).into(),
+        longest_text: Some(LONGEST_TEXT),
+        ..own_voices()
+    };
+    let price = Price::new(
+        Usd::from_cents(10),
+        PriceUnit::ThousandCharacters,
+        PRICED_ON,
+    );
+    [
+        limited(SPEECH_ENDPOINT, by_reference),
+        EndpointDescriptor {
+            price: Some(price),
+            ..limited(VOICES_ENDPOINT, in_own_voices)
+        },
+    ]
+}
+
+/// What an Endpoint takes that speaks in the test Provider's own voices.
+fn own_voices() -> SpeechLimits {
+    SpeechLimits {
+        own_voices: Some(VoiceSet::default()),
+        ..SpeechLimits::default()
+    }
+}
+
+/// `endpoint` with [`OTHER_MODEL`], for two cents a Job.
+fn of_other_model(endpoint: EndpointDescriptor) -> EndpointDescriptor {
+    EndpointDescriptor {
+        model: ModelId(OTHER_MODEL.to_owned()),
+        price: Some(Price::new(Usd::from_cents(2), PriceUnit::Job, PRICED_ON)),
+        ..endpoint
+    }
+}
+
 impl Provider for TestProvider {
     fn id(&self) -> ProviderId {
         ProviderId(PROVIDER.to_owned())
@@ -828,11 +934,8 @@ impl Provider for TestProvider {
             endpoints.extend(metered());
         }
         if self.config.other_model {
-            endpoints.push(EndpointDescriptor {
-                model: ModelId(OTHER_MODEL.to_owned()),
-                price: Some(Price::new(Usd::from_cents(2), PriceUnit::Job, PRICED_ON)),
-                ..endpoint(OTHER_MODEL_ENDPOINT, Capability::TextToVideo)
-            });
+            let video = endpoint(OTHER_MODEL_ENDPOINT, Capability::TextToVideo);
+            endpoints.push(of_other_model(video));
         }
         if self.config.steered {
             endpoints.extend(steered());
@@ -856,6 +959,12 @@ impl Provider for TestProvider {
                 SOUND_EFFECT_ENDPOINT,
                 Capability::TextToSoundEffect,
             ));
+            endpoints.extend(speaking());
+        }
+        if self.config.sounds && self.config.other_model {
+            let mut speech = endpoint(OTHER_MODEL_VOICES_ENDPOINT, Capability::TextToSpeech);
+            speech.limits.speech = own_voices();
+            endpoints.push(of_other_model(speech));
         }
         for endpoint in &mut endpoints {
             endpoint.local = !self.config.cloud;

@@ -35,7 +35,12 @@ use crate::routing::{
     Circumstances, EndpointChoice, ModelChoice, Rejection, RejectionReason, Routed, Router,
     RoutingError,
 };
-use crate::time::Rational;
+use crate::speech::{
+    DagVoice, DagVoiceReference, SpeechWish, ToldVoice, VoiceChoice, VoiceOnOffer, spoken_language,
+    text_length,
+};
+use crate::time::{Rational, TimeRange};
+use crate::voice::{ProviderVoice, VoiceId};
 use crate::weights::size_in_words;
 
 /// The resolved param compile gives each generation Node: the frame size its
@@ -61,6 +66,12 @@ pub const CAMERA_FIT_PARAM: &str = "camera_fit";
 /// are to be recognisable in what it makes, in order. Compile resolves it to
 /// the Node's [`DagNode::characters`].
 pub const CHARACTERS_PARAM: &str = "characters";
+/// The param with which a Node that speaks names a Voice, or a Character whose
+/// Voice it uses. Compile resolves it to the Node's [`DagNode::voice`].
+pub const VOICE_PARAM: &str = "voice";
+/// The param with the language that a Node speaks, as a tag such as `en`. Blank
+/// leaves it to the Model.
+pub const LANGUAGE_PARAM: &str = "language";
 /// The resolved param compile gives each generation Node that makes video:
 /// the Edit Rate.
 pub const EDIT_RATE_PARAM: &str = "edit_rate";
@@ -203,6 +214,10 @@ pub struct DagNode {
     /// with the references its Endpoint is sent and those it isn't.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub characters: Vec<DagCharacter>,
+    /// The Voice it speaks in as of compile, with what its Endpoint is told
+    /// of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<DagVoice>,
     /// Whether it works from the user's media: images, video or audio they
     /// imported, or that was made from such. If its Endpoint isn't on this
     /// machine, running it sends that there. Text isn't media, whatever it
@@ -249,6 +264,13 @@ impl DagNode {
     ) -> CacheKey {
         /// An image of a Character, and the part of it that is sent.
         type Shown<'a> = (&'a BlobHash, Option<&'a Crop>);
+        /// What an Endpoint is told of a Voice.
+        #[derive(Serialize)]
+        #[serde(rename_all = "snake_case")]
+        enum Told<'a> {
+            Bound(&'a ProviderVoice),
+            References(Vec<(&'a BlobHash, Option<&'a TimeRange>)>),
+        }
         /// What the key hashes, in a stable serde form.
         #[derive(Serialize)]
         struct Keyed<'a> {
@@ -268,6 +290,9 @@ impl DagNode {
             /// which is all an Endpoint learns of it.
             #[serde(skip_serializing_if = "Vec::is_empty")]
             characters: Vec<(&'a str, Vec<Shown<'a>>)>,
+            /// A Voice counts by what is told of it, and its name isn't.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            voice: Option<Told<'a>>,
         }
         let is_unused = |name: &String, value: &ParamValue| {
             node_type.is_some_and(|node_type| {
@@ -281,7 +306,11 @@ impl DagNode {
                 .params
                 .iter()
                 .filter(|(_, value)| {
-                    !matches!(value, ParamValue::Asset(_) | ParamValue::Characters(_))
+                    // Ids, which stand for what is keyed below.
+                    !matches!(
+                        value,
+                        ParamValue::Asset(_) | ParamValue::Characters(_) | ParamValue::Voice(_)
+                    )
                 })
                 .filter(|(name, value)| !is_unused(name, value))
                 .map(|(name, value)| (name.as_str(), value))
@@ -317,6 +346,14 @@ impl DagNode {
                     (character.name.as_str(), images.collect())
                 })
                 .collect(),
+            voice: self.voice.as_ref().map(|voice| match &voice.told {
+                ToldVoice::Bound { bound_to } => Told::Bound(bound_to),
+                ToldVoice::References { sent, .. } => {
+                    let sent = sent.iter();
+                    let sounds = sent.map(|sent| (&sent.media.blob, sent.range.as_ref()));
+                    Told::References(sounds.collect())
+                }
+            }),
         };
         let bytes = serde_json::to_vec(&keyed).expect("the keyed fields always serialise");
         CacheKey(BlobHash::of(&bytes))
@@ -385,6 +422,18 @@ pub enum CompileWarning {
         sent: u32,
         left_out: u32,
     },
+    /// The Endpoint takes fewer sounds than this Voice has. It is sent the
+    /// first `sent` of them, and not the `left_out` after those.
+    VoiceReferencesLeftOut {
+        voice: VoiceId,
+        name: String,
+        sent: u32,
+        left_out: u32,
+    },
+    /// The Voice is bound to a Provider's voice, and the Endpoint can't speak
+    /// in that. It goes by the sounds of it, and may sound unlike the lines
+    /// that are spoken as it is bound.
+    VoiceNotAsBound { voice: VoiceId, name: String },
 }
 
 /// That `provider` lists more than was known, for a Job that would cost
@@ -450,6 +499,21 @@ impl fmt::Display for CompileWarning {
                 f,
                 "the Endpoint takes only the first {sent} of the images of {name}: \
                  {left_out} left out"
+            ),
+            CompileWarning::VoiceReferencesLeftOut {
+                name,
+                sent,
+                left_out,
+                ..
+            } => write!(
+                f,
+                "the Endpoint takes only the first {sent} of the sounds of the Voice {name}: \
+                 {left_out} left out"
+            ),
+            CompileWarning::VoiceNotAsBound { name, .. } => write!(
+                f,
+                "the Endpoint goes by the sounds of the Voice {name} and not by the voice it is \
+                 bound to, so it may sound unlike it does elsewhere"
             ),
             CompileWarning::PriceInDoubt {
                 provider,
@@ -569,6 +633,31 @@ pub enum CompileError {
         character: CharacterId,
         name: String,
     },
+    /// A Node that speaks names neither a Voice nor a Character.
+    #[error("Node {node} has nobody to speak: choose a Voice or a Character")]
+    NoVoiceChosen { node: NodeId },
+    /// A Node speaks in a Voice the project doesn't have, such as one that was
+    /// deleted.
+    #[error("Node {node} speaks in Voice {voice}, which does not exist")]
+    UnknownVoice { node: NodeId, voice: VoiceId },
+    /// A Node speaks in the Voice of a Character that has none.
+    #[error("Node {node} speaks as the Character {name}, which has no Voice")]
+    CharacterWithoutVoice {
+        node: NodeId,
+        character: CharacterId,
+        name: String,
+    },
+    /// A Node speaks in a Voice that no Endpoint could speak in: it has at most
+    /// a description.
+    #[error(
+        "Node {node} speaks in the Voice {name}, which nothing says the sound of: choose a \
+         ready-made voice for it or add a recording"
+    )]
+    VoiceWithoutSound {
+        node: NodeId,
+        voice: VoiceId,
+        name: String,
+    },
     /// A video on one of a Node's Control Map inputs ends before the video it
     /// is to steer does.
     #[error("the {kind} map of Node {node} is {}, and the video it is to steer is {}", seconds(*given), seconds(*asked))]
@@ -683,6 +772,10 @@ impl CompileError {
             | CompileError::UnknownAsset { node, .. }
             | CompileError::UnknownCharacter { node, .. }
             | CompileError::CharacterWithoutReferences { node, .. }
+            | CompileError::NoVoiceChosen { node }
+            | CompileError::UnknownVoice { node, .. }
+            | CompileError::CharacterWithoutVoice { node, .. }
+            | CompileError::VoiceWithoutSound { node, .. }
             | CompileError::ControlTooShort { node, .. }
             | CompileError::NoEligibleEndpoint { node, .. }
             | CompileError::UnknownEndpoint { node, .. }
@@ -874,7 +967,8 @@ pub(crate) fn choices(
     let inputs = compiler.inputs(asking, node_type);
     let params = compiler.params(asking, node_type, &inputs);
     let characters = compiler.characters(node, &params);
-    let wishes = compiler.wishes(capability, &params, &inputs, &characters);
+    let voice = compiler.voice(node, &params);
+    let wishes = compiler.wishes(capability, &params, &inputs, &characters, voice.as_ref());
     Ok(compiler.router.choices(capability, &wishes))
 }
 
@@ -896,6 +990,8 @@ struct Compiler<'a> {
     /// What is known of the sound that each Node so far makes. That of a
     /// video has a length of its own.
     sounds: BTreeMap<NodeId, KnownSound>,
+    /// The text that each Node so far puts out, where that is known.
+    texts: BTreeMap<NodeId, String>,
     /// The Nodes so far whose outputs derive from the user's media.
     user_media: BTreeSet<NodeId>,
     /// What each Node so far asked Routing for.
@@ -948,6 +1044,7 @@ impl<'a> Compiler<'a> {
             },
             made: BTreeMap::new(),
             sounds: BTreeMap::new(),
+            texts: BTreeMap::new(),
             user_media: BTreeSet::new(),
             asks: Asks::default(),
             errors: Vec::new(),
@@ -997,6 +1094,8 @@ impl<'a> Compiler<'a> {
         }
         let heard = self.heard(node.id, node_type, &inputs);
         let mut characters = self.characters(node.id, &params);
+        let offered = self.voice(node.id, &params);
+        let mut voice = None;
         let derived = |input: &&DagInput| self.user_media.contains(&input.from.node);
         let is_media = |input: &DagInput| {
             let port = node_type.input(&input.port);
@@ -1008,14 +1107,27 @@ impl<'a> Compiler<'a> {
         let (mut warnings, mut rejected) = (Vec::new(), Vec::new());
         let mut wished = None;
         if let Some(capability) = node_type.capability {
-            let mut wishes = self.wishes(capability, &params, &inputs, &characters);
+            let mut wishes =
+                self.wishes(capability, &params, &inputs, &characters, offered.as_ref());
             self.check_lengths(node.id, &mut wishes);
+            if capability == Capability::TextToSpeech {
+                self.check_text(node.id, &inputs);
+                // As it is sent, so that the key tells no two apart that
+                // aren't.
+                let language = spoken_language(&params).unwrap_or_default().to_owned();
+                params.insert(LANGUAGE_PARAM.to_owned(), ParamValue::Text(language));
+            }
             wished = Some((capability, wishes));
         }
         if let Some((capability, wishes)) = wished
             && let Some(routed) = self.route(node, capability, &wishes)
         {
             character_lock::send(&mut characters, &routed.quote.fitted.references);
+            let fitted = routed.quote.fitted.voice.as_ref();
+            let told = offered.zip(fitted);
+            let told = told.map(|(offered, fitted)| offered.told(fitted));
+            let (told, of_voice) = told.unzip();
+            voice = told;
             self.ask(node, capability, wishes, &routed.quote, &inputs);
             self.made.insert(node.id, routed.quote.made);
             self.resolve(capability, &routed.quote.fitted, &mut params);
@@ -1023,10 +1135,13 @@ impl<'a> Compiler<'a> {
             cost = Some(routed.quote.cost);
             camera = routed.quote.fitted.camera;
             warnings = routed.quote.fitted.warnings;
+            warnings.extend(of_voice.into_iter().flatten());
             warnings.extend(routed.warnings);
             rejected = routed.rejected;
         }
         if let Some(executor) = self.node_types.executor(&node.node_type) {
+            let text = executor.text(&params);
+            self.texts.extend(text.map(|text| (node.id, text)));
             match executor.sound_length(&params, &heard) {
                 Ok(Some(length)) => {
                     self.sounds.insert(node.id, KnownSound::Lasts(length));
@@ -1040,7 +1155,7 @@ impl<'a> Compiler<'a> {
                 }),
             }
         }
-        if self.names_user_media(&params, &characters) {
+        if self.names_user_media(&params, &characters, voice.as_ref()) {
             (takes_user_media, makes_user_media) = (true, true);
         }
         if makes_user_media {
@@ -1067,6 +1182,7 @@ impl<'a> Compiler<'a> {
             cost,
             camera,
             characters,
+            voice,
             takes_user_media,
             makes_user_media,
             warnings,
@@ -1200,7 +1316,8 @@ impl<'a> Compiler<'a> {
     /// Notes what `node` asked for with `wishes` and got a `quote` for, and
     /// that the Nodes that feed its `inputs` settled that, as far as they did.
     /// Its key covers the images of its Characters that are sent and no
-    /// others, so another Endpoint is asked with those alone.
+    /// others, and only what is told of its Voice, so another Endpoint is asked
+    /// with those alone.
     fn ask(
         &mut self,
         node: &Node,
@@ -1211,6 +1328,13 @@ impl<'a> Compiler<'a> {
     ) {
         for (wish, &sent) in wishes.characters.iter_mut().zip(&quote.fitted.references) {
             wish.images = wish.images.map(|_| sent);
+        }
+        let voice = wishes
+            .speech
+            .as_mut()
+            .and_then(|speech| speech.voice.as_mut());
+        if let Some((wish, chosen)) = voice.zip(quote.fitted.voice.as_ref()) {
+            wish.settle(chosen);
         }
         let source = wishes.source;
         let is_as_large = wishes.frame_size.is_none() && source.frame_size.is_some();
@@ -1250,6 +1374,7 @@ impl<'a> Compiler<'a> {
             Capability::TextToVideo | Capability::ImageToVideo => Some(self.project.edit_rate),
             Capability::TextToImage
             | Capability::TextToSoundEffect
+            | Capability::TextToSpeech
             | Capability::DepthEstimation
             | Capability::FaceDetection
             | Capability::FaceEmbedding
@@ -1260,13 +1385,15 @@ impl<'a> Compiler<'a> {
     }
 
     /// What a Node that asks for `capability` wants of its Endpoint, by its
-    /// `params`, by what feeds its `inputs` and by its `characters`.
+    /// `params`, by what feeds its `inputs`, by its `characters` and by its
+    /// `voice`.
     fn wishes(
         &self,
         capability: Capability,
         params: &BTreeMap<String, ParamValue>,
         inputs: &[DagInput],
         characters: &[DagCharacter],
+        voice: Option<&VoiceOnOffer>,
     ) -> Wishes {
         let is_a_map = |input: &&DagInput| ControlKind::of_input(&input.port).is_some();
         let (maps, others): (Vec<_>, Vec<_>) = inputs.iter().partition(is_a_map);
@@ -1306,6 +1433,7 @@ impl<'a> Compiler<'a> {
             frame_size: picture.and_then(|(_, made)| made.frame_size),
             duration: lengths.and_then(|lengths| lengths.into_iter().max()),
             frames: media.iter().filter_map(|(_, made)| made.frames).max(),
+            text_length: self.text(inputs).map(text_length),
         };
         let duration = match params.get(DURATION_PARAM) {
             Some(ParamValue::Rational(duration)) => Some(*duration),
@@ -1336,6 +1464,30 @@ impl<'a> Compiler<'a> {
             characters: characters.iter().map(DagCharacter::wish).collect(),
             first_image: capability == Capability::ImageToVideo,
             controls: controls.collect(),
+            speech: (capability == Capability::TextToSpeech).then(|| SpeechWish {
+                voice: voice.map(VoiceOnOffer::wish),
+                language: spoken_language(params).map(str::to_owned),
+            }),
+        }
+    }
+
+    /// The text on the first of `inputs` that is given one, where that is
+    /// known.
+    fn text(&self, inputs: &[DagInput]) -> Option<&str> {
+        let mut texts = inputs
+            .iter()
+            .filter(|input| self.output_type(&input.from) == Some(PortType::Text));
+        self.texts.get(&texts.next()?.from.node).map(String::as_str)
+    }
+
+    /// Records that the text on the `inputs` of `node`, which is to speak it,
+    /// has no words.
+    fn check_text(&mut self, node: NodeId, inputs: &[DagInput]) {
+        if self.text(inputs).is_some_and(|text| text.trim().is_empty()) {
+            self.errors.push(CompileError::NothingToHear {
+                node,
+                reason: "has no text to speak".to_owned(),
+            });
         }
     }
 
@@ -1373,18 +1525,24 @@ impl<'a> Compiler<'a> {
     }
 
     /// Whether an Asset param, or a reference that is sent of one of its
-    /// `characters`, names an Asset that is the user's media.
+    /// `characters` or of its `voice`, names an Asset that is the user's media.
     fn names_user_media(
         &self,
         params: &BTreeMap<String, ParamValue>,
         characters: &[DagCharacter],
+        voice: Option<&DagVoice>,
     ) -> bool {
         let assets = params.values().filter_map(|value| match value {
             ParamValue::Asset(asset) => Some(*asset),
             _ => None,
         });
         let sent = characters.iter().flat_map(|character| &character.sent);
-        let named: BTreeSet<AssetId> = assets.chain(sent.map(|sent| sent.asset)).collect();
+        let shown = sent.map(|sent| sent.asset);
+        let heard = voice
+            .into_iter()
+            .flat_map(DagVoice::sent)
+            .map(|sent| sent.asset);
+        let named: BTreeSet<AssetId> = assets.chain(shown).chain(heard).collect();
         let mut theirs = self.project.assets.iter().filter(|asset| asset.user_media);
         theirs.any(|asset| named.contains(&asset.id))
     }
@@ -1448,6 +1606,69 @@ impl<'a> Compiler<'a> {
         shown.unwrap_or_else(|error| {
             self.errors.push(error);
             Vec::new()
+        })
+    }
+
+    /// The Voice that the `voice` param of `node` comes to, with all there is
+    /// to tell an Endpoint. `None` if it has no such param, or something is
+    /// wrong with it, which is recorded.
+    fn voice(
+        &mut self,
+        node: NodeId,
+        params: &BTreeMap<String, ParamValue>,
+    ) -> Option<VoiceOnOffer> {
+        let Some(ParamValue::Voice(choice)) = params.get(VOICE_PARAM) else {
+            return None;
+        };
+        let offered = self.chosen_voice(node, *choice);
+        offered.map_err(|error| self.errors.push(error)).ok()
+    }
+
+    fn chosen_voice(
+        &self,
+        node: NodeId,
+        choice: Option<VoiceChoice>,
+    ) -> Result<VoiceOnOffer, CompileError> {
+        let (voice, character) = match choice.ok_or(CompileError::NoVoiceChosen { node })? {
+            VoiceChoice::Voice(voice) => (voice, None),
+            VoiceChoice::Character(character) => {
+                let found = self.project.characters.iter().find(|c| c.id == character);
+                let found = found.ok_or(CompileError::UnknownCharacter { node, character })?;
+                let voice = found
+                    .voice
+                    .ok_or_else(|| CompileError::CharacterWithoutVoice {
+                        node,
+                        character,
+                        name: found.name.clone(),
+                    })?;
+                (voice, Some(character))
+            }
+        };
+        let found = self.project.voice(voice);
+        let found = found.map_err(|_| CompileError::UnknownVoice { node, voice })?;
+        if found.bindings.is_empty() && found.references.is_empty() {
+            return Err(CompileError::VoiceWithoutSound {
+                node,
+                voice,
+                name: found.name.clone(),
+            });
+        }
+        let references = found.references.iter().map(|reference| {
+            let (asset, range) = (reference.asset, reference.range);
+            let media = self.media(asset);
+            let media = media.ok_or(CompileError::UnknownAsset { node, asset })?;
+            Ok(DagVoiceReference {
+                asset,
+                range,
+                media,
+            })
+        });
+        Ok(VoiceOnOffer {
+            voice,
+            name: found.name.clone(),
+            character,
+            bindings: found.bindings.iter().map(|b| b.voice.clone()).collect(),
+            references: references.collect::<Result<_, _>>()?,
         })
     }
 
@@ -1545,7 +1766,7 @@ fn asked_size(project: &Project, capability: Capability) -> Option<Format> {
         Capability::TextToVideo | Capability::TextToImage | Capability::ImageToVideo => {
             Some(project.primary_format)
         }
-        Capability::TextToSoundEffect => None,
+        Capability::TextToSoundEffect | Capability::TextToSpeech => None,
         // As large as the media it is of.
         Capability::DepthEstimation => None,
         // They make no picture.
@@ -1790,6 +2011,7 @@ mod tests {
     use crate::character::CharacterReference;
     use crate::character_lock::CharacterLimits;
     use crate::date::Date;
+    use crate::exec::{ExecCtx, ExecError, Executor, Values};
     use crate::fitting::{Durations, Limits};
     use crate::graph::Connection;
     use crate::media::{AudioSpec, ImageSpec, MediaSpec, VideoSpec};
@@ -1802,8 +2024,10 @@ mod tests {
     use crate::routing::{
         KeyGap, NoDownload, Reach, RejectionReason, RoutingPolicy, RoutingPreset,
     };
+    use crate::speech::{SpeechLimits, VoiceGap, VoiceSet};
     use crate::storyboard::{Shot, ShotId, Slot, Storyboard};
     use crate::time::Rational;
+    use crate::voice::{Voice, VoiceBinding, VoiceMade, VoiceReference};
     use crate::weights::EndpointWeights;
 
     const SHOT_ID: ShotId = ShotId(7);
@@ -2171,6 +2395,7 @@ mod tests {
             from: PortRef::new(from, out),
         };
         let node = DagNode {
+            voice: None,
             characters: Vec::new(),
             camera: None,
             sound_length: None,
@@ -3524,6 +3749,407 @@ mod tests {
             unmet: LimitUnmet::Characters { asked: 1, most: 0 },
         };
         assert_eq!(errors(cast(&project)), [refused]);
+    }
+
+    const MARA: VoiceId = VoiceId(1);
+    const BO: VoiceId = VoiceId(2);
+    const SPOKEN: NodeId = NodeId(2);
+
+    /// A Prompt Node that says what it holds, as the app's does.
+    struct Says;
+
+    impl Executor for Says {
+        fn execute(&self, _: &ExecCtx<'_>, _: &Values) -> Result<Values, ExecError> {
+            Ok(Values::new())
+        }
+
+        fn text(&self, params: &BTreeMap<String, ParamValue>) -> Option<String> {
+            match params.get("text") {
+                Some(ParamValue::Text(text)) => Some(text.clone()),
+                _ => None,
+            }
+        }
+    }
+
+    fn bound(at: &str, voice_id: &str) -> VoiceBinding {
+        VoiceBinding {
+            voice: ProviderVoice {
+                provider: ProviderId(at.to_owned()),
+                set: None,
+                voice_id: voice_id.to_owned(),
+            },
+            made: VoiceMade::ReadyMade,
+        }
+    }
+
+    /// A Shot in which [`SPOKEN`] says "Hello there" as `choice`. The Voice
+    /// Mara, which Ana has, goes by three sounds, the last of them the user's
+    /// own. Bo is bound to a voice of the Provider `test`, and nobody has it.
+    fn speaking(choice: VoiceChoice) -> Project {
+        let mut graph = Graph::default();
+        let line = graph.add("line");
+        let speech = graph.add("speech");
+        assert_eq!(speech, SPOKEN);
+        graph.connect(line, "text", speech, "text");
+        graph.set(line, "text", ParamValue::Text("Hello there".to_owned()));
+        graph.set(speech, VOICE_PARAM, ParamValue::Voice(Some(choice)));
+        let mut project = project(graph);
+        let sounds = (1..=3).map(|id| Asset {
+            id: AssetId(id),
+            name: format!("{id}.wav"),
+            blob: BlobHash::of(&id.to_le_bytes()),
+            spec: MediaSpec::Audio(AudioSpec {
+                codec: "pcm_s16le".to_owned(),
+                sample_rate: 48_000,
+                channels: 1,
+                duration: Rational::whole(10),
+            }),
+            user_media: id == 3,
+        });
+        project.assets = sounds.collect();
+        let voice = |id, name: &str, references: &[u64], bindings| Voice {
+            id,
+            name: name.to_owned(),
+            description: None,
+            references: Vec::from_iter(references.iter().map(|&id| VoiceReference {
+                asset: AssetId(id),
+                range: None,
+            })),
+            bindings,
+        };
+        project.voices = vec![
+            voice(MARA, "Mara", &[1, 2, 3], Vec::new()),
+            voice(BO, "Bo", &[], vec![bound("test", "bo-1")]),
+        ];
+        let character = |id, name: &str, voice| Character {
+            id,
+            name: name.to_owned(),
+            references: Vec::new(),
+            voice,
+        };
+        project.characters = vec![
+            character(ANA, "Ana", Some(MARA)),
+            character(REX, "Rex", None),
+        ];
+        project
+    }
+
+    /// Two Endpoints of the Provider `test`: `sounds`, which goes by two sounds
+    /// of a Voice, and `own`, which has voices of its own, speaks English up to
+    /// 20 characters and is better, for a dollar per 1,000 characters.
+    fn that_speak() -> [EndpointDescriptor; 2] {
+        let speech = Capability::TextToSpeech;
+        let mut sounds = endpoint("sounds", &[speech]);
+        sounds.quality = 0.0;
+        sounds.limits.speech.references = 2;
+        let mut own = priced("own", speech, "1.00", PriceUnit::ThousandCharacters);
+        own.limits.speech = SpeechLimits {
+            own_voices: Some(VoiceSet::default()),
+            references: 0,
+            languages: vec!["en".to_owned()],
+            longest_text: Some(20),
+        };
+        [sounds, own]
+    }
+
+    fn speak(project: &Project) -> Result<ExecutionDag, Error> {
+        let mut registry = registry();
+        let text = |given: &str| ParamValue::Text(given.to_owned());
+        let words = [("text", PortType::Text)];
+        let line = node_type("line", &[], &words, &[("text", text(""))], None);
+        registry.register(line, std::sync::Arc::new(Says)).unwrap();
+        let params = [
+            (VOICE_PARAM, ParamValue::Voice(None)),
+            (LANGUAGE_PARAM, text("")),
+        ];
+        let sound = [("audio", PortType::Audio)];
+        let speech = Some(Capability::TextToSpeech);
+        let speech = node_type("speech", &words, &sound, &params, speech);
+        let executor = std::sync::Arc::new(crate::run::tests::NoOp);
+        registry.register(speech, executor).unwrap();
+        let (revision, today) = (Revision(1), circumstances());
+        compile(project, SHOT, revision, &registry, &that_speak(), &today)
+    }
+
+    /// [`SPOKEN`] as compiled in `project`.
+    fn spoken(project: &Project) -> DagNode {
+        let nodes = speak(project).unwrap().nodes.into_iter();
+        nodes.into_iter().find(|node| node.id == SPOKEN).unwrap()
+    }
+
+    fn set_in(project: &mut Project, node: NodeId, param: &str, value: ParamValue) {
+        let graph = &mut project.storyboard.shot_mut(SHOT_ID).unwrap().graph;
+        graph
+            .set_param(node, param.to_owned(), Some(value))
+            .unwrap();
+    }
+
+    fn say(project: &mut Project, text: &str) {
+        set_in(
+            project,
+            NodeId(1),
+            "text",
+            ParamValue::Text(text.to_owned()),
+        );
+    }
+
+    fn pin_in(project: &mut Project, endpoint: &str) {
+        let graph = &mut project.storyboard.shot_mut(SHOT_ID).unwrap().graph;
+        let pin = NodePin::Endpoint(EndpointId(endpoint.to_owned()));
+        graph.set_routing(SPOKEN, Some(pin), false).unwrap();
+    }
+
+    #[test]
+    fn a_voice_goes_to_an_endpoint_that_can_speak_in_it_and_the_node_says_how() {
+        let by_sounds = spoken(&speaking(VoiceChoice::Character(ANA)));
+
+        let endpoint = |node: &DagNode| node.endpoint.as_ref().unwrap().id.0.clone();
+        assert_eq!(endpoint(&by_sounds), "sounds");
+        let voice = by_sounds.voice.as_ref().unwrap();
+        assert_eq!((voice.voice, voice.character), (MARA, Some(ANA)));
+        assert_eq!(voice.name, "Mara");
+        let ToldVoice::References { sent, left_out } = &voice.told else {
+            panic!("expected sounds, got {voice:?}");
+        };
+        let assets = |of: &[DagVoiceReference]| Vec::from_iter(of.iter().map(|r| r.asset.0));
+        assert_eq!((assets(sent), assets(left_out)), (vec![1, 2], vec![3]));
+        assert!(!by_sounds.takes_user_media, "the user's own is left out");
+        let unbound = LimitUnmet::Voice {
+            voice: MARA,
+            name: "Mara".to_owned(),
+            why: VoiceGap::NotBound,
+        };
+        let refused = RejectionReason::LimitUnmet { unmet: unbound };
+        assert_eq!(by_sounds.rejected[0].reason, refused);
+        let short = CompileWarning::VoiceReferencesLeftOut {
+            voice: MARA,
+            name: "Mara".to_owned(),
+            sent: 2,
+            left_out: 1,
+        };
+        assert_eq!(by_sounds.warnings, [short]);
+
+        let mut project = speaking(VoiceChoice::Voice(BO));
+        let by_id = spoken(&project);
+        assert_eq!(endpoint(&by_id), "own");
+        let voice = by_id.voice.clone().unwrap();
+        let bound_to = bound("test", "bo-1").voice;
+        assert_eq!(voice.told, ToldVoice::Bound { bound_to });
+        assert_eq!(voice.character, None);
+
+        // With both, the binding wins, and giving Ana another Voice reaches
+        // what she says.
+        set_in(
+            &mut project,
+            SPOKEN,
+            VOICE_PARAM,
+            ParamValue::Voice(Some(VoiceChoice::Character(ANA))),
+        );
+        project.voices[0].bindings = vec![bound("other", "x"), bound("test", "mara-1")];
+        assert_eq!(endpoint(&spoken(&project)), "own");
+        project.characters[0].voice = Some(BO);
+        let voice = spoken(&project).voice.unwrap();
+        assert_eq!((voice.voice, voice.character), (BO, Some(ANA)));
+    }
+
+    #[test]
+    fn the_users_own_recording_is_their_media_once_it_is_sent() {
+        let mut project = speaking(VoiceChoice::Voice(MARA));
+        project.voices[0].references.swap(0, 2);
+
+        let node = spoken(&project);
+
+        assert_eq!((node.takes_user_media, node.makes_user_media), (true, true));
+    }
+
+    #[test]
+    fn a_key_covers_what_is_told_of_a_voice_and_nothing_else() {
+        let key = |choice, change: fn(&mut Project)| {
+            let mut project = speaking(choice);
+            change(&mut project);
+            spoken(&project).key
+        };
+        let (mara, bo) = (VoiceChoice::Voice(MARA), VoiceChoice::Voice(BO));
+
+        let by_sounds = key(mara, |_| {});
+        let nothing_told: [fn(&mut Project); 4] = [
+            |project| project.voices[0].name = "Marina".to_owned(),
+            |project| project.voices[0].description = Some("Low".to_owned()),
+            |project| project.voices[0].bindings = vec![bound("other", "x")],
+            |project| project.voices[0].references.truncate(2),
+        ];
+        for change in nothing_told {
+            assert_eq!(key(mara, change), by_sounds);
+        }
+        assert_eq!(key(VoiceChoice::Character(ANA), |_| {}), by_sounds);
+        let told_otherwise: [fn(&mut Project); 4] = [
+            |project| project.voices[0].references.swap(0, 1),
+            |project| project.voices[0].references.truncate(1),
+            |project| {
+                let [start, end] = [1, 2].map(Rational::whole);
+                project.voices[0].references[1].range = Some(TimeRange { start, end });
+            },
+            |project| project.voices[0].bindings = vec![bound("test", "mara-1")],
+        ];
+        for change in told_otherwise {
+            assert_ne!(key(mara, change), by_sounds);
+        }
+
+        let by_id = key(bo, |_| {});
+        assert_eq!(
+            key(bo, |project| project.voices[1].name = "Beau".to_owned()),
+            by_id
+        );
+        let rebound = key(bo, |project| {
+            project.voices[1].bindings = vec![bound("test", "bo-2")];
+        });
+        assert_ne!(rebound, by_id);
+
+        let in_language = |tag: &str| {
+            let mut project = speaking(bo);
+            let tag = ParamValue::Text(tag.to_owned());
+            set_in(&mut project, SPOKEN, LANGUAGE_PARAM, tag);
+            spoken(&project).key
+        };
+        assert_eq!(in_language(" "), by_id);
+        assert_eq!(in_language(" en "), in_language("en"));
+        assert_ne!(in_language("en"), by_id);
+    }
+
+    #[test]
+    fn nobody_to_speak_is_an_error_that_names_who_is_missing() {
+        let node = SPOKEN;
+        let refused = |choice, change: fn(&mut Project)| {
+            let mut project = speaking(choice);
+            change(&mut project);
+            let [error] = &errors(speak(&project))[..] else {
+                panic!("expected one error");
+            };
+            assert_eq!(error.nodes(), [node]);
+            error.clone()
+        };
+        let silent = |project: &mut Project| {
+            let nobody = ParamValue::Voice(None);
+            set_in(project, SPOKEN, VOICE_PARAM, nobody);
+        };
+
+        let gone = VoiceId(9);
+        assert_eq!(
+            refused(VoiceChoice::Voice(gone), |_| {}),
+            CompileError::UnknownVoice { node, voice: gone }
+        );
+        let character = CharacterId(9);
+        assert_eq!(
+            refused(VoiceChoice::Character(character), |_| {}),
+            CompileError::UnknownCharacter { node, character }
+        );
+        assert_eq!(
+            refused(VoiceChoice::Character(REX), |_| {}),
+            CompileError::CharacterWithoutVoice {
+                node,
+                character: REX,
+                name: "Rex".to_owned(),
+            }
+        );
+        let described = refused(VoiceChoice::Voice(BO), |project| {
+            project.voices[1].bindings.clear();
+            project.voices[1].description = Some("Low and dry".to_owned());
+        });
+        assert_eq!(
+            described.to_string(),
+            "Node 2 speaks in the Voice Bo, which nothing says the sound of: choose a ready-made \
+             voice for it or add a recording"
+        );
+        assert_eq!(
+            refused(VoiceChoice::Voice(BO), silent),
+            CompileError::NoVoiceChosen { node }
+        );
+        assert!(matches!(
+            refused(VoiceChoice::Voice(BO), |project| say(project, " \n ")),
+            CompileError::NothingToHear { .. }
+        ));
+    }
+
+    #[test]
+    fn a_voice_a_language_or_a_long_text_rules_out_and_no_pin_overrides_that() {
+        let unmet = |choice, pin: &str, change: fn(&mut Project)| {
+            let mut project = speaking(choice);
+            pin_in(&mut project, pin);
+            change(&mut project);
+            match &errors(speak(&project))[..] {
+                [CompileError::LimitUnmet { unmet, .. }] => unmet.clone(),
+                other => panic!("expected one unmet limit, got {other:?}"),
+            }
+        };
+        let (mara, bo) = (VoiceChoice::Voice(MARA), VoiceChoice::Voice(BO));
+
+        let why = |unmet| match unmet {
+            LimitUnmet::Voice { name, why, .. } => (name, why),
+            other => panic!("expected a Voice, got {other:?}"),
+        };
+        let gap = |name: &str, gap| (name.to_owned(), gap);
+        assert_eq!(
+            why(unmet(mara, "own", |_| {})),
+            gap("Mara", VoiceGap::NotBound)
+        );
+        assert_eq!(
+            why(unmet(bo, "sounds", |_| {})),
+            gap("Bo", VoiceGap::NoReferences)
+        );
+        let spanish = |project: &mut Project| {
+            let language = ParamValue::Text("es".to_owned());
+            set_in(project, SPOKEN, LANGUAGE_PARAM, language);
+        };
+        assert_eq!(
+            unmet(bo, "own", spanish),
+            LimitUnmet::Language {
+                asked: "es".to_owned(),
+                offered: vec!["en".to_owned()],
+            }
+        );
+        let long = |project: &mut Project| say(project, "Nobody has lived here for years");
+        assert_eq!(
+            unmet(bo, "own", long),
+            LimitUnmet::TextLength {
+                given: 31,
+                most: 20
+            }
+        );
+        // The other says it, as long as there is a sound to go by.
+        let mut project = speaking(mara);
+        project.voices[0].bindings = vec![bound("test", "mara-1")];
+        assert_eq!(spoken(&project).warnings, []);
+        long(&mut project);
+        let node = spoken(&project);
+        assert_eq!(node.endpoint.unwrap().id.0, "sounds");
+        let unlike = CompileWarning::VoiceNotAsBound {
+            voice: MARA,
+            name: "Mara".to_owned(),
+        };
+        assert_eq!(node.warnings[0], unlike);
+    }
+
+    #[test]
+    fn speech_is_priced_by_its_text_where_that_is_known() {
+        let mut project = speaking(VoiceChoice::Voice(BO));
+        let cost = |project: &Project| spoken(project).cost.unwrap().to_string();
+
+        assert_eq!(cost(&project), "$0.011", "11 characters");
+        say(&mut project, "Grüße!");
+        assert_eq!(cost(&project), "$0.006", "not by its bytes");
+
+        // Nobody knows yet what a caption says.
+        let mut graph = Graph::default();
+        let line = graph.add("line");
+        let speech = graph.add("speech");
+        let caption = graph.add("caption");
+        graph.connect(line, "text", caption, "text");
+        graph.connect(caption, "text", speech, "text");
+        let bo = ParamValue::Voice(Some(VoiceChoice::Voice(BO)));
+        graph.set(speech, VOICE_PARAM, bo);
+        project.storyboard.shot_mut(SHOT_ID).unwrap().graph = graph.0;
+        let open = spoken(&project).cost.unwrap();
+        assert!(open.minimum, "{open}");
     }
 
     /// A still that can follow a depth map, whose strength is `strength`, and

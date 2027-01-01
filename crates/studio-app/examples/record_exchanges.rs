@@ -343,6 +343,7 @@ impl What {
         let price = endpoint.price.expect("a price");
         let (duration, (size, _)) = (self.duration(), self.size());
         let made = Extent {
+            text_length: None,
             // Only this one is billed by it, and not as a started one.
             frame_size: (self == What::Restyled).then_some(size),
             duration: Some(duration),

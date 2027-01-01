@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use studio_core::{
     ColorMeta, ColorRange, Frame, FrameRequest, ImageSpec, MediaError, MediaReader, MediaSpec,
-    MediaWriter, PixelFormat, Rational, SoundFormat, SoundLayout, VideoCodec, VideoEncoding,
-    VideoSound, YuvMatrix,
+    MediaWriter, PixelFormat, Rational, SampleDepth, SoundFormat, SoundLayout, VideoCodec,
+    VideoEncoding, VideoSound, YuvMatrix,
 };
 use studio_media::{Decoding, Reader, Writer};
 
@@ -714,7 +714,9 @@ fn sound_format(sample_rate: u32, layout: SoundLayout) -> SoundFormat {
 
 /// Writes `samples` in pieces that fit nothing.
 fn write_sound(file: &Path, format: SoundFormat, samples: &[f32]) {
-    let mut sink = Writer::new().create_sound(file, format).unwrap();
+    let mut sink = Writer::new()
+        .create_sound(file, format, SampleDepth::Float32)
+        .unwrap();
     for piece in samples.chunks(777 * format.layout.channels()) {
         sink.write(piece).unwrap();
     }
@@ -764,6 +766,36 @@ fn sound_is_read_back_bit_for_bit() {
     }
 }
 
+/// For whoever reads no float: each sample is the nearest of 65,536, and what
+/// is over full scale is cut off there.
+#[test]
+fn sound_in_16_bits_is_read_back_to_the_nearest_step() {
+    const STEP: f32 = 1.0 / 32_768.0;
+    let samples = [0.0, 0.25, -0.5, 0.1, -1.0, 1.5, -40.0].repeat(3_000);
+    let (_dir, file) = temp("sound.wav");
+    let format = sound_format(24_000, SoundLayout::Mono);
+
+    let mut sink = Writer::new()
+        .create_sound(&file, format, SampleDepth::Int16)
+        .unwrap();
+    sink.write(&samples).unwrap();
+    sink.finish().unwrap();
+
+    let reader = Reader::new(Decoding::Software);
+    let MediaSpec::Audio(spec) = reader.probe(&file).unwrap() else {
+        panic!("expected audio");
+    };
+    assert_eq!(spec.codec, "pcm_s16le");
+    assert_eq!((spec.sample_rate, spec.channels), (24_000, 1));
+    let mut read = vec![0.0; samples.len() + 1];
+    let mut stream = reader.open_sound(&file, format).unwrap();
+    assert_eq!(stream.read(&mut read).unwrap(), samples.len());
+    for (read, written) in read.iter().zip(&samples) {
+        let nearest = written.clamp(-1.0, 1.0);
+        assert!((read - nearest).abs() <= STEP, "{read} for {written}");
+    }
+}
+
 #[test]
 fn the_same_sound_gives_the_same_bytes() {
     let (_dir, first) = temp("first.wav");
@@ -783,7 +815,7 @@ fn the_same_sound_gives_the_same_bytes() {
 fn unfinished_sound_leaves_no_file() {
     let (_dir, file) = temp("sound.wav");
     let mut sink = (Writer::new())
-        .create_sound(&file, SoundFormat::PROJECT)
+        .create_sound(&file, SoundFormat::PROJECT, SampleDepth::Float32)
         .unwrap();
     sink.write(&[0.5; 20_000]).unwrap();
 
@@ -797,12 +829,18 @@ fn sound_nobody_can_play_is_refused() {
     let (_dir, file) = temp("sound.wav");
     let writer = Writer::new();
 
-    let timeless = writer.create_sound(&file, sound_format(0, SoundLayout::Mono));
+    let timeless = writer.create_sound(
+        &file,
+        sound_format(0, SoundLayout::Mono),
+        SampleDepth::Float32,
+    );
     assert!(matches!(
         timeless.err(),
         Some(MediaError::InvalidRequest { .. })
     ));
-    let mut sink = writer.create_sound(&file, SoundFormat::PROJECT).unwrap();
+    let mut sink = writer
+        .create_sound(&file, SoundFormat::PROJECT, SampleDepth::Float32)
+        .unwrap();
     let halved = sink.write(&[0.0; 3]);
     assert!(
         matches!(halved, Err(MediaError::InvalidRequest { .. })),

@@ -1,6 +1,6 @@
 //! The studio engine's in-process entry to the Command/Event API (ADR-0002).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
@@ -14,7 +14,7 @@ use crate::asset::AssetId;
 use crate::bundle::Bundle;
 use crate::camera::CameraPath;
 use crate::compile::{DagNode, ExecutionDag};
-use crate::consents::Consents;
+use crate::consents::{Consent, Consents};
 use crate::date::Date;
 use crate::drift::DriftOf;
 use crate::edit::Change;
@@ -37,7 +37,6 @@ use crate::preview::FrameStreamId;
 use crate::price_watch::PriceWatch;
 use crate::pricing::Estimate;
 use crate::provider_keys::ProviderKeys;
-use crate::providers::EndpointId;
 use crate::references::References;
 use crate::reuse::Reuse;
 use crate::routing::weights_for;
@@ -116,9 +115,9 @@ impl Host for Weak<Inner> {
         self.upgrade().map(|inner| inner.circumstances())
     }
 
-    fn remember_consent(&self, endpoint: &EndpointId) {
+    fn remember(&self, given: &Consent) {
         if let Some(inner) = self.upgrade() {
-            inner.consents.add_media(std::slice::from_ref(endpoint));
+            inner.consents.add(given);
         }
     }
 }
@@ -937,11 +936,11 @@ impl Engine {
             writer: writer.clone(),
             owner,
         };
-        let consented = self.inner.consents.media();
+        let consented = self.inner.consents.given();
         let weights = self.inner.services.weights.clone();
         let terms = Terms::new(policy.confirm_threshold, acceptance, consented, weights);
         let clearance = terms.admit(&plan.dag, &reuse, &ledger)?;
-        let new_consents = clearance.new_consents().to_vec();
+        let new_consents = clearance.new_consents().clone();
         let cannot_run = |error: std::io::Error| Error::Internal {
             message: format!("cannot start the Run: {error}"),
         };
@@ -962,7 +961,7 @@ impl Engine {
             .start(project, plan, clearance, standby, writer, events)
             .map_err(cannot_run)?;
         // Only now: a Run that never started was no use of the consent.
-        self.inner.consents.add_media(&new_consents);
+        self.inner.consents.add(&new_consents);
         Ok(Reply::RunStarted { run })
     }
 
@@ -1008,7 +1007,7 @@ impl Engine {
         let terms = Terms::new(
             policy.confirm_threshold,
             acceptance,
-            BTreeSet::new(),
+            Consent::default(),
             services.weights.clone(),
         );
         let jobs: Vec<&DagNode> = jobs.iter().collect();

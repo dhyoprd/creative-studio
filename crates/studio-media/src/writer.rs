@@ -6,8 +6,8 @@
 use std::path::Path;
 
 use studio_core::{
-    Frame, MediaError, MediaSink, MediaWriter, PixelFormat, Rational, SampleSink, SoundFormat,
-    VideoCodec, VideoEncoding,
+    Frame, MediaError, MediaSink, MediaWriter, PixelFormat, Rational, SampleDepth, SampleSink,
+    SoundFormat, VideoCodec, VideoEncoding,
 };
 
 use crate::libav::{self, Encoder, SoundCodec, SoundFile};
@@ -125,9 +125,13 @@ impl MediaWriter for Writer {
         &self,
         file: &Path,
         format: SoundFormat,
+        depth: SampleDepth,
     ) -> Result<Box<dyn SampleSink>, MediaError> {
         let channels = format.layout.channels();
-        let codec = SoundCodec::PcmFloat;
+        let codec = match depth {
+            SampleDepth::Float32 => SoundCodec::PcmFloat,
+            SampleDepth::Int16 => SoundCodec::Pcm16,
+        };
         let file = SoundFile::create(file, codec, format.sample_rate, channels as u32)?;
         Ok(Box::new(SoundSink(file)))
     }

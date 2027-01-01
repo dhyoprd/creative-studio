@@ -746,6 +746,11 @@
           "type": "string"
         },
         {
+          "const": "text_to_speech",
+          "description": "A text said in a Voice. An Endpoint that makes video with sound of its\nown doesn't offer it: what is said there is in nobody's Voice.",
+          "type": "string"
+        },
+        {
           "const": "depth_estimation",
           "description": "How near each part of a picture is, as a depth Control Map.",
           "type": "string"
@@ -1724,6 +1729,94 @@
           "type": "object"
         },
         {
+          "description": "A Node that speaks names neither a Voice nor a Character.",
+          "properties": {
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "problem": {
+              "const": "no_voice_chosen",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "node"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A Node speaks in a Voice the project doesn't have, such as one that was\ndeleted.",
+          "properties": {
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "problem": {
+              "const": "unknown_voice",
+              "type": "string"
+            },
+            "voice": {
+              "$ref": "#/$defs/VoiceId"
+            }
+          },
+          "required": [
+            "problem",
+            "node",
+            "voice"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A Node speaks in the Voice of a Character that has none.",
+          "properties": {
+            "character": {
+              "$ref": "#/$defs/CharacterId"
+            },
+            "name": {
+              "type": "string"
+            },
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "problem": {
+              "const": "character_without_voice",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "node",
+            "character",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A Node speaks in a Voice that no Endpoint could speak in: it has at most\na description.",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "problem": {
+              "const": "voice_without_sound",
+              "type": "string"
+            },
+            "voice": {
+              "$ref": "#/$defs/VoiceId"
+            }
+          },
+          "required": [
+            "problem",
+            "node",
+            "voice",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
           "description": "A video on one of a Node's Control Map inputs ends before the video it\nis to steer does.",
           "properties": {
             "asked": {
@@ -2219,6 +2312,60 @@
             "name",
             "sent",
             "left_out"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Endpoint takes fewer sounds than this Voice has. It is sent the\nfirst `sent` of them, and not the `left_out` after those.",
+          "properties": {
+            "left_out": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "name": {
+              "type": "string"
+            },
+            "sent": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "voice": {
+              "$ref": "#/$defs/VoiceId"
+            },
+            "warning": {
+              "const": "voice_references_left_out",
+              "type": "string"
+            }
+          },
+          "required": [
+            "warning",
+            "voice",
+            "name",
+            "sent",
+            "left_out"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Voice is bound to a Provider's voice, and the Endpoint can't speak\nin that. It goes by the sounds of it, and may sound unlike the lines\nthat are spoken as it is bound.",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "voice": {
+              "$ref": "#/$defs/VoiceId"
+            },
+            "warning": {
+              "const": "voice_not_as_bound",
+              "type": "string"
+            }
+          },
+          "required": [
+            "warning",
+            "voice",
+            "name"
           ],
           "type": "object"
         }
@@ -2813,6 +2960,17 @@
           "$ref": "#/$defs/NodeVersion",
           "description": "The Node type's version at compile."
         },
+        "voice": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DagVoice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The Voice it speaks in as of compile, with what its Endpoint is told\nof it."
+        },
         "warnings": {
           "description": "What the user should know before it runs. None of it stops a Run.",
           "items": {
@@ -2852,6 +3010,109 @@
         "media": {
           "$ref": "#/$defs/MediaRef",
           "description": "The media of the Asset."
+        }
+      },
+      "required": [
+        "asset",
+        "media"
+      ],
+      "type": "object"
+    },
+    "DagVoice": {
+      "description": "The Voice of a Node as compile resolved it, with what the Node's Endpoint\nis told of it.",
+      "oneOf": [
+        {
+          "description": "By the id of one of its Provider's own voices, which the Voice is\nbound to.",
+          "properties": {
+            "bound_to": {
+              "$ref": "#/$defs/ProviderVoice"
+            },
+            "told": {
+              "const": "bound",
+              "type": "string"
+            }
+          },
+          "required": [
+            "told",
+            "bound_to"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "By sounds of it.",
+          "properties": {
+            "left_out": {
+              "description": "Those the Endpoint has no room for.",
+              "items": {
+                "$ref": "#/$defs/DagVoiceReference"
+              },
+              "type": "array"
+            },
+            "sent": {
+              "description": "Those that are sent, in order.",
+              "items": {
+                "$ref": "#/$defs/DagVoiceReference"
+              },
+              "type": "array"
+            },
+            "told": {
+              "const": "references",
+              "type": "string"
+            }
+          },
+          "required": [
+            "told",
+            "sent"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "character": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CharacterId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The Character whose Voice it is, if the Node names that one."
+        },
+        "name": {
+          "description": "Its name as of compile. No Endpoint is told it.",
+          "type": "string"
+        },
+        "voice": {
+          "$ref": "#/$defs/VoiceId"
+        }
+      },
+      "required": [
+        "voice",
+        "name"
+      ],
+      "type": "object"
+    },
+    "DagVoiceReference": {
+      "description": "A reference of a [`DagVoice`].",
+      "properties": {
+        "asset": {
+          "$ref": "#/$defs/AssetId"
+        },
+        "media": {
+          "$ref": "#/$defs/MediaRef",
+          "description": "The media of the Asset."
+        },
+        "range": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TimeRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The part of it that is sent. Without one it is all of it."
         }
       },
       "required": [
@@ -5830,6 +6091,15 @@
             "$ref": "#/$defs/FailedTry"
           },
           "type": "array"
+        },
+        "voice_references": {
+          "description": "How many sounds of the Node's Voice `ran_on` was sent, if it takes fewer\nthan `chosen`. It is always the first ones.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [
@@ -7229,6 +7499,80 @@
             "parts"
           ],
           "type": "object"
+        },
+        {
+          "description": "It can't speak in the Voice.",
+          "properties": {
+            "limit": {
+              "const": "voice",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "voice": {
+              "$ref": "#/$defs/VoiceId"
+            },
+            "why": {
+              "$ref": "#/$defs/VoiceGap"
+            }
+          },
+          "required": [
+            "limit",
+            "voice",
+            "name",
+            "why"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It doesn't speak the language, a tag such as `en`.",
+          "properties": {
+            "asked": {
+              "type": "string"
+            },
+            "limit": {
+              "const": "language",
+              "type": "string"
+            },
+            "offered": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "limit",
+            "asked",
+            "offered"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The text is longer than it takes, in characters. No text is ever split.",
+          "properties": {
+            "given": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "limit": {
+              "const": "text_length",
+              "type": "string"
+            },
+            "most": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "limit",
+            "given",
+            "most"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -7311,6 +7655,10 @@
             "integer",
             "null"
           ]
+        },
+        "speech": {
+          "$ref": "#/$defs/SpeechLimits",
+          "description": "What it takes of Voices and text, if it speaks. No Voice unless it says\notherwise."
         }
       },
       "type": "object"
@@ -8172,7 +8520,8 @@
         "characters",
         "strength",
         "number",
-        "place"
+        "place",
+        "voice"
       ],
       "type": "string"
     },
@@ -8387,6 +8736,26 @@
           },
           "required": [
             "place"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Who speaks, which compile resolves to a Voice. `None` until somebody is\nchosen.",
+          "properties": {
+            "voice": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/VoiceChoice"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "voice"
           ],
           "type": "object"
         }
@@ -8753,6 +9122,11 @@
           "const": "frame_megapixel",
           "description": "Each million pixels of all Frames of a video together.",
           "type": "string"
+        },
+        {
+          "const": "thousand_characters",
+          "description": "Each thousand characters of the text it works from.",
+          "type": "string"
         }
       ]
     },
@@ -8890,6 +9264,30 @@
         "provider",
         "name",
         "key"
+      ],
+      "type": "object"
+    },
+    "ProviderVoice": {
+      "description": "A voice as its Provider knows it.",
+      "properties": {
+        "provider": {
+          "$ref": "#/$defs/ProviderId"
+        },
+        "set": {
+          "description": "Which of the Provider's sets of voices it is in, as its Endpoints declare\nit. A Provider that has a single one doesn't name it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "voice_id": {
+          "description": "The Provider's own id of it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "voice_id"
       ],
       "type": "object"
     },
@@ -14533,6 +14931,36 @@
           "type": "object"
         },
         {
+          "description": "Recordings of `voice` would be sent to an Endpoint that isn't on this\nmachine, to speak as whoever is heard in them, and the user has to be\nallowed to use that person's voice. Agreeing is remembered for this\nuser, for each of `recordings`, in every project and at every Endpoint.",
+          "properties": {
+            "name": {
+              "description": "What the Voice is called.",
+              "type": "string"
+            },
+            "need": {
+              "const": "voice_consent",
+              "type": "string"
+            },
+            "recordings": {
+              "description": "All that there are of the Voice, of which an Endpoint may take only\nthe first.",
+              "items": {
+                "$ref": "#/$defs/VoiceRecording"
+              },
+              "type": "array"
+            },
+            "voice": {
+              "$ref": "#/$defs/VoiceId"
+            }
+          },
+          "required": [
+            "need",
+            "voice",
+            "name",
+            "recordings"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The weights in `manifest`, `size` bytes in all, aren't on this machine\nand would be downloaded: which files, from where, under which licence\nand with which rights to what the Model makes. Agreeing is remembered\nfor this user, for these very files, until they are deleted.",
           "properties": {
             "manifest": {
@@ -14955,6 +15383,45 @@
         "left",
         "right"
       ],
+      "type": "object"
+    },
+    "SpeechLimits": {
+      "description": "What an Endpoint that speaks takes. The default is no Voice at all.",
+      "properties": {
+        "languages": {
+          "description": "The languages it speaks, each a tag such as `en` or `pt-BR`. Empty if\nit doesn't say.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "longest_text": {
+          "description": "The longest text it takes, in characters. Any without it.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "own_voices": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VoiceSet"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The set of its Provider's voices that it speaks in, for a Voice that is\nbound to one of them. `None` if it has none of its own."
+        },
+        "references": {
+          "description": "The most sounds of a Voice that it takes to go by. 0 if it takes none.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
       "type": "object"
     },
     "Spend": {
@@ -15668,6 +16135,61 @@
       ],
       "type": "object"
     },
+    "VoiceChoice": {
+      "description": "Who speaks: a Voice, or whichever one a Character has.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "voice": {
+              "$ref": "#/$defs/VoiceId"
+            }
+          },
+          "required": [
+            "voice"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "It speaks in the Voice it has at compile, so giving it another reaches\nevery line of it.",
+          "properties": {
+            "character": {
+              "$ref": "#/$defs/CharacterId"
+            }
+          },
+          "required": [
+            "character"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "VoiceGap": {
+      "description": "Why an Endpoint can't speak in a Voice.",
+      "oneOf": [
+        {
+          "const": "not_bound",
+          "description": "It speaks only in its Provider's own voices.",
+          "type": "string"
+        },
+        {
+          "const": "no_references",
+          "description": "It speaks only by sounds of a Voice.",
+          "type": "string"
+        },
+        {
+          "const": "neither",
+          "description": "It could do either.",
+          "type": "string"
+        },
+        {
+          "const": "other_voice",
+          "description": "The Voice was already settled to be told in a way that it doesn't\ntake. It may be able to speak in it, but it wouldn't sound the same.",
+          "type": "string"
+        }
+      ]
+    },
     "VoiceId": {
       "description": "A Voice's id within its project. Like Character ids, never reused.",
       "format": "uint64",
@@ -15829,6 +16351,28 @@
         }
       ]
     },
+    "VoiceRecording": {
+      "description": "A recording of somebody whose voice is used: a file, or the part of it in\nwhich they are heard. Somebody else may be heard in the rest.",
+      "properties": {
+        "range": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TimeRange"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "recording": {
+          "$ref": "#/$defs/BlobHash"
+        }
+      },
+      "required": [
+        "recording"
+      ],
+      "type": "object"
+    },
     "VoiceReference": {
       "description": "One sound of a Voice.",
       "properties": {
@@ -15851,6 +16395,19 @@
       "required": [
         "asset"
       ],
+      "type": "object"
+    },
+    "VoiceSet": {
+      "description": "The voices that some of a Provider's Endpoints share.",
+      "properties": {
+        "name": {
+          "description": "What [`ProviderVoice::set`] calls it. `None` if it is the Provider's\nonly one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "Waveform": {

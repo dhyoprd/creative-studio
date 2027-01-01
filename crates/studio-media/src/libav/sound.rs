@@ -17,8 +17,6 @@ use super::error_text;
 pub(crate) enum SoundCodec {
     /// Lossless, and keeps what goes over full scale.
     PcmFloat,
-    // Used by lip-sync and what else sends sound to a Provider (#277).
-    #[cfg_attr(not(test), expect(dead_code))]
     /// What every Provider reads. Samples over full scale are cut off there.
     Pcm16,
     /// Opus at this many bits a second, for Exports (ADR-0014). It takes

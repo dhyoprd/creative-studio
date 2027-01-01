@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use studio_core::{
     BlobHash, Format, Frame, FrameStreamId, Gain, HeardClip, ListeningVolume, MediaWriter, Pan,
     PlaybackClip, PlaybackError, PlaybackObserver, PlaybackPlan, PlaybackSession, PlaybackSink,
-    PlaybackSound, PlaybackStopReason, PlaybackTrack, Rational, SilentReason, SoundFormat,
-    SoundLevel, SoundLevels, TimeRange, TrackSound,
+    PlaybackSound, PlaybackStopReason, PlaybackTrack, Rational, SampleDepth, SilentReason,
+    SoundFormat, SoundLevel, SoundLevels, TimeRange, TrackSound,
 };
 use studio_media::{
     Decoding, DeviceError, ManualClock, ManualDevice, PlaybackClock, Player, Reader, SoundDevice,
@@ -192,7 +192,7 @@ fn track(clip: PlaybackClip) -> PlaybackTrack {
 
 fn write(file: &Path, samples: &[f32]) {
     let mut sink = Writer::new()
-        .create_sound(file, SoundFormat::PROJECT)
+        .create_sound(file, SoundFormat::PROJECT, SampleDepth::Float32)
         .unwrap();
     sink.write(samples).unwrap();
     sink.finish().unwrap();

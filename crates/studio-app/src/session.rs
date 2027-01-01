@@ -251,8 +251,8 @@ mod tests {
         Frame, FrameRequest, FrameStream, FrameStreamId, Gain, HeardClip, MediaError, MediaReader,
         MediaSink, MediaSpec, MediaWriter, PixelFormat, PlannedClip, PlaybackClip,
         PlaybackObserver, PlaybackPlan, PlaybackSound, PlaybackStopReason, PlaybackStream,
-        PlaybackTrack, Rational, SessionHost, SoundFormat, SoundLevels, TimeRange, TrackSound,
-        VideoEncoding,
+        PlaybackTrack, Rational, SampleDepth, SessionHost, SoundFormat, SoundLevels, TimeRange,
+        TrackSound, VideoEncoding,
     };
     use studio_media::{Decoding, ManualDevice, Player, Reader, SystemClock, Writer};
     use studio_render::{Renderer, TextureRegistry};
@@ -455,7 +455,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let sound = dir.path().join("rising.wav");
         let mut sink = Writer::new()
-            .create_sound(&sound, SoundFormat::PROJECT)
+            .create_sound(&sound, SoundFormat::PROJECT, SampleDepth::Float32)
             .unwrap();
         let samples = (0..2 * 24_000).map(|index| index as f32 / 40_000.0 - 0.6);
         sink.write(&Vec::from_iter(samples)).unwrap();

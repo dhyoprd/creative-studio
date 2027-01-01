@@ -298,6 +298,15 @@ impl SoundFormat {
     }
 }
 
+/// How exactly a sound file keeps its samples.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SampleDepth {
+    /// Bit for bit, those over full scale too.
+    Float32,
+    /// As every Provider reads them. What is over full scale is cut off there.
+    Int16,
+}
+
 /// One decoded picture in host memory. The Tensor Bus handle (ADR-0009)
 /// replaces `data` when device frames arrive.
 #[derive(Clone, PartialEq, Eq)]
@@ -577,15 +586,16 @@ pub trait MediaWriter: Send + Sync {
     fn write_still(&self, file: &Path, frame: &Frame) -> Result<(), MediaError>;
 
     /// Starts writing `file` as sound alone, replacing anything there. It is
-    /// lossless: a reader gives every sample back bit for bit, those over full
-    /// scale too, and the same samples give the same bytes. Fails with
+    /// uncompressed, a reader gives back the samples as `depth` keeps them, and
+    /// the same samples give the same bytes. Fails with
     /// [`MediaError::InvalidRequest`] for a sample rate it can't write.
     fn create_sound(
         &self,
         file: &Path,
         format: SoundFormat,
+        depth: SampleDepth,
     ) -> Result<Box<dyn SampleSink>, MediaError> {
-        let _ = (file, format);
+        let _ = (file, format, depth);
         Err(MediaError::Unsupported {
             reason: "this writer writes no sound".to_owned(),
         })

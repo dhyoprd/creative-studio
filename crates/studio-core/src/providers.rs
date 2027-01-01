@@ -30,6 +30,9 @@ pub enum Capability {
     TextToImage,
     ImageToVideo,
     TextToSoundEffect,
+    /// A text said in a Voice. An Endpoint that makes video with sound of its
+    /// own doesn't offer it: what is said there is in nobody's Voice.
+    TextToSpeech,
     /// How near each part of a picture is, as a depth Control Map.
     DepthEstimation,
     /// Where the faces are in each Frame.
@@ -47,6 +50,7 @@ impl fmt::Display for Capability {
             Capability::TextToImage => "text_to_image",
             Capability::ImageToVideo => "image_to_video",
             Capability::TextToSoundEffect => "text_to_sound_effect",
+            Capability::TextToSpeech => "text_to_speech",
             Capability::DepthEstimation => "depth_estimation",
             Capability::FaceDetection => "face_detection",
             Capability::FaceEmbedding => "face_embedding",
@@ -229,7 +233,11 @@ impl EndpointDescriptor {
     /// says which limit rules it out. It looks at nothing else, so Routing
     /// can ask it of every candidate.
     pub fn quote(&self, wishes: &Wishes) -> Result<Quote, LimitUnmet> {
-        let fitted = self.limits.fit(wishes)?;
+        let mut fitted = self.limits.fit(wishes)?;
+        if let Some(speech) = &wishes.speech {
+            let length = wishes.source.text_length;
+            fitted.voice = self.limits.speech.fit(&self.provider, speech, length)?;
+        }
         let mut made = wishes.made(&fitted);
         if wishes.any_duration {
             // The Model decides, so it may be its longest.

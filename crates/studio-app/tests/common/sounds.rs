@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use studio_core::api::{Command, Reply, RunOutcome};
 use studio_core::{
     AudioSpec, CompileError, DagNode, Error, MediaReader, MediaSpec, MediaWriter, Millionths,
-    NodeId, ParamValue, Rational, SoundFormat, SoundLayout,
+    NodeId, ParamValue, Rational, SampleDepth, SoundFormat, SoundLayout,
 };
 use studio_media::{Decoding, Reader, Writer};
 
@@ -22,7 +22,9 @@ pub fn write(file: &Path, layout: SoundLayout, samples: &[f32]) {
         sample_rate: RATE,
         layout,
     };
-    let mut sink = Writer::new().create_sound(file, format).unwrap();
+    let mut sink = Writer::new()
+        .create_sound(file, format, SampleDepth::Float32)
+        .unwrap();
     sink.write(samples).unwrap();
     sink.finish().unwrap();
 }
@@ -116,7 +118,7 @@ pub fn heard(
 }
 
 pub fn refusals(film: &mut Film<'_>) -> Vec<CompileError> {
-    let (project, owner) = (film.project, film.shot.into());
+    let (project, owner) = (film.project, film.owner);
     let Error::GraphInvalid { errors, .. } = film.refusal(Command::Compile { project, owner })
     else {
         panic!("expected GraphInvalid");
@@ -131,7 +133,7 @@ pub fn known_length(film: &mut Film<'_>, node: NodeId) -> Option<Rational> {
 
 /// What compile makes of `node`.
 pub fn compiled(film: &mut Film<'_>, node: NodeId) -> DagNode {
-    let (project, owner) = (film.project, film.shot.into());
+    let (project, owner) = (film.project, film.owner);
     let Reply::Compiled { dag, .. } = film.send(Command::Compile { project, owner }) else {
         panic!("expected Compiled");
     };

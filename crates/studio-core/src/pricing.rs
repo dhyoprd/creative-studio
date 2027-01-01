@@ -55,6 +55,8 @@ pub enum PriceUnit {
     SecondMegapixel,
     /// Each million pixels of all Frames of a video together.
     FrameMegapixel,
+    /// Each thousand characters of the text it works from.
+    ThousandCharacters,
 }
 
 /// A unit's price at one resolution.
@@ -64,9 +66,9 @@ pub struct ResolutionPrice {
     pub amount: Usd,
 }
 
-/// How large and how long a piece of media is, as far as that is known
-/// before it is made. What it doesn't have, such as a still's length, is
-/// `None` too.
+/// How large and how long a piece of media is, or the text it is made from, as
+/// far as that is known before it is made. What it doesn't have, such as a
+/// still's length, is `None` too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Extent {
     pub frame_size: Option<Format>,
@@ -75,6 +77,8 @@ pub struct Extent {
     /// How many Frames a video has. `None` for one that isn't made yet, if
     /// its rate is the Model's.
     pub frames: Option<u64>,
+    /// How many characters the text it is made from has.
+    pub text_length: Option<u32>,
 }
 
 impl Extent {
@@ -93,6 +97,7 @@ impl Extent {
                 MediaSpec::Video(video) => Some(video.frames),
                 MediaSpec::Audio(_) | MediaSpec::Image(_) => None,
             },
+            text_length: None,
         }
     }
 }
@@ -141,6 +146,9 @@ impl Price {
                 // At most 2^64 by 2^64.
                 (u128::from(frames).saturating_mul(m.0), m.1)
             }),
+            PriceUnit::ThousandCharacters => {
+                made.text_length.map(|length| (u128::from(length), 1000))
+            }
         };
         match units {
             Some((num, den)) => Estimate {
@@ -319,6 +327,19 @@ mod tests {
             price.estimate(&made(None, Some((8, 1))), None),
             AT_LEAST_NOTHING
         );
+    }
+
+    #[test]
+    fn a_price_per_thousand_characters_goes_by_the_text_alone() {
+        let price = price("0.08", PriceUnit::ThousandCharacters);
+        let said = |text_length| Extent {
+            text_length,
+            ..made(None, None)
+        };
+
+        assert_eq!(price.estimate(&said(Some(1)), None), exactly("0.00008"));
+        assert_eq!(price.estimate(&said(Some(2500)), None), exactly("0.20"));
+        assert_eq!(price.estimate(&said(None), None), AT_LEAST_NOTHING);
     }
 
     #[test]
