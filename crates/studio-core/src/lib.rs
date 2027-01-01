@@ -79,6 +79,7 @@ mod samples;
 mod secrets;
 mod seed;
 mod services;
+mod sets;
 mod simple_shape;
 mod sound_fill;
 mod sound_io;
@@ -106,7 +107,7 @@ pub use asset::{Asset, AssetId};
 pub use blobs::BlobHash;
 pub use camera::{
     Camera, CameraAngles, CameraKey, CameraPath, CameraProblem, CameraSample, CameraTimes, Framing,
-    Millionths, Sensor, Set,
+    Millionths, Sensor,
 };
 pub use camera_fit::{CameraFit, CameraForm, CameraLoss, CameraWish};
 pub use camera_moves::{CameraMove, CameraReading, MoveDirection, Unexpressed};
@@ -201,6 +202,10 @@ pub use secrets::{
     ProviderKey, ProviderStatus, SecretError, SecretStore,
 };
 pub use services::Services;
+pub use sets::{
+    Location, ResolvedSet, ResolvedSetPiece, Set, SetHolder, SetItemId, SetItems, SetPiece,
+    SetPieceChange, Transform, TransformProblem,
+};
 pub use simple_shape::SimpleShape;
 pub use speech::{
     DagVoice, DagVoiceReference, FittedVoice, ReferenceLengths, SpeechLimits, SpeechWish,

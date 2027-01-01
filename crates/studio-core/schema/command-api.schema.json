@@ -3450,13 +3450,13 @@
         "set": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Set"
+              "$ref": "#/$defs/ResolvedSet"
             },
             {
               "type": "null"
             }
           ],
-          "description": "The Shot's Set as of compile, for a Node whose type reads it."
+          "description": "What there is in the Shot as of compile, for a Node whose type reads it."
         },
         "sound_length": {
           "anyOf": [
@@ -4413,6 +4413,61 @@
           "type": "object"
         },
         {
+          "description": "No Location and no Shot's Set holds anything with this id.",
+          "properties": {
+            "error": {
+              "const": "set_item_not_found",
+              "type": "string"
+            },
+            "item": {
+              "$ref": "#/$defs/SetItemId"
+            }
+          },
+          "required": [
+            "error",
+            "item"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "What was to be hidden or changed in one Shot isn't of its Scene's\nLocation, such as because it is the Shot's own.",
+          "properties": {
+            "error": {
+              "const": "set_item_not_inherited",
+              "type": "string"
+            },
+            "item": {
+              "$ref": "#/$defs/SetItemId"
+            },
+            "shot": {
+              "$ref": "#/$defs/ShotId"
+            }
+          },
+          "required": [
+            "error",
+            "shot",
+            "item"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Nothing can stand as asked.",
+          "properties": {
+            "error": {
+              "const": "transform_refused",
+              "type": "string"
+            },
+            "problem": {
+              "$ref": "#/$defs/TransformProblem"
+            }
+          },
+          "required": [
+            "error",
+            "problem"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The project has no Character with this id.",
           "properties": {
             "character": {
@@ -5358,6 +5413,23 @@
             },
             "error": {
               "const": "asset_is_three_d",
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "asset"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Asset is no mesh or splat, where one is needed: in a Set, for one.",
+          "properties": {
+            "asset": {
+              "$ref": "#/$defs/AssetId"
+            },
+            "error": {
+              "const": "asset_is_not_three_d",
               "type": "string"
             }
           },
@@ -8847,6 +8919,18 @@
       "minimum": 0,
       "type": "integer"
     },
+    "Location": {
+      "description": "The 3D content that every Shot of one Scene shares.",
+      "properties": {
+        "set_pieces": {
+          "items": {
+            "$ref": "#/$defs/SetPiece"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "MadeWith": {
       "description": "One Endpoint whose Job made media, or something that the media was made\nfrom, and what it allowed at the time. What it allows later changes\nnothing here.",
       "oneOf": [
@@ -9302,6 +9386,12 @@
             "set_anchored_shots",
             "set_camera",
             "apply_camera_moves",
+            "place_set_piece",
+            "update_set_piece",
+            "update_set_piece_in_shot",
+            "remove_set_item",
+            "hide_set_item",
+            "show_set_item",
             "create_character",
             "rename_character",
             "delete_character",
@@ -11544,6 +11634,27 @@
           "type": "object"
         },
         {
+          "description": "Something is in a Location or a Set that wasn't, and `item` is its id.",
+          "properties": {
+            "item": {
+              "$ref": "#/$defs/SetItemId"
+            },
+            "reply": {
+              "const": "set_item_placed",
+              "type": "string"
+            },
+            "revision": {
+              "$ref": "#/$defs/Revision"
+            }
+          },
+          "required": [
+            "reply",
+            "revision",
+            "item"
+          ],
+          "type": "object"
+        },
+        {
           "description": "`keep_as_asset` or `add_simple_shape` was applied, and `asset` is the one\nthat was asked for. If the project had it `already`, nothing changed and\nit is still at `revision`.",
           "properties": {
             "already": {
@@ -11710,6 +11821,23 @@
           "required": [
             "reply",
             "samples"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "All that there is in a Shot.",
+          "properties": {
+            "reply": {
+              "const": "resolved_set",
+              "type": "string"
+            },
+            "set": {
+              "$ref": "#/$defs/ResolvedSet"
+            }
+          },
+          "required": [
+            "reply",
+            "set"
           ],
           "type": "object"
         },
@@ -13135,6 +13263,366 @@
               "required": [
                 "project",
                 "shot"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Puts a mesh or splat Asset into a Scene's Location, and so into all its\nShots, or into one Shot's own Set. Without a name it is called as its\nAsset is. The reply is the id that it has for good.",
+          "properties": {
+            "method": {
+              "const": "place_set_piece",
+              "type": "string"
+            },
+            "params": {
+              "description": "Who holds a Set item: a Scene in its Location, for all its Shots, or one\nShot in its Set. On the wire it is a `scene` or a `shot` beside whatever is\nsaid about it.",
+              "oneOf": [
+                {
+                  "properties": {
+                    "scene": {
+                      "$ref": "#/$defs/SceneId"
+                    }
+                  },
+                  "required": [
+                    "scene"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "shot": {
+                      "$ref": "#/$defs/ShotId"
+                    }
+                  },
+                  "required": [
+                    "shot"
+                  ],
+                  "type": "object"
+                }
+              ],
+              "properties": {
+                "asset": {
+                  "$ref": "#/$defs/AssetId"
+                },
+                "name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "position": {
+                  "default": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "description": "As x, y and z in metres.",
+                  "items": {
+                    "$ref": "#/$defs/Millionths"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": "array"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "rotation": {
+                  "default": [
+                    0,
+                    0,
+                    0,
+                    1000000
+                  ],
+                  "description": "The quaternion x, y, z, w. It is normalised, as a camera's is.",
+                  "items": {
+                    "$ref": "#/$defs/Millionths"
+                  },
+                  "maxItems": 4,
+                  "minItems": 4,
+                  "type": "array"
+                },
+                "scale": {
+                  "default": [
+                    1000000,
+                    1000000,
+                    1000000
+                  ],
+                  "description": "By how much along x, y and z, none of which is 0. Below 0 it is mirrored.",
+                  "items": {
+                    "$ref": "#/$defs/Millionths"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "project",
+                "asset"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Changes what is given of a Set Piece, wherever it is: one of a Location\nin every Shot of the Scene, except where a Shot hides it.",
+          "properties": {
+            "method": {
+              "const": "update_set_piece",
+              "type": "string"
+            },
+            "params": {
+              "description": "What is to be different about a Set Piece. The rest stays.",
+              "properties": {
+                "asset": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/AssetId"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "item": {
+                  "$ref": "#/$defs/SetItemId"
+                },
+                "name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "position": {
+                  "items": {
+                    "$ref": "#/$defs/Millionths"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "rotation": {
+                  "items": {
+                    "$ref": "#/$defs/Millionths"
+                  },
+                  "maxItems": 4,
+                  "minItems": 4,
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "scale": {
+                  "items": {
+                    "$ref": "#/$defs/Millionths"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "project",
+                "item"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Changes a Set Piece of the Location in one Shot alone: hides it there,\nand gives the Shot a copy of its own with what is given changed, as one\nundo step. The reply is the id of the copy.",
+          "properties": {
+            "method": {
+              "const": "update_set_piece_in_shot",
+              "type": "string"
+            },
+            "params": {
+              "description": "What is to be different about a Set Piece. The rest stays.",
+              "properties": {
+                "asset": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/AssetId"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "item": {
+                  "$ref": "#/$defs/SetItemId"
+                },
+                "name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "position": {
+                  "items": {
+                    "$ref": "#/$defs/Millionths"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "rotation": {
+                  "items": {
+                    "$ref": "#/$defs/Millionths"
+                  },
+                  "maxItems": 4,
+                  "minItems": 4,
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "scale": {
+                  "items": {
+                    "$ref": "#/$defs/Millionths"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "project",
+                "shot",
+                "item"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Takes something out of the Location or the Set that holds it.",
+          "properties": {
+            "method": {
+              "const": "remove_set_item",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "item": {
+                  "$ref": "#/$defs/SetItemId"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project",
+                "item"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Hides something of a Shot's Location in that Shot alone.",
+          "properties": {
+            "method": {
+              "const": "hide_set_item",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "item": {
+                  "$ref": "#/$defs/SetItemId"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "project",
+                "shot",
+                "item"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Shows something again that a Shot hides of its Location.",
+          "properties": {
+            "method": {
+              "const": "show_set_item",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "item": {
+                  "$ref": "#/$defs/SetItemId"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "project",
+                "shot",
+                "item"
               ],
               "type": "object"
             }
@@ -15072,6 +15560,35 @@
           "type": "object"
         },
         {
+          "description": "All that there is in a Shot: its Scene's Location without what the Shot\nhides, then the Shot's own, and its virtual camera.",
+          "properties": {
+            "method": {
+              "const": "resolve_set",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "project",
+                "shot"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
           "description": "A Shot's virtual camera as the Camera Moves that come nearest to it,\nwith what they don't express.",
           "properties": {
             "method": {
@@ -16533,6 +17050,122 @@
       ],
       "type": "object"
     },
+    "ResolvedSet": {
+      "description": "All that there is in one Shot: its Scene's Location without what the Shot\nhides, then the Shot's own, and its virtual camera. An unplaced Shot has\nonly its own.",
+      "properties": {
+        "camera": {
+          "$ref": "#/$defs/CameraPath",
+          "default": {
+            "keys": [
+              {
+                "camera": {
+                  "focal_length": 35000000,
+                  "focus_distance": 4000000,
+                  "position": [
+                    0,
+                    1600000,
+                    3666061
+                  ],
+                  "rotation": [
+                    -204310,
+                    0,
+                    0,
+                    978906
+                  ],
+                  "sensor": {
+                    "height": 24000000,
+                    "width": 36000000
+                  }
+                },
+                "time": {
+                  "den": 1,
+                  "num": 0
+                }
+              }
+            ]
+          }
+        },
+        "set_pieces": {
+          "items": {
+            "$ref": "#/$defs/ResolvedSetPiece"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "ResolvedSetPiece": {
+      "description": "A Set Piece with what it is of.",
+      "properties": {
+        "asset": {
+          "$ref": "#/$defs/AssetId"
+        },
+        "correction": {
+          "$ref": "#/$defs/Correction",
+          "description": "What its Asset is turned and scaled by before all else."
+        },
+        "id": {
+          "$ref": "#/$defs/SetItemId"
+        },
+        "media": {
+          "$ref": "#/$defs/MediaRef",
+          "description": "Its Asset's media."
+        },
+        "name": {
+          "type": "string"
+        },
+        "position": {
+          "default": [
+            0,
+            0,
+            0
+          ],
+          "description": "As x, y and z in metres.",
+          "items": {
+            "$ref": "#/$defs/Millionths"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "rotation": {
+          "default": [
+            0,
+            0,
+            0,
+            1000000
+          ],
+          "description": "The quaternion x, y, z, w. It is normalised, as a camera's is.",
+          "items": {
+            "$ref": "#/$defs/Millionths"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "scale": {
+          "default": [
+            1000000,
+            1000000,
+            1000000
+          ],
+          "description": "By how much along x, y and z, none of which is 0. Below 0 it is mirrored.",
+          "items": {
+            "$ref": "#/$defs/Millionths"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "asset",
+        "media"
+      ],
+      "type": "object"
+    },
     "Retirement": {
       "description": "The end of an Endpoint.",
       "properties": {
@@ -17020,6 +17653,10 @@
         "id": {
           "$ref": "#/$defs/SceneId"
         },
+        "location": {
+          "$ref": "#/$defs/Location",
+          "description": "The 3D content that its Shots share. Left out while there is none."
+        },
         "name": {
           "type": "string"
         },
@@ -17061,7 +17698,7 @@
       "type": "object"
     },
     "Set": {
-      "description": "The 3D spatial content one Shot is staged in. So far that is only its\nvirtual camera.\n\nIts serde form is hashed into cache keys, so whatever joins it is left out\nwhile there is none of it.",
+      "description": "What a Shot has of its own of the 3D space that it is filmed in. The rest\nof that is its Scene's [`Location`], and [`ResolvedSet`] is both together.",
       "properties": {
         "camera": {
           "$ref": "#/$defs/CameraPath",
@@ -17094,8 +17731,91 @@
               }
             ]
           }
+        },
+        "hidden": {
+          "description": "What isn't there in this Shot, though the Location has it. One that the\nLocation doesn't have does nothing, and is kept: it may come back, and\nso may the Shot.",
+          "items": {
+            "$ref": "#/$defs/SetItemId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "set_pieces": {
+          "items": {
+            "$ref": "#/$defs/SetPiece"
+          },
+          "type": "array"
         }
       },
+      "type": "object"
+    },
+    "SetItemId": {
+      "description": "The id within its project of something that a Location or a Set holds, such\nas a Set Piece. Never reused.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "SetPiece": {
+      "description": "A mesh or splat Asset that stands in a Location or in one Shot's Set.",
+      "properties": {
+        "asset": {
+          "$ref": "#/$defs/AssetId"
+        },
+        "id": {
+          "$ref": "#/$defs/SetItemId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "position": {
+          "default": [
+            0,
+            0,
+            0
+          ],
+          "description": "As x, y and z in metres.",
+          "items": {
+            "$ref": "#/$defs/Millionths"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "rotation": {
+          "default": [
+            0,
+            0,
+            0,
+            1000000
+          ],
+          "description": "The quaternion x, y, z, w. It is normalised, as a camera's is.",
+          "items": {
+            "$ref": "#/$defs/Millionths"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "scale": {
+          "default": [
+            1000000,
+            1000000,
+            1000000
+          ],
+          "description": "By how much along x, y and z, none of which is 0. Below 0 it is mirrored.",
+          "items": {
+            "$ref": "#/$defs/Millionths"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "asset"
+      ],
       "type": "object"
     },
     "ShapeRange": {
@@ -17175,7 +17895,7 @@
               ]
             }
           },
-          "description": "The 3D space it is staged in, with its virtual camera."
+          "description": "What it has of its own of the 3D space it is filmed in, with its\nvirtual camera."
         },
         "takes": {
           "description": "Every Take the Shot's Runs yielded, oldest first.",
@@ -17816,6 +18536,37 @@
         }
       },
       "type": "object"
+    },
+    "TransformProblem": {
+      "description": "Why something can't stand as asked.",
+      "oneOf": [
+        {
+          "description": "All four of its rotation's numbers are 0.",
+          "properties": {
+            "problem": {
+              "const": "no_rotation",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "One of its scales is 0.",
+          "properties": {
+            "problem": {
+              "const": "no_scale",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "UnavailableTier": {
       "description": "A tier this machine can't run Models on.",

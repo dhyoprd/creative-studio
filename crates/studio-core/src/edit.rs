@@ -2,7 +2,7 @@
 //! reversible [`Edit`] that makes it. Applying an edit returns the edit that
 //! reverts it, which is how undo and redo work for every mutation alike.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::api::Mutation;
 use crate::asset::{Asset, AssetId, Ingested};
@@ -25,6 +25,7 @@ use crate::providers::{EndpointId, ModelId};
 use crate::routing::RoutingPolicy;
 use crate::run::{NewTake, TakeMedia};
 use crate::seed::{SeededClip, SeededCue, Seeding};
+use crate::sets::{SetHolder, SetItemId, SetItems, SetPiece, SetPieceChange, Transform};
 use crate::storyboard::{Scene, SceneId, Shot, ShotId, Slot};
 use crate::take::{Take, TakeId, TakeOutput};
 use crate::time::Rational;
@@ -91,6 +92,33 @@ pub(crate) enum Change {
     ApplyCameraMoves {
         shot: ShotId,
         moves: Vec<CameraMove>,
+    },
+    PlaceSetPiece {
+        holder: SetHolder,
+        asset: AssetId,
+        name: Option<String>,
+        transform: Transform,
+    },
+    UpdateSetPiece {
+        item: SetItemId,
+        change: SetPieceChange,
+    },
+    /// Puts a changed copy of what a Shot inherits in its place.
+    UpdateSetPieceInShot {
+        shot: ShotId,
+        item: SetItemId,
+        change: SetPieceChange,
+    },
+    RemoveSetItem {
+        item: SetItemId,
+    },
+    HideSetItem {
+        shot: ShotId,
+        item: SetItemId,
+    },
+    ShowSetItem {
+        shot: ShotId,
+        item: SetItemId,
     },
     CreateCharacter {
         name: String,
@@ -271,6 +299,7 @@ pub(crate) enum Change {
 pub(crate) enum Report {
     Scene(SceneId),
     Shot(ShotId),
+    SetItem(SetItemId),
     Cue(CueId),
     Character(CharacterId),
     Voice(VoiceId),
@@ -330,6 +359,12 @@ impl Change {
             Change::SetAnchoredShots { .. } => Mutation::SetAnchoredShots,
             Change::SetCamera { .. } => Mutation::SetCamera,
             Change::ApplyCameraMoves { .. } => Mutation::ApplyCameraMoves,
+            Change::PlaceSetPiece { .. } => Mutation::PlaceSetPiece,
+            Change::UpdateSetPiece { .. } => Mutation::UpdateSetPiece,
+            Change::UpdateSetPieceInShot { .. } => Mutation::UpdateSetPieceInShot,
+            Change::RemoveSetItem { .. } => Mutation::RemoveSetItem,
+            Change::HideSetItem { .. } => Mutation::HideSetItem,
+            Change::ShowSetItem { .. } => Mutation::ShowSetItem,
             Change::CreateCharacter { .. } => Mutation::CreateCharacter,
             Change::RenameCharacter { .. } => Mutation::RenameCharacter,
             Change::DeleteCharacter { .. } => Mutation::DeleteCharacter,
@@ -421,6 +456,76 @@ impl Change {
                 let set = &state.project.storyboard.shot_mut(shot)?.set;
                 let camera = set.camera.with_moves(&moves)?;
                 (Edit::SetCamera { shot, camera }, None)
+            }
+            Change::PlaceSetPiece {
+                holder,
+                asset,
+                name,
+                transform,
+            } => {
+                let project = &state.project;
+                let mut items = project.set_items(holder)?.clone();
+                let item = state.next_ids.set_item();
+                let piece = project.new_set_piece(item, asset, name, transform)?;
+                items.set_pieces.push(piece);
+                (
+                    Edit::SetItems { holder, items },
+                    Some(Report::SetItem(item)),
+                )
+            }
+            Change::UpdateSetPiece { item, change } => {
+                let project = &state.project;
+                let (holder, piece) = project.set_piece(item)?;
+                let changed = project.changed_set_piece(piece, change)?;
+                let mut items = project.set_items(holder)?.clone();
+                let mut pieces = items.set_pieces.iter_mut();
+                if let Some(piece) = pieces.find(|piece| piece.id == item) {
+                    *piece = changed;
+                }
+                (Edit::SetItems { holder, items }, None)
+            }
+            Change::UpdateSetPieceInShot { shot, item, change } => {
+                let project = &state.project;
+                project.check_inherited(shot, item)?;
+                let (_, piece) = project.set_piece(item)?;
+                let copy = SetPiece {
+                    id: state.next_ids.set_item(),
+                    ..project.changed_set_piece(piece, change)?
+                };
+                let report = Report::SetItem(copy.id);
+                let holder = SetHolder::Shot(shot);
+                let mut items = project.set_items(holder)?.clone();
+                items.set_pieces.push(copy);
+                let mut hidden = project.hidden_in(shot)?.clone();
+                hidden.insert(item);
+                let edits = vec![
+                    Edit::SetHidden { shot, hidden },
+                    Edit::SetItems { holder, items },
+                ];
+                (Edit::All(edits), Some(report))
+            }
+            Change::RemoveSetItem { item } => {
+                let holder = state.project.holder_of(item)?;
+                let items = state.project.set_items(holder)?.without(item);
+                (Edit::SetItems { holder, items }, None)
+            }
+            Change::HideSetItem { shot, item } => {
+                state.project.check_inherited(shot, item)?;
+                let mut hidden = state.project.hidden_in(shot)?.clone();
+                let edit = match hidden.insert(item) {
+                    true => Edit::SetHidden { shot, hidden },
+                    false => Edit::All(Vec::new()),
+                };
+                (edit, None)
+            }
+            Change::ShowSetItem { shot, item } => {
+                let mut hidden = state.project.hidden_in(shot)?.clone();
+                if hidden.remove(&item) {
+                    return Ok((Edit::SetHidden { shot, hidden }, None));
+                }
+                // It is there already, if it is at all.
+                state.project.holder_of(item)?;
+                (Edit::All(Vec::new()), None)
             }
             Change::CreateCharacter { name } => {
                 let id = state.next_ids.character();
@@ -1179,6 +1284,16 @@ pub(crate) enum Edit {
         shot: ShotId,
         camera: CameraPath,
     },
+    /// Gives a Location or a Shot's Set other things to hold.
+    SetItems {
+        holder: SetHolder,
+        items: SetItems,
+    },
+    /// Hides these of its Location in a Shot, and no others.
+    SetHidden {
+        shot: ShotId,
+        hidden: BTreeSet<SetItemId>,
+    },
     InsertCharacter {
         character: Character,
         index: Option<usize>,
@@ -1423,6 +1538,14 @@ impl Edit {
             Edit::SetCamera { shot, camera } => Edit::SetCamera {
                 shot,
                 camera: storyboard.set_camera(shot, camera)?,
+            },
+            Edit::SetItems { holder, items } => Edit::SetItems {
+                holder,
+                items: std::mem::replace(storyboard.set_items_mut(holder)?, items),
+            },
+            Edit::SetHidden { shot, hidden } => Edit::SetHidden {
+                shot,
+                hidden: std::mem::replace(&mut storyboard.shot_mut(shot)?.set.hidden, hidden),
             },
             Edit::InsertCharacter { character, index } => {
                 let id = character.id;

@@ -7,10 +7,11 @@ use std::fmt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::camera::{CameraPath, Set};
+use crate::camera::CameraPath;
 use crate::error::Error;
 use crate::graph::NodeGraph;
 use crate::ordered::{check_name, insertion, reorder};
+use crate::sets::{Location, Set, SetHolder, SetItems};
 use crate::take::{Take, TakeId};
 
 /// A Scene's id within its project. Ids are never reused, even after a
@@ -55,6 +56,9 @@ pub struct Storyboard {
 pub struct Scene {
     pub id: SceneId,
     pub name: String,
+    /// The 3D content that its Shots share. Left out while there is none.
+    #[serde(default, skip_serializing_if = "Location::is_empty")]
+    pub location: Location,
     /// The Scene's Shots, in order.
     pub shots: Vec<Shot>,
 }
@@ -65,7 +69,8 @@ pub struct Shot {
     pub id: ShotId,
     pub name: String,
     pub graph: NodeGraph,
-    /// The 3D space it is staged in, with its virtual camera.
+    /// What it has of its own of the 3D space it is filmed in, with its
+    /// virtual camera.
     #[serde(default)]
     pub set: Set,
     /// Every Take the Shot's Runs yielded, oldest first.
@@ -82,6 +87,7 @@ impl Scene {
         Scene {
             id,
             name,
+            location: Location::default(),
             shots: Vec::new(),
         }
     }
@@ -180,6 +186,17 @@ impl Storyboard {
         ))
     }
 
+    /// What a Location or a Shot's own Set holds, to edit.
+    pub(crate) fn set_items_mut(&mut self, holder: SetHolder) -> Result<&mut SetItems, Error> {
+        match holder {
+            SetHolder::Scene(scene) => {
+                let index = self.scene_index(scene)?;
+                Ok(&mut self.scenes[index].location.items)
+            }
+            SetHolder::Shot(shot) => Ok(&mut self.shot_mut(shot)?.set.items),
+        }
+    }
+
     /// Moves a Shot to `to`, within its Scene or to another Scene or the
     /// unplaced Shots, returning the exact slot it was in. `to.index` is the
     /// Shot's position once moved.
@@ -215,6 +232,13 @@ impl Storyboard {
     pub(crate) fn shot_mut(&mut self, shot: ShotId) -> Result<&mut Shot, Error> {
         let (scene, index) = self.locate_shot(shot)?;
         Ok(&mut self.shots_mut(scene)?[index])
+    }
+
+    /// The Location that `shot` inherits. An unplaced one has none.
+    pub(crate) fn location_of(&self, shot: ShotId) -> Option<&Location> {
+        let mut scenes = self.scenes.iter();
+        let scene = scenes.find(|scene| scene.shots.iter().any(|found| found.id == shot))?;
+        Some(&scene.location)
     }
 
     /// Every Shot: the Scenes' in order, then the unplaced ones.

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::asset::{Asset, AssetId};
 use crate::blobs::BlobHash;
-use crate::camera::{CameraPath, Set};
+use crate::camera::CameraPath;
 use crate::camera_fit::{CameraFit, CameraForm, CameraLoss, CameraWish};
 use crate::character::{Character, CharacterId, Crop};
 use crate::character_lock::{self, DagCharacter, DagReference};
@@ -37,6 +37,7 @@ use crate::routing::{
     Circumstances, EndpointChoice, ModelChoice, Rejection, RejectionReason, Routed, Router,
     RoutingError,
 };
+use crate::sets::{KeyedSet, ResolvedSet};
 use crate::sound_fill::{outlasts, outlasts_message};
 use crate::speech::{
     DagVoice, SpeechWish, ToldVoice, VoiceChoice, VoiceOnOffer, insists_on_words, spoken_language,
@@ -229,9 +230,9 @@ pub struct DagNode {
     /// The media of each Asset param, by param name, as of compile.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub assets: BTreeMap<String, MediaRef>,
-    /// The Shot's Set as of compile, for a Node whose type reads it.
+    /// What there is in the Shot as of compile, for a Node whose type reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub set: Option<Set>,
+    pub set: Option<ResolvedSet>,
     /// The Node's seed.
     pub seed: u64,
     /// The Endpoint Routing chose, for a Node that asks for a Capability.
@@ -352,7 +353,7 @@ impl DagNode {
             #[serde(skip_serializing_if = "Vec::is_empty")]
             assets: Vec<(&'a str, &'a BlobHash)>,
             #[serde(skip_serializing_if = "Option::is_none")]
-            set: Option<&'a Set>,
+            set: Option<KeyedSet<'a>>,
             /// A Character counts by its name and the images that are sent,
             /// which is all an Endpoint learns of it.
             #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -400,7 +401,7 @@ impl DagNode {
                 .iter()
                 .map(|(name, media)| (name.as_str(), &media.blob))
                 .collect(),
-            set: self.set.as_ref(),
+            set: self.set.as_ref().map(ResolvedSet::keyed),
             characters: self
                 .characters
                 .iter()
@@ -1183,8 +1184,10 @@ struct Compiler<'a> {
     project: &'a Project,
     owner: Owner,
     graph: &'a NodeGraph,
-    /// The Shot's, for the Nodes that read it. A Cue has none.
-    set: Option<&'a Set>,
+    /// What there is in the Shot, for the Nodes that read it. A Cue has no Set.
+    set: Option<ResolvedSet>,
+    /// The Shot's virtual camera.
+    camera: Option<&'a CameraPath>,
     node_types: &'a NodeRegistry,
     router: Router<'a>,
     /// How large and long what each Node so far makes is, where that is
@@ -1288,7 +1291,11 @@ impl<'a> Compiler<'a> {
             project,
             owner,
             graph: owned.graph,
-            set: owned.set,
+            set: owner
+                .shot()
+                .map(|shot| project.resolved_set(shot))
+                .transpose()?,
+            camera: owned.set.map(|set| &set.camera),
             node_types,
             router: Router {
                 policy: &project.routing_policy,
@@ -1537,7 +1544,7 @@ impl<'a> Compiler<'a> {
             version: node_type.version,
             params,
             assets,
-            set: node_type.reads_set.then(|| self.set.cloned()).flatten(),
+            set: self.set.clone().filter(|_| node_type.reads_set),
             seed: node.seed,
             endpoint,
             cost,
@@ -1993,7 +2000,7 @@ impl<'a> Compiler<'a> {
             Some(port.reads_set && is_camera)
         };
         let has_it = inputs.iter().any(|i| is_from_the_set(i) == Some(true));
-        self.set.filter(|_| has_it).map(|set| &set.camera)
+        self.camera.filter(|_| has_it)
     }
 
     /// The Assets that a Node works from: those its Asset params name, and the
@@ -3140,7 +3147,7 @@ mod tests {
                 n.params.insert("loop".to_owned(), ParamValue::Bool(true));
             }),
             ("seed", |n, _| n.seed = 8),
-            ("a Set", |n, _| n.set = Some(Set::default())),
+            ("a Set", |n, _| n.set = Some(ResolvedSet::default())),
             ("Endpoint", |n, _| {
                 n.endpoint.as_mut().unwrap().id = EndpointId("other".to_owned())
             }),

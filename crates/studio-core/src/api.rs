@@ -42,6 +42,7 @@ use crate::reuse::Reuse;
 use crate::routing::{EndpointChoice, ModelChoice, Rejection, RoutingPolicy};
 use crate::run::RunId;
 use crate::secrets::{ProviderKey, ProviderStatus};
+use crate::sets::{ResolvedSet, SetHolder, SetItemId, SetPieceChange, Transform};
 use crate::simple_shape::SimpleShape;
 use crate::storyboard::{SceneId, ShotId};
 use crate::take::{Take, TakeId};
@@ -216,6 +217,54 @@ pub enum Command {
         shot: ShotId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         keys: Option<Vec<CameraKey>>,
+    },
+    /// Puts a mesh or splat Asset into a Scene's Location, and so into all its
+    /// Shots, or into one Shot's own Set. Without a name it is called as its
+    /// Asset is. The reply is the id that it has for good.
+    PlaceSetPiece {
+        project: ProjectId,
+        #[serde(flatten)]
+        holder: SetHolder,
+        asset: AssetId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(flatten)]
+        transform: Transform,
+    },
+    /// Changes what is given of a Set Piece, wherever it is: one of a Location
+    /// in every Shot of the Scene, except where a Shot hides it.
+    UpdateSetPiece {
+        project: ProjectId,
+        item: SetItemId,
+        #[serde(flatten)]
+        change: SetPieceChange,
+    },
+    /// Changes a Set Piece of the Location in one Shot alone: hides it there,
+    /// and gives the Shot a copy of its own with what is given changed, as one
+    /// undo step. The reply is the id of the copy.
+    UpdateSetPieceInShot {
+        project: ProjectId,
+        shot: ShotId,
+        item: SetItemId,
+        #[serde(flatten)]
+        change: SetPieceChange,
+    },
+    /// Takes something out of the Location or the Set that holds it.
+    RemoveSetItem {
+        project: ProjectId,
+        item: SetItemId,
+    },
+    /// Hides something of a Shot's Location in that Shot alone.
+    HideSetItem {
+        project: ProjectId,
+        shot: ShotId,
+        item: SetItemId,
+    },
+    /// Shows something again that a Shot hides of its Location.
+    ShowSetItem {
+        project: ProjectId,
+        shot: ShotId,
+        item: SetItemId,
     },
     /// Adds Camera Moves to a Shot's virtual camera, in the order given, as
     /// one undo step. They are written as keys, and not kept as Moves. A Move
@@ -622,6 +671,12 @@ pub enum Command {
         project: ProjectId,
         shot: ShotId,
         times: CameraTimes,
+    },
+    /// All that there is in a Shot: its Scene's Location without what the Shot
+    /// hides, then the Shot's own, and its virtual camera.
+    ResolveSet {
+        project: ProjectId,
+        shot: ShotId,
     },
     /// A Shot's virtual camera as the Camera Moves that come nearest to it,
     /// with what they don't express.
@@ -1131,6 +1186,11 @@ pub enum Reply {
         revision: Revision,
         asset: AssetId,
     },
+    /// Something is in a Location or a Set that wasn't, and `item` is its id.
+    SetItemPlaced {
+        revision: Revision,
+        item: SetItemId,
+    },
     /// `keep_as_asset` or `add_simple_shape` was applied, and `asset` is the one
     /// that was asked for. If the project had it `already`, nothing changed and
     /// it is still at `revision`.
@@ -1179,6 +1239,10 @@ pub enum Reply {
     /// A Shot's virtual camera at each moment asked for, in that order.
     CameraSamples {
         samples: Vec<CameraSample>,
+    },
+    /// All that there is in a Shot.
+    ResolvedSet {
+        set: ResolvedSet,
     },
     /// A Shot's virtual camera as Camera Moves.
     CameraMoves {
@@ -1684,6 +1748,12 @@ pub enum Mutation {
     SetAnchoredShots,
     SetCamera,
     ApplyCameraMoves,
+    PlaceSetPiece,
+    UpdateSetPiece,
+    UpdateSetPieceInShot,
+    RemoveSetItem,
+    HideSetItem,
+    ShowSetItem,
     CreateCharacter,
     RenameCharacter,
     DeleteCharacter,
