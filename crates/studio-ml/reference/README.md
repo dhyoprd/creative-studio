@@ -275,10 +275,11 @@ The text encoder's GGUF files are Qwen's own, of Qwen3-4B. Two of
 Z-Image-Turbo's three files are that Model's, by their SHA-256. The third holds
 the last layer and the norm after it, which Z-Image-Turbo doesn't use.
 
-## Chatterbox Turbo
+## Chatterbox
 
-Its networks are the publisher's own ONNX files, and the code around them was
+Turbo's networks are the publisher's own ONNX files, and the code around them was
 compared with the publisher's in <https://github.com/dhyoprd/creative-studio/issues/274>.
+That around Multilingual's was in <https://github.com/dhyoprd/creative-studio/issues/276>.
 To hear the real weights, after a change of that code or of ONNX Runtime's
 version: put the files of a build that `crates/studio-ml/src/local/catalog.rs`
 names in one folder, and then
@@ -294,3 +295,35 @@ CHATTERBOX_BUILD=local/chatterbox-turbo-q4 CHATTERBOX_WEIGHTS=<that folder> \
 It says the text twice, prints how long each took, and fails if the second isn't
 the same sound. What the first one says has to be heard. Delete the recording
 afterwards, unless it is of yourself.
+
+### The review of Multilingual's ONNX files
+
+The publisher has none of this Model, so the catalog pins somebody else's, from
+[`onnx-community/chatterbox-multilingual-ONNX`](https://huggingface.co/onnx-community/chatterbox-multilingual-ONNX)
+at 452d3f43 (ADR-0023). This says whether they hold the publisher's numbers:
+
+```sh
+venv/bin/python -I crates/studio-ml/reference/chatterbox_onnx.py <their folder> <the publisher's folder>
+```
+
+It looks for every tensor of the ONNX files among those of the publisher's that
+the catalog names with them. On 2027-01-01 it read all of both:
+
+| File | Numbers compared | What it found |
+| --- | --- | --- |
+| `language_model_fp16.onnx` | 511,769,600 | each is the publisher's, rounded to 16 bits |
+| `language_model_q4.onnx` | 511,769,600 | each is within one step of 4 bits of the publisher's |
+| `embed_tokens.onnx` | 17,097,728 | each is the publisher's |
+| `conditional_decoder.onnx` | 133,507,152 | 107,676,656 are the publisher's, and 20,627,328 more with a norm folded in |
+| `speech_encoder.onnx` | 147,832,032 | 142,723,200 are the publisher's, and 4,738,336 more with a norm folded in |
+
+An export folds a norm into the weights of the layer before it, which multiplies
+each row of them by a number. The script tells such a tensor by the directions
+of its rows, and doesn't check what they were multiplied by.
+
+The rest are 5.2 million numbers of the decoder and 0.4 million of the encoder.
+By their names and shapes they are what an export works out beforehand: tables of
+sines and cosines, windows and bands of a spectrum, what the steps in time make
+of each block, the slopes of the `Snake` activations, and the offsets that go
+with the folded norms. The script lists them. That they do what the publisher's
+code does shows only in the sound, which #276 compares.

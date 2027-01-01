@@ -1008,14 +1008,15 @@ fn turbo(manifest: WeightManifest, working: u64, typical: f32) -> Build {
 
 /// The Endpoint of a Chatterbox Multilingual build on a CPU.
 fn multilingual_on_cpu(manifest: WeightManifest) -> Build {
-    // TODO
-    multilingual(manifest, 0, 25.0)
+    // Measured as Turbo was, in French (#276).
+    multilingual(manifest, 0, 20.0)
 }
 
 /// The Endpoint of a Chatterbox Multilingual build on an NVIDIA GPU.
 fn multilingual_on_nvidia(manifest: WeightManifest) -> Build {
-    // TODO
-    let typical = 10.0;
+    // Measured as Turbo was, in French (#276). Loading it takes some ten seconds
+    // more too. It took 3.6 GB, and needs as much to spare.
+    let typical = 5.0;
     let all = 6_000_000_000;
     let working = all - chatterbox::talker_size(&manifest);
     on_nvidia(multilingual(manifest, working, typical), all)

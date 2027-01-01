@@ -1,6 +1,7 @@
 //! Tickets #275 and #276: lines spoken on this machine, by Chatterbox Turbo and
-//! Chatterbox Multilingual. The Models run on fixture weights: what it says is a tone for each token, so it tells
-//! nothing but which text, recording and chance it was made from.
+//! Chatterbox Multilingual. The Models run on fixture weights: what one says is
+//! a tone for each token, so it tells nothing but which text, recording and
+//! chance it was made from.
 
 mod common;
 

@@ -45,3 +45,11 @@ The architecture spec gives `studio-ml` local DiTs (Wan, HunyuanVideo, Flux), Co
 - **Two builds.** The one in 4 bits runs on any CPU. It is the one Model that makes something there, as it is small and nearly as fast as it speaks; the CPU tier is otherwise still for analysis Models. With an NVIDIA GPU that has 4.5 GB the one in 16-bit floats is offered, and goes before the other as the largest that fits. Both have the encoder in 4 bits, which keeps a voice better and listens on the CPU, once for a Job. CUDA itself has to be built in, as for the other Models.
 - **What was measured with the app's own code**, on a Core i7-14700F and an RTX 5060 with 8 GB. A paragraph with 13 seconds of speech took the CPU 17 s, loading included, with 1.6 GB at most. It took the GPU 7 s, and 17 s the first time. No text took more than 2.3 GB of the GPU's memory, as it says at most 300 characters in one go. The figure asked for leaves room for slow speakers, the driver and the app's own Preview.
 - **Nothing stays loaded on a CPU**, as with the other Models, so each Job there loads it again in some three seconds.
+
+## Chatterbox Multilingual, 2027-01-01
+
+- **The same Model for other languages**, on the code that Turbo runs on (#276). Two builds again: 4 bits for any CPU, and 16-bit floats for an NVIDIA GPU that has 6 GB.
+- **It speaks 20 of the publisher's 23 languages.** The other three can't be understood unless their text is prepared first. Chinese needs the keys that type each character and the words kept apart, Japanese needs how its characters are read, and Hebrew its vowels. The publisher does that with other packages, of which the one for Japanese is GPL. #276 has the list.
+- **The language has to be told**, as it reads each letter in the way of one language. A Node that doesn't say it rules this Model out with that reason.
+- **English goes to Turbo.** Multilingual speaks it too, for a Node that is pinned to it, but is rated lower.
+- **What was measured with the app's own code**, as for Turbo. A line of some hundred characters took the CPU about 20 s, loading included, with 3.5 GB at most. It took the GPU 5 s, and 16 s the first time. The longest text it says in one go took 3.6 GB of the GPU's memory.

@@ -37,3 +37,9 @@ A headless engine downloads for a Job only when started with `--allow-model-down
 
 - **A graph and its tensors are two files of a manifest.** Chatterbox Turbo's are published so. The store refuses a graph that looks for its tensors anywhere but in the file beside it, which has the same name with `_data` at the end. As the store calls each file by its hash, the graph is told the real name as it is opened. Nothing on the disk changes.
 - **A manifest can have a note**, for what else is to be known of a build before it is used. The Models page shows it, and so does a Run before it downloads the build. Chatterbox Turbo's says that what it makes has no watermark: the publisher's own program adds one, and that part isn't among the files.
+
+## Chatterbox Multilingual's ONNX files, 2027-01-01
+
+- **They are a reviewed community conversion.** The publisher has ONNX files of Turbo only. We pin those of [`onnx-community/chatterbox-multilingual-ONNX`](https://huggingface.co/onnx-community/chatterbox-multilingual-ONNX) with the publisher's files they were made from. They are of its first multilingual network, and there are later ones without a conversion.
+- **The numbers are the publisher's.** `crates/studio-ml/reference/chatterbox_onnx.py` holds every tensor against the publisher's. `crates/studio-ml/reference/README.md` has what it found, and #276 how the speech of both compares.
+- **The conversion hears a voice less well than the publisher's code.** One token that stands for the whole voice is the same for everybody in it, and it makes another embedding of the voice. What it says is as easy to understand, and a little less like the recording. We keep it as it is: working both out by ourselves made the voice more alike, and some languages harder to understand.

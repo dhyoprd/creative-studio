@@ -11,8 +11,14 @@ use ort::value::Tensor;
 use super::{BANDS, COLUMNS, Member, START, draw, embedded, lacks, numbers, whole};
 use crate::local::{NoResult, invalid};
 
-/// What it speaks, of the languages that the publisher names.
-pub(in crate::local) const LANGUAGES: [&str; 3] = ["en", "fr", "ko"];
+/// What it speaks, of the languages that the publisher names. Three more need
+/// their text prepared by what isn't here: Chinese by the keys that type each
+/// character, Japanese by how its characters are read, and Hebrew by its
+/// vowels. Without that they can't be understood (#276).
+pub(in crate::local) const LANGUAGES: [&str; 20] = [
+    "ar", "da", "de", "el", "en", "es", "fi", "fr", "hi", "it", "ko", "ms", "nl", "no", "pl", "pt",
+    "ru", "sv", "sw", "tr",
+];
 
 /// How a text starts and ends, and what stands before it for how it is said.
 const TEXT_STARTS: i64 = 255;
