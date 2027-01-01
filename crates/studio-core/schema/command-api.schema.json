@@ -761,6 +761,11 @@
           "type": "string"
         },
         {
+          "const": "talking_video",
+          "description": "A still come to life: whoever is seen in it says what is heard.",
+          "type": "string"
+        },
+        {
           "const": "text_to_speech",
           "description": "A text said in a Voice. An Endpoint that makes video with sound of its\nown doesn't offer it: what is said there is in nobody's Voice.",
           "type": "string"
@@ -7821,6 +7826,60 @@
           "type": "object"
         },
         {
+          "description": "The picture it would work from is too narrow or too wide.",
+          "properties": {
+            "given": {
+              "$ref": "#/$defs/Format"
+            },
+            "limit": {
+              "const": "picture_shape",
+              "type": "string"
+            },
+            "narrowest": {
+              "$ref": "#/$defs/Aspect"
+            },
+            "widest": {
+              "$ref": "#/$defs/Aspect"
+            }
+          },
+          "required": [
+            "limit",
+            "given",
+            "narrowest",
+            "widest"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The picture it would work from is too small or too large.",
+          "properties": {
+            "fewest": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "given": {
+              "$ref": "#/$defs/Format"
+            },
+            "limit": {
+              "const": "picture_sides",
+              "type": "string"
+            },
+            "most": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "limit",
+            "given",
+            "fewest",
+            "most"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The video it would work from has too many Frames.",
           "properties": {
             "given": {
@@ -8338,6 +8397,10 @@
         "instrumental": {
           "description": "Whether it can promise that nobody sings, if it makes music.",
           "type": "boolean"
+        },
+        "picture": {
+          "$ref": "#/$defs/PictureLimits",
+          "description": "The pictures it works from. Any unless it says otherwise."
         },
         "refuses": {
           "description": "The parts of a request that it takes one of each pair of, but not both.",
@@ -9490,6 +9553,38 @@
           "type": "object"
         }
       ]
+    },
+    "PictureLimits": {
+      "description": "Which pictures an Endpoint works from, by their shape and size.",
+      "properties": {
+        "shapes": {
+          "description": "The narrowest and the widest shape. Without them, any.",
+          "items": {
+            "$ref": "#/$defs/Aspect"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "sides": {
+          "description": "The fewest and the most pixels that either side has. Without them, any\nnumber.",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "Place": {
       "description": "When a sound that a Node lays out with others starts. Speech has no known\nlength before it is made, so one can follow another.",

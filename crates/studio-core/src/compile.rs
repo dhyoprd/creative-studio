@@ -1725,6 +1725,7 @@ impl<'a> Compiler<'a> {
             | Capability::TextToMusic
             | Capability::VideoToAudio
             | Capability::LipSync
+            | Capability::TalkingVideo
             | Capability::TextToSpeech
             | Capability::VoiceClone
             | Capability::Alignment
@@ -1806,8 +1807,12 @@ impl<'a> Compiler<'a> {
             // It makes no picture, whatever that of its video is like.
             (source.frame_size, source.frames) = (None, None);
         }
+        let speaks = capability == Capability::TalkingVideo;
+        // What is made has a size of its own.
+        let picture = source.frame_size.take_if(|_| speaks);
         let sound = media.iter().find(|(port, _)| *port == PortType::Audio);
         let sound = match (source.duration, sound.and_then(|(_, made)| made.duration)) {
+            (Some(length), _) if speaks => Some(SoundWish::Lasts(length)),
             _ if !fills_up => None,
             // It is filled up to the end of the video before it is sent.
             (Some(video), _) => Some(SoundWish::Lasts(video)),
@@ -1841,6 +1846,7 @@ impl<'a> Compiler<'a> {
             camera,
             characters: characters.iter().map(DagCharacter::wish).collect(),
             first_image: capability == Capability::ImageToVideo,
+            picture,
             controls: controls.collect(),
             speech: (capability == Capability::TextToSpeech).then(|| SpeechWish {
                 voice: voice.map(VoiceOnOffer::wish),
@@ -2159,6 +2165,8 @@ fn asked_size(project: &Project, capability: Capability) -> Option<Format> {
         | Capability::TextToSpeech
         | Capability::VoiceClone
         | Capability::Alignment => None,
+        // In the shape of the image it is of, at a size of its own.
+        Capability::TalkingVideo => None,
         // As large as the media it is of.
         Capability::DepthEstimation | Capability::LipSync => None,
         // They make no picture.
@@ -2589,6 +2597,13 @@ mod tests {
                 &[("video", PortType::Video)],
                 &[],
                 Some(Capability::LipSync),
+            ),
+            node_type(
+                "talking_video",
+                &[("image", PortType::Image), ("audio", PortType::Audio)],
+                &[("video", PortType::Video)],
+                &[],
+                Some(Capability::TalkingVideo),
             ),
             node_type(
                 "listen",
@@ -3885,6 +3900,42 @@ mod tests {
         ]
         .map(|unmet| RejectionReason::LimitUnmet { unmet });
         assert_eq!(why, [&brief, &long]);
+    }
+
+    #[test]
+    fn a_talking_video_is_as_long_as_its_sound_at_a_size_of_its_own() {
+        let mut graph = Graph::default();
+        let [seen, heard] = [1, 2].map(|asset| source(&mut graph, asset));
+        let talks = graph.add("talking_video");
+        graph.connect(seen, "media", talks, "image");
+        graph.connect(heard, "media", talks, "audio");
+        graph.output(talks);
+        let mut project = project(graph);
+        project.assets = a_still_and_a_video();
+        project.assets[1].spec = a_sound_of(7);
+        let talking = Capability::TalkingVideo;
+        let compiled = compile_asking(
+            &project,
+            SHOT,
+            Revision(3),
+            &registry(),
+            &[priced("talking", talking, "0.10", PriceUnit::OutputSecond)],
+            &circumstances(),
+            &|_, _| None,
+        );
+        let (dag, asks) = compiled.unwrap();
+        let (node, ask) = (&dag.nodes[2], &asks.0[&talks]);
+
+        let length = Rational::whole(7);
+        assert_eq!(node.cost, Some(dollars("0.70")));
+        assert!(node.params.is_empty(), "{:?}", node.params);
+        assert_eq!(ask.wishes.picture, Some(Format::new(2, 2).unwrap()));
+        assert_eq!(ask.wishes.sound, Some(SoundWish::Lasts(length)));
+        let of_that_length = Extent {
+            duration: Some(length),
+            ..Extent::default()
+        };
+        assert_eq!(ask.made, of_that_length);
     }
 
     /// The graph's lengths are known only once its first Nodes have run.

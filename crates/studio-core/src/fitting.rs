@@ -53,6 +53,9 @@ pub struct Limits {
     /// The most Frames of a video it works from. Without it, any number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_frames: Option<u64>,
+    /// The pictures it works from. Any unless it says otherwise.
+    #[serde(default, skip_serializing_if = "PictureLimits::is_any")]
+    pub picture: PictureLimits,
     /// How it takes a camera, if it makes video. In words unless it says
     /// otherwise.
     #[serde(default, skip_serializing_if = "CameraForm::is_words")]
@@ -82,6 +85,24 @@ pub struct Limits {
     /// Whether it can promise that nobody sings, if it makes music.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub instrumental: bool,
+}
+
+/// Which pictures an Endpoint works from, by their shape and size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct PictureLimits {
+    /// The narrowest and the widest shape. Without them, any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shapes: Option<[Aspect; 2]>,
+    /// The fewest and the most pixels that either side has. Without them, any
+    /// number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sides: Option<[u32; 2]>,
+}
+
+impl PictureLimits {
+    fn is_any(&self) -> bool {
+        *self == PictureLimits::default()
+    }
 }
 
 /// How many Frames an Endpoint makes a video of: `min`, and every `step`
@@ -391,6 +412,9 @@ pub struct Wishes {
     pub first_image: bool,
     /// The Control Maps that are to steer it.
     pub controls: Vec<ControlWish>,
+    /// How large the picture is that it works from, where that is known and what
+    /// is made has its shape but a size of its own. It isn't part of `source`.
+    pub picture: Option<Format>,
     /// How it is to be said, for a Node that speaks. Its text is in `source`.
     pub speech: Option<SpeechWish>,
     /// Whether nobody may sing in it, for a Node that makes music.
@@ -475,6 +499,20 @@ pub enum LimitUnmet {
     /// The sound it would be sent along with a picture is too short.
     #[error("it takes at least {} of sound, not {}", seconds(*shortest), seconds(*given))]
     SoundTooShort { given: Rational, shortest: Rational },
+    /// The picture it would work from is too narrow or too wide.
+    #[error("it takes pictures from {narrowest} to {widest}, not {}", pixels(*given))]
+    PictureShape {
+        given: Format,
+        narrowest: Aspect,
+        widest: Aspect,
+    },
+    /// The picture it would work from is too small or too large.
+    #[error("it takes pictures of {fewest} to {most} pixels a side, not {}", pixels(*given))]
+    PictureSides {
+        given: Format,
+        fewest: u32,
+        most: u32,
+    },
     /// The video it would work from has too many Frames.
     #[error("it takes a video of at most {most} Frames, not {given}")]
     SourceFrames { given: u64, most: u64 },
@@ -593,6 +631,9 @@ impl Limits {
             && given > most
         {
             return Err(LimitUnmet::SourceFrames { given, most });
+        }
+        if let Some(given) = wishes.picture.or(wishes.source.frame_size) {
+            self.take_picture(given)?;
         }
         if wishes.instrumental && !self.instrumental {
             return Err(LimitUnmet::Instrumental);
@@ -717,6 +758,34 @@ impl Limits {
             },
             Past::Shortest(shortest) => LimitUnmet::SourceTooShort { given, shortest },
         })
+    }
+
+    /// Whether it works from a picture as large as `given`.
+    pub fn take_picture(&self, given: Format) -> Result<(), LimitUnmet> {
+        let PictureLimits { shapes, sides } = self.picture;
+        if let Some([narrowest, widest]) = shapes {
+            let shape = Aspect::of(given);
+            let is_past = |end: Aspect, past| shape.cmp_width(end) == past && !end.is_of(given);
+            if is_past(narrowest, Ordering::Less) || is_past(widest, Ordering::Greater) {
+                return Err(LimitUnmet::PictureShape {
+                    given,
+                    narrowest,
+                    widest,
+                });
+            }
+        }
+        if let Some([fewest, most]) = sides
+            && ![given.width(), given.height()]
+                .iter()
+                .all(|side| (fewest..=most).contains(side))
+        {
+            return Err(LimitUnmet::PictureSides {
+                given,
+                fewest,
+                most,
+            });
+        }
+        Ok(())
     }
 
     /// Whether it takes `given` seconds of sound along with a picture, give or
@@ -929,6 +998,62 @@ mod tests {
             fitted.warnings[0].to_string(),
             "the Endpoint makes 1:1, not 4:5: the Take will be letterboxed"
         );
+    }
+
+    #[test]
+    fn a_picture_is_held_to_the_shapes_and_sides_taken() {
+        let limits = Limits {
+            picture: PictureLimits {
+                shapes: Some([aspect("2:5"), aspect("5:2")]),
+                sides: Some([300, 6000]),
+            },
+            ..Limits::default()
+        };
+        let take = |(width, height)| limits.take_picture(size(width, height));
+        for taken in [
+            (300, 300),
+            (6000, 6000),
+            (400, 1000),
+            (1000, 401),
+            (853, 341),
+        ] {
+            assert_eq!(take(taken), Ok(()), "{taken:?}");
+        }
+        let said = |given| take(given).unwrap_err().to_string();
+        assert_eq!(
+            said((400, 1010)),
+            "it takes pictures from 2:5 to 5:2, not 400x1010"
+        );
+        assert_eq!(
+            said((1920, 400)),
+            "it takes pictures from 2:5 to 5:2, not 1920x400"
+        );
+        assert_eq!(
+            said((299, 300)),
+            "it takes pictures of 300 to 6000 pixels a side, not 299x300"
+        );
+
+        // However it is given: to start a video on, or to speak.
+        let given = size(299, 300);
+        let first_image = Wishes {
+            source: Extent {
+                frame_size: Some(given),
+                ..Extent::default()
+            },
+            ..of_size(VERTICAL)
+        };
+        let speaking = Wishes {
+            picture: Some(given),
+            ..Wishes::default()
+        };
+        for wishes in [first_image, speaking] {
+            let unmet = LimitUnmet::PictureSides {
+                given,
+                fewest: 300,
+                most: 6000,
+            };
+            assert_eq!(limits.fit(&wishes), Err(unmet));
+        }
     }
 
     #[test]

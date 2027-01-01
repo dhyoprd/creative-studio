@@ -5,6 +5,7 @@ mod dsp;
 mod foley;
 mod lip_sync;
 mod music;
+mod talking_video;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -20,6 +21,7 @@ pub use dsp::{FADE, GAIN, LOUDNESS_NORMALIZE, MIX, SILENCE_TRIM, TRIM_PAD_OFFSET
 pub use foley::VIDEO_TO_AUDIO;
 pub use lip_sync::LIP_SYNC;
 pub use music::TEXT_TO_MUSIC;
+pub use talking_video::TALKING_VIDEO;
 
 /// A generic Job Node for `Capability::TextToSoundEffect`: a sound effect
 /// from its `prompt` input, on its `audio` output. It is at least `duration`
@@ -56,6 +58,10 @@ pub fn node_types() -> Vec<(NodeTypeDescriptor, Arc<dyn Executor>)> {
         (
             lip_sync::descriptor(),
             Arc::new(JobNode::new(lip_sync::request, &["video"])),
+        ),
+        (
+            talking_video::descriptor(),
+            Arc::new(JobNode::new(talking_video::request, &["video"])),
         ),
         (alignment::descriptor(), Arc::new(alignment::Alignment)),
     ];
@@ -132,11 +138,16 @@ fn prompt_and_length(
     Ok((prompt, duration))
 }
 
+/// The text on the input `port`, if it has any words.
+fn words_on<'a>(port: &str, inputs: &'a Values) -> Option<&'a str> {
+    let text = inputs.get(port).and_then(Value::as_text);
+    text.filter(|text| !text.trim().is_empty())
+}
+
 /// The text on the `text` input, if it has any words. One that wasn't known at
 /// compile is only now held against what the Endpoint takes.
 fn text_taken<'a>(ctx: &ExecCtx<'_>, inputs: &'a Values) -> Result<Option<&'a str>, ExecError> {
-    let text = inputs.get("text").and_then(Value::as_text);
-    let text = text.filter(|text| !text.trim().is_empty());
+    let text = words_on("text", inputs);
     if let Some(text) = text {
         let length = text_length(text);
         ctx.hold_to_limits(|limits| limits.speech.take_text(length))?;

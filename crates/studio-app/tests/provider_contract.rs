@@ -206,14 +206,23 @@ fn is_of_the_shape_asked(made: &MediaSpec, request: &JobRequest) {
             let (MediaSpec::Video(given), MediaSpec::Video(made)) = (&video.spec, made) else {
                 panic!("{request:?} made {made:?}");
             };
-            let most = given.duration.checked_add(Rational::new(1, 5).unwrap());
-            let least = made.duration.checked_add(Rational::new(1, 5).unwrap());
-            assert!(made.duration <= most.unwrap() && least.unwrap() >= given.duration);
+            lasts_about(
+                &MediaSpec::Video(made.clone()),
+                given.duration,
+                Rational::new(1, 5).unwrap(),
+            );
             assert_eq!(
                 (made.width, made.height, made.frame_rate),
                 (given.width, given.height, given.frame_rate)
             );
             return;
+        }
+        JobRequest::TalkingVideo { image, audio, .. } => {
+            let (given, sound) = (image.spec.size().unwrap(), audio.spec.sound().unwrap());
+            let shape = |(width, height)| f64::from(width) / f64::from(height);
+            let made_size = made.size().unwrap();
+            assert!((shape(made_size) / shape(given) - 1.0).abs() < 0.02);
+            return lasts_about(made, sound.duration, Rational::new(1, 5).unwrap());
         }
         JobRequest::FaceDetection { .. }
         | JobRequest::FaceEmbedding { .. }
@@ -235,6 +244,16 @@ fn is_of_the_shape_asked(made: &MediaSpec, request: &JobRequest) {
     }
 }
 
+/// Whether `made` is a video of `length` seconds, give or take `slack`.
+fn lasts_about(made: &MediaSpec, length: Rational, slack: Rational) {
+    let MediaSpec::Video(made) = made else {
+        panic!("expected a video, got {made:?}");
+    };
+    let most = length.checked_add(slack).unwrap();
+    let least = made.duration.checked_add(slack).unwrap();
+    assert!(made.duration <= most && least >= length, "{made:?}");
+}
+
 /// Whether `made` is the kind of media `request` asks for, at its size, rate
 /// and length.
 fn is_as_asked(made: &MediaSpec, request: &JobRequest) {
@@ -243,6 +262,12 @@ fn is_as_asked(made: &MediaSpec, request: &JobRequest) {
         // As large and as long, and at the same rate.
         JobRequest::DepthEstimation { media: given } | JobRequest::LipSync { video: given, .. } => {
             return is_the_map_of(&given.spec, made);
+        }
+        JobRequest::TalkingVideo { image, audio, .. } => {
+            assert_eq!(made.size(), image.spec.size());
+            let sound = audio.spec.sound().unwrap();
+            // To the end of its last frame.
+            return lasts_about(made, sound.duration, Rational::new(1, 24).unwrap());
         }
         JobRequest::TextToVideo {
             duration,
@@ -1603,6 +1628,35 @@ fn syncing_lips() -> Subject {
     }
 }
 
+/// The test Provider having stills say what is heard in a sound.
+fn talking() -> Subject {
+    let talk = |image: &str, sound: &str, prompt: Option<&str>| JobRequest::TalkingVideo {
+        image: media(&ml_fixture(image)),
+        audio: media(&fixture(sound)),
+        prompt: prompt.map(str::to_owned),
+        seed: 7,
+    };
+    let mut subject = test_provider(false, |prompt, seed| JobRequest::TalkingVideo {
+        image: media(&ml_fixture("rembrandt.png")),
+        audio: media(&fixture("clicks.flac")),
+        prompt: Some(prompt.to_owned()),
+        seed,
+    });
+    subject.others.extend([
+        talk("rembrandt.png", "clicks.flac", None),
+        talk("rembrandt.png", "clicks.mp3", Some("A lighthouse at dusk")),
+        talk(
+            "pose/image.png",
+            "clicks.flac",
+            Some("A lighthouse at dusk"),
+        ),
+    ]);
+    let images = ["rembrandt.png", "pose/image.png"].map(ml_fixture);
+    let sounds = ["clicks.flac", "clicks.mp3"].map(fixture);
+    subject.files = images.into_iter().chain(sounds).collect();
+    subject
+}
+
 /// The user's only Provider Key.
 struct TestKey;
 
@@ -1882,6 +1936,8 @@ contract_suite!(the_test_provider_making_foley, making_foley());
 input_suite!(the_test_provider_given_a_video_to_hear, making_foley());
 contract_suite!(the_test_provider_syncing_lips, syncing_lips());
 input_suite!(the_test_provider_given_a_video_and_a_line, syncing_lips());
+contract_suite!(the_test_provider_having_a_still_talk, talking());
+input_suite!(the_test_provider_given_a_still_and_a_line, talking());
 contract_suite!(the_test_provider_speaking_by_id, speaking_by_id());
 contract_suite!(the_test_provider_speaking_by_sounds, speaking_by_sounds());
 input_suite!(

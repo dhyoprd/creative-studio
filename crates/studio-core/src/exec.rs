@@ -255,6 +255,12 @@ pub struct ExecCtx<'a> {
     pub(crate) supervisor: &'a dyn Supervisor,
 }
 
+/// How long the sound of `media` is.
+fn length_of(media: &MediaRef) -> Result<Rational, ExecError> {
+    let spec = media.spec.sound();
+    Ok(spec.ok_or_else(|| ExecError::silent(&media.spec))?.duration)
+}
+
 impl ExecCtx<'_> {
     /// The resolved param `name`.
     pub fn param(&self, name: &str) -> Option<&ParamValue> {
@@ -347,13 +353,18 @@ impl ExecCtx<'_> {
         sound: &MediaRef,
         length: Rational,
     ) -> Result<MediaRef, ExecError> {
-        let spec = sound.spec.sound();
-        let given = spec.ok_or_else(|| ExecError::silent(&sound.spec))?.duration;
+        let given = length_of(sound)?;
         if outlasts(given, length) {
             return Err(ExecError::failed(outlasts_message(given, length)));
         }
         self.hold_to_limits(|limits| limits.take_sound(length))?;
         self.env.filled_up(sound, length, self.supervisor)
+    }
+
+    /// [`ExecCtx::sound_to_go_with`] a picture that is to last for just as long
+    /// as the `sound`.
+    pub fn sound_to_send(&self, sound: &MediaRef) -> Result<MediaRef, ExecError> {
+        self.sound_to_go_with(sound, length_of(sound)?)
     }
 
     /// What `take` says of the limits of the Node's Endpoint, for an input that
