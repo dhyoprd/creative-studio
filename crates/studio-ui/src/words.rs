@@ -70,6 +70,27 @@ pub(crate) fn thousandths(number: f64) -> String {
     (rounded + 0.0).to_string()
 }
 
+/// `number` with all that is known of it.
+pub(crate) fn exactly(number: f64) -> String {
+    // Not "-0".
+    (number + 0.0).to_string()
+}
+
+/// The number written in `text`.
+pub(crate) fn read_number(text: &str) -> Result<f64, String> {
+    let text = text.trim();
+    let number = text.parse().ok().filter(|number: &f64| number.is_finite());
+    number.ok_or_else(|| format!("“{text}” is not a number: write it like 2.8."))
+}
+
+/// What stands before a box with a number in `unit`, which is empty if it has none.
+pub(crate) fn with_unit(name: &str, unit: &str) -> String {
+    match unit {
+        "" => name.to_owned(),
+        unit => format!("{name} ({unit})"),
+    }
+}
+
 /// `time` in seconds, as [`thousandths`] has it: a sound has no Frames to count.
 pub(crate) fn seconds(time: Rational) -> String {
     thousandths(snap::seconds(time))

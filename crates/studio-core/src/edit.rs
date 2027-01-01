@@ -27,6 +27,7 @@ use crate::routing::RoutingPolicy;
 use crate::run::{NewTake, TakeMedia};
 use crate::seed::{SeededClip, SeededCue, Seeding};
 use crate::sets::{NewSetItem, SetHolder, SetItemChange, SetItemId, SetItemKind, SetItems};
+use crate::simple_shape::PlacedShape;
 use crate::storyboard::{Scene, SceneId, Shot, ShotId, Slot};
 use crate::take::{Take, TakeId, TakeOutput};
 use crate::time::Rational;
@@ -97,6 +98,12 @@ pub(crate) enum Change {
     PlaceSetItem {
         holder: SetHolder,
         new: NewSetItem,
+    },
+    /// Places a shape that ships with the app, and adds it as an Asset first unless
+    /// there is one of it.
+    PlaceSimpleShape {
+        shape: Kept,
+        place: PlacedShape,
     },
     UpdateSetItem {
         item: SetItemId,
@@ -372,6 +379,7 @@ impl Change {
                 SetItemKind::SetPiece => Mutation::PlaceSetPiece,
                 SetItemKind::Light => Mutation::PlaceLight,
             },
+            Change::PlaceSimpleShape { .. } => Mutation::PlaceSimpleShape,
             Change::UpdateSetItem { change, .. } => match change.kind() {
                 SetItemKind::SetPiece => Mutation::UpdateSetPiece,
                 SetItemKind::Light => Mutation::UpdateLight,
@@ -485,6 +493,37 @@ impl Change {
                 let items = items.clone().with(project.new_set_item(item, new)?);
                 let edit = Edit::SetItems { holder, items };
                 (edit, Some(Report::SetItem(item)))
+            }
+            Change::PlaceSimpleShape { shape, place } => {
+                let PlacedShape {
+                    holder,
+                    name,
+                    transform,
+                } = place;
+                let known = state.project.assets.iter().find(|asset| shape.is(asset));
+                let (asset, added) = match known.map(|asset| asset.id) {
+                    Some(asset) => (asset, None),
+                    None => {
+                        let id = state.next_ids.asset();
+                        (id, Some(shape.made.into_asset(id, shape.name)))
+                    }
+                };
+                let item = state.next_ids.set_item();
+                let is_new = added.is_some();
+                // So that it is checked and named as any other.
+                state.project.assets.extend(added);
+                let new = NewSetItem::SetPiece {
+                    asset,
+                    name,
+                    transform,
+                };
+                let project = &state.project;
+                let items = project.storyboard.set_items(holder)?.clone();
+                let items = items.with(project.new_set_item(item, new)?);
+                let added = is_new.then(|| state.project.assets.pop()).flatten();
+                let mut edits = Vec::from_iter(added.map(|asset| Edit::InsertAsset { asset }));
+                edits.push(Edit::SetItems { holder, items });
+                (Edit::All(edits), Some(Report::SetItem(item)))
             }
             Change::UpdateSetItem { item, change } => {
                 if change.is_empty() {

@@ -9739,6 +9739,7 @@
             "set_camera",
             "apply_camera_moves",
             "place_set_piece",
+            "place_simple_shape",
             "update_set_piece",
             "update_set_piece_in_shot",
             "place_light",
@@ -13745,6 +13746,109 @@
               "required": [
                 "project",
                 "asset"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Places a shape that ships with the app, as [`Command::PlaceSetPiece`] does\nwith an Asset. If the project has no Asset of it yet, one is added, and it\nis still one undo step.",
+          "properties": {
+            "method": {
+              "const": "place_simple_shape",
+              "type": "string"
+            },
+            "params": {
+              "description": "Who holds a Set Item: a Scene in its Location, for all its Shots, or one\nShot in its Set. On the wire it is a `scene` or a `shot` beside whatever is\nsaid about it.",
+              "oneOf": [
+                {
+                  "properties": {
+                    "scene": {
+                      "$ref": "#/$defs/SceneId"
+                    }
+                  },
+                  "required": [
+                    "scene"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "shot": {
+                      "$ref": "#/$defs/ShotId"
+                    }
+                  },
+                  "required": [
+                    "shot"
+                  ],
+                  "type": "object"
+                }
+              ],
+              "properties": {
+                "name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "position": {
+                  "default": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "description": "As x, y and z in metres.",
+                  "items": {
+                    "$ref": "#/$defs/Millionths"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": "array"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "rotation": {
+                  "default": [
+                    0,
+                    0,
+                    0,
+                    1000000
+                  ],
+                  "description": "The quaternion x, y, z, w. It is normalised, as a camera's is.",
+                  "items": {
+                    "$ref": "#/$defs/Millionths"
+                  },
+                  "maxItems": 4,
+                  "minItems": 4,
+                  "type": "array"
+                },
+                "scale": {
+                  "default": [
+                    1000000,
+                    1000000,
+                    1000000
+                  ],
+                  "description": "By how much along x, y and z, none of which is 0. Below 0 it is mirrored.",
+                  "items": {
+                    "$ref": "#/$defs/Millionths"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": "array"
+                },
+                "shape": {
+                  "$ref": "#/$defs/SimpleShape"
+                }
+              },
+              "required": [
+                "project",
+                "shape"
               ],
               "type": "object"
             }

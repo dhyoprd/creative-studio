@@ -145,7 +145,7 @@ pub struct SetItems {
 
 impl SetItems {
     /// The id of each.
-    pub fn ids(&self) -> impl Iterator<Item = SetItemId> {
+    pub(crate) fn ids(&self) -> impl Iterator<Item = SetItemId> {
         let pieces = self.set_pieces.iter().map(|piece| piece.id);
         pieces.chain(self.lights.iter().map(|light| light.id))
     }

@@ -8,9 +8,9 @@ use egui::{
 };
 use studio_core::api::Command;
 use studio_core::{
-    AssetId, Color, Environment, EnvironmentKind, LightChange, LightKind, LightSettings, MediaSpec,
-    Millionths, Project, ProjectId, Revision, Scene, SetHolder, SetItemId, SetPieceChange, Shot,
-    SimpleShape, Transform,
+    AssetId, Color, Environment, LightChange, LightKind, LightSettings, MediaSpec, Millionths,
+    Project, ProjectId, Scene, SetHolder, SetItemId, SetPieceChange, Shot, ShotId, SimpleShape,
+    Transform,
 };
 
 use crate::legible::aside;
@@ -20,35 +20,6 @@ use crate::rows::row;
 use crate::selection::SetPart;
 use crate::set_parts::{self, Held, Thing};
 
-/// Something that is being placed, which takes more than one answer of the engine.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) enum Placing {
-    /// This shape is to become an Asset first.
-    Shape {
-        shape: SimpleShape,
-        holder: SetHolder,
-    },
-    /// This Asset is to be placed, once the project is shown with it.
-    Asset {
-        asset: AssetId,
-        holder: SetHolder,
-        after: Revision,
-    },
-    /// It is there as `item`, which is to be selected once it is shown.
-    Done { item: SetItemId, after: Revision },
-}
-
-impl Placing {
-    /// Whether what came before is shown, in a project that is shown `at` this
-    /// revision.
-    pub(super) fn is_due(&self, at: Revision) -> bool {
-        match self {
-            Placing::Shape { .. } => false,
-            Placing::Asset { after, .. } | Placing::Done { after, .. } => at >= *after,
-        }
-    }
-}
-
 /// What the user wants of the list.
 #[derive(Debug, Default)]
 pub(super) struct Asked {
@@ -56,14 +27,14 @@ pub(super) struct Asked {
     pub(super) select: Option<SetPart>,
     /// Who changes are for from now on.
     pub(super) scope: Option<SetHolder>,
-    /// What `command` is the begin of.
-    pub(super) placing: Option<Placing>,
 }
 
 /// What the list is in the middle of.
 #[derive(Debug, Default)]
 pub(super) struct ItemList {
     renaming: Renaming<SetItemId>,
+    /// Whose row the keyboard goes to once it is there.
+    focus: Option<SetPart>,
 }
 
 /// What a row and the buttons under it are drawn from.
@@ -75,19 +46,6 @@ struct Shown<'a> {
     /// Who changes are for.
     scope: SetHolder,
     selected: Option<SetPart>,
-}
-
-impl Shown<'_> {
-    /// Whether changes of `held` are for whom changes are for now.
-    fn is_open(self, held: Held<'_>) -> bool {
-        is_open(held.holder, self.scope)
-    }
-}
-
-/// Whether what `holder` holds can be changed while changes are for `scope`. What is
-/// a Shot's own is for no other.
-pub(crate) fn is_open(holder: SetHolder, scope: SetHolder) -> bool {
-    matches!(holder, SetHolder::Shot(_)) || holder == scope
 }
 
 /// How much of `area` the list takes of the picture's width.
@@ -121,6 +79,11 @@ pub(super) fn on_the_ground(
 }
 
 impl ItemList {
+    /// Gives the keyboard to the row of `part`, or to none that isn't there yet.
+    pub(super) fn focus_on(&mut self, part: Option<SetPart>) {
+        self.focus = part;
+    }
+
     /// Draws the list of what is in the Set of `shot`, where changes are for `scope`
     /// and `selected` is selected.
     pub(super) fn show(
@@ -166,31 +129,42 @@ impl ItemList {
         things: impl Iterator<Item = Thing<'a>>,
         out: &mut Asked,
     ) {
-        let mut is_empty = true;
-        for thing in things {
-            is_empty = false;
+        let things: Vec<_> = things.collect();
+        let mut removed = None;
+        for (at, &thing) in things.iter().enumerate() {
             let held = Held { holder, thing };
-            self.item(ui, shown, held, out);
+            let mut removes = self.item(ui, shown, held, out);
             if shown.selected == Some(thing.part()) {
-                self.offers(ui, shown, held, out);
+                removes |= self.offers(ui, shown, held, out);
+            }
+            if removes {
+                removed = Some((at, held));
             }
         }
-        if is_empty {
+        if things.is_empty() {
             aside(ui, "Nothing yet");
+        }
+        if let Some((at, held)) = removed {
+            out.command = removal(shown.id, held);
+            // The keyboard goes on from beside it.
+            let beside = things.get(at + 1).or(things[..at].last());
+            self.focus = beside.map(|thing| thing.part());
         }
     }
 
-    /// One row: what it is called, what it is and whether it is hidden here.
-    fn item(&mut self, ui: &mut Ui, shown: Shown<'_>, held: Held<'_>, out: &mut Asked) {
+    /// One row: what it is called, what it is and whether it is hidden here. Returns
+    /// whether it is to be removed.
+    fn item(&mut self, ui: &mut Ui, shown: Shown<'_>, held: Held<'_>, out: &mut Asked) -> bool {
         let Held { holder, thing } = held;
         let part = thing.part();
         let name = thing.name();
-        let is_hidden =
-            matches!(holder, SetHolder::Scene(_)) && set_parts::is_hidden(shown.shot, part);
-        let mut about = thing.kind(shown.project);
-        if is_hidden {
-            about.push_str(", hidden here");
-        }
+        let (is_inherited, of) = match holder {
+            SetHolder::Scene(_) => (true, "in the Location"),
+            SetHolder::Shot(_) => (false, "in this Shot alone"),
+        };
+        let is_hidden = is_inherited && set_parts::is_hidden(shown.shot, part);
+        let hidden = if is_hidden { ", hidden here" } else { "" };
+        let about = thing.about(shown.project);
         let is_selected = shown.selected == Some(part);
         let salt = ui.make_persistent_id(("in the Set", part));
         let mut renamed = None;
@@ -211,20 +185,22 @@ impl ItemList {
                     false => RichText::new(name).strong(),
                 };
                 ui.add(Label::new(text).truncate());
-                ui.add(Label::new(RichText::new(&about).small()).truncate());
+                ui.add(Label::new(RichText::new(format!("{about}{hidden}")).small()).truncate());
             });
         });
         let response = drawn.response;
         response.widget_info(|| {
-            let label = format!("{name}, {about}");
+            let label = format!("{name}, {about}, {of}{hidden}");
             WidgetInfo::selected(Role::Button, ui.is_enabled(), is_selected, label)
         });
-        if was_renaming && !matches!(part, SetPart::Item(item) if self.renaming.is_of(&item)) {
+        let has_renamed =
+            was_renaming && !matches!(part, SetPart::Item(item) if self.renaming.is_of(&item));
+        if has_renamed || self.focus.take_if(|focus| *focus == part).is_some() {
             // The keyboard goes on from where it was.
             response.request_focus();
         }
-        if let (Some(name), SetPart::Item(item)) = (renamed, part) {
-            out.command = Some(changed_name(shown.id, item, thing, name));
+        if let Some(name) = renamed {
+            out.command = changed_name(shown.id, thing, name);
         }
         if response.clicked() {
             out.select = Some(part);
@@ -232,26 +208,35 @@ impl ItemList {
                 out.scope = Some(holder);
             }
         }
-        let deletes = response.has_focus()
-            && shown.is_open(held)
-            && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Delete));
-        if deletes {
-            out.command = Some(removal(shown.id, holder, part));
-        }
+        response.has_focus()
+            && held.is_open(shown.scope)
+            && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Delete))
     }
 
-    /// What can be done with what is selected, under its row.
-    fn offers(&mut self, ui: &mut Ui, shown: Shown<'_>, held: Held<'_>, out: &mut Asked) {
+    /// What can be done with what is selected, under its row. Returns whether it is
+    /// to be removed.
+    fn offers(&mut self, ui: &mut Ui, shown: Shown<'_>, held: Held<'_>, out: &mut Asked) -> bool {
         let Held { holder, thing } = held;
         let (project, shot, part) = (shown.id, shown.shot.id, thing.part());
         let is_inherited = matches!(holder, SetHolder::Scene(_));
         let is_hidden = is_inherited && set_parts::is_hidden(shown.shot, part);
+        let is_open = held.is_open(shown.scope);
+        let mut removes = false;
         ui.horizontal_wrapped(|ui| {
-            if !shown.is_open(held) {
+            // What is where "Change for all Shots" was harms nothing if that was
+            // clicked twice.
+            if let SetPart::Item(item) = part
+                && is_open
+                && ui.small_button("Rename").clicked()
+            {
+                self.renaming.start(item, thing.name());
+            }
+            if !is_open {
                 let all = ui.small_button("Change for all Shots");
                 let about = "From then on, changes of the Location are for every Shot of its Scene";
                 if all.on_hover_text(about).clicked() {
                     out.scope = Some(holder);
+                    self.focus = Some(part);
                 }
                 if let Some(copies) = only_here(project, shot, thing) {
                     let only = egui::Button::new("Change only here").small();
@@ -272,17 +257,9 @@ impl ItemList {
                     out.command = Some(hiding(project, shot, part, !is_hidden));
                 }
             }
-            if shown.is_open(held) {
-                if let SetPart::Item(item) = part
-                    && ui.small_button("Rename").clicked()
-                {
-                    self.renaming.start(item, thing.name());
-                }
-                if ui.small_button("Remove").clicked() {
-                    out.command = Some(removal(project, holder, part));
-                }
-            }
+            removes = is_open && ui.small_button("Remove").clicked();
         });
+        removes
     }
 }
 
@@ -331,8 +308,14 @@ fn add_menu(ui: &mut Ui, shown: Shown<'_>, scene: Option<&Scene>, out: &mut Aske
         ui.menu_button("Simple shape", |ui| {
             for shape in SimpleShape::ALL {
                 if ui.button(shape.to_string()).clicked() {
-                    out.command = Some(Command::AddSimpleShape { project, shape });
-                    out.placing = Some(Placing::Shape { shape, holder });
+                    // They are made to stand on the ground where the world begins.
+                    out.command = Some(Command::PlaceSimpleShape {
+                        project,
+                        holder,
+                        shape,
+                        name: None,
+                        transform: Transform::default(),
+                    });
                 }
             }
         });
@@ -380,7 +363,10 @@ fn add_menu(ui: &mut Ui, shown: Shown<'_>, scene: Option<&Scene>, out: &mut Aske
             out.command = Some(Command::SetEnvironment {
                 project,
                 scene: scene.id,
-                environment: Some(new_environment()),
+                environment: Some(Environment {
+                    kind: set_parts::first_colour(),
+                    brightness: Millionths::ONE,
+                }),
             });
             out.select = Some(SetPart::Environment);
         }
@@ -388,23 +374,23 @@ fn add_menu(ui: &mut Ui, shown: Shown<'_>, scene: Option<&Scene>, out: &mut Aske
     });
 }
 
-fn metres(numbers: [f64; 3]) -> [Millionths; 3] {
+fn millionths(numbers: [f64; 3]) -> [Millionths; 3] {
     numbers.map(|number| Millionths::new(number).unwrap_or(Millionths::ZERO))
 }
 
 /// Towards where these angles say, or else down.
 fn aimed(angles: [f64; 2]) -> [Millionths; 3] {
-    set_parts::direction(angles).unwrap_or(metres([0.0, -1.0, 0.0]))
+    set_parts::direction(angles).unwrap_or(millionths([0.0, -1.0, 0.0]))
 }
 
 /// Lights as they are at first: before and above who stands where the world begins.
 fn new_lights() -> [LightKind; 3] {
     [
         LightKind::Point {
-            position: metres([1.0, 2.2, 1.5]),
+            position: millionths([1.0, 2.2, 1.5]),
         },
         LightKind::Spot {
-            position: metres([1.0, 3.0, 2.0]),
+            position: millionths([1.0, 3.0, 2.0]),
             direction: aimed([25.0, -45.0]),
             inner: Millionths::whole(20),
             outer: Millionths::whole(35),
@@ -425,17 +411,9 @@ fn brightness(kind: &LightKind) -> Millionths {
     })
 }
 
-/// A grey one, which leaves room for lights.
-fn new_environment() -> Environment {
-    Environment {
-        kind: EnvironmentKind::Color(Color(metres([0.3; 3]))),
-        brightness: Millionths::ONE,
-    }
-}
-
 /// Gives `shot` a copy of `thing` of its own in its place. An environment is a
 /// Location's alone.
-fn only_here(project: ProjectId, shot: studio_core::ShotId, thing: Thing<'_>) -> Option<Command> {
+fn only_here(project: ProjectId, shot: ShotId, thing: Thing<'_>) -> Option<Command> {
     // It has to say what is different, and the name is what nobody sees.
     let name = Some(thing.name().to_owned());
     match thing {
@@ -461,29 +439,31 @@ fn only_here(project: ProjectId, shot: studio_core::ShotId, thing: Thing<'_>) ->
     }
 }
 
-fn changed_name(project: ProjectId, item: SetItemId, thing: Thing<'_>, name: String) -> Command {
+/// An environment has no name.
+fn changed_name(project: ProjectId, thing: Thing<'_>, name: String) -> Option<Command> {
     let name = Some(name);
     match thing {
-        Thing::Light(_) => Command::UpdateLight {
+        Thing::SetPiece(piece) => Some(Command::UpdateSetPiece {
             project,
-            item,
-            change: LightChange {
-                name,
-                ..LightChange::default()
-            },
-        },
-        _ => Command::UpdateSetPiece {
-            project,
-            item,
+            item: piece.id,
             change: SetPieceChange {
                 name,
                 ..SetPieceChange::default()
             },
-        },
+        }),
+        Thing::Light(light) => Some(Command::UpdateLight {
+            project,
+            item: light.id,
+            change: LightChange {
+                name,
+                ..LightChange::default()
+            },
+        }),
+        Thing::Environment(_) => None,
     }
 }
 
-fn hiding(project: ProjectId, shot: studio_core::ShotId, part: SetPart, hides: bool) -> Command {
+fn hiding(project: ProjectId, shot: ShotId, part: SetPart, hides: bool) -> Command {
     match (part, hides) {
         (SetPart::Item(item), true) => Command::HideSetItem {
             project,
@@ -500,16 +480,15 @@ fn hiding(project: ProjectId, shot: studio_core::ShotId, part: SetPart, hides: b
     }
 }
 
-fn removal(project: ProjectId, holder: SetHolder, part: SetPart) -> Command {
-    match (part, holder) {
-        (SetPart::Environment, SetHolder::Scene(scene)) => Command::SetEnvironment {
+fn removal(project: ProjectId, held: Held<'_>) -> Option<Command> {
+    match (held.thing.part(), held.holder) {
+        (SetPart::Item(item), _) => Some(Command::RemoveSetItem { project, item }),
+        (SetPart::Environment, SetHolder::Scene(scene)) => Some(Command::SetEnvironment {
             project,
             scene,
             environment: None,
-        },
-        (SetPart::Item(item), _) => Command::RemoveSetItem { project, item },
-        (SetPart::Environment, SetHolder::Shot(_)) => {
-            unreachable!("only a Location has an environment")
-        }
+        }),
+        // Only a Location has one.
+        (SetPart::Environment, SetHolder::Shot(_)) => None,
     }
 }

@@ -11,7 +11,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use studio_core::api::{Command, Reply};
 use studio_core::{
     Color, Environment, EnvironmentKind, LightKind, LightSettings, Location, Millionths, Project,
-    ProjectId, SceneId, Set, SetHolder, SetItemId, ShotId, SimpleShape, Transform,
+    ProjectId, Set, SetHolder, SetItemId, ShotId, SimpleShape, Transform,
 };
 
 /// Two Shots at a pier, which has a crate and a lamp. "Arrival" is selected and its
@@ -19,14 +19,13 @@ use studio_core::{
 struct Pier {
     ui: UiHarness<'static>,
     project: ProjectId,
-    scene: SceneId,
     arrival: ShotId,
     farewell: ShotId,
     crate_: SetItemId,
 }
 
-const CRATE: &str = "Crate, Set Piece";
-const LAMP: &str = "Lamp, Point light";
+const CRATE: &str = "Crate, Set Piece, in the Location";
+const LAMP: &str = "Lamp, Point light, in the Location";
 const LOCATION: &str = "Location of “Pier”, 2 Shots";
 
 fn millionths<const N: usize>(numbers: [f64; N]) -> [Millionths; N] {
@@ -77,7 +76,6 @@ fn open() -> Pier {
     Pier {
         ui,
         project,
-        scene,
         arrival,
         farewell,
         crate_,
@@ -137,13 +135,18 @@ impl Pier {
         for _ in 0..80 {
             self.ui.harness.key_press(Key::Tab);
             self.ui.settle();
-            let name = self.ui.focused().map(|(name, _)| name).unwrap_or_default();
+            let name = self.focused();
             if name == label {
                 return;
             }
             reached.push(name);
         }
         panic!("the keyboard never got to {label:?}: {reached:?}");
+    }
+
+    /// What has the keyboard.
+    fn focused(&self) -> String {
+        self.ui.focused().map(|(name, _)| name).unwrap_or_default()
     }
 
     fn press(&mut self, key: Key) {
@@ -184,7 +187,10 @@ fn what_is_inherited_is_hidden_and_shown_from_the_list() {
     pier.ui.click("Hide here");
     assert!(pier.set(pier.arrival).hidden.contains(&pier.crate_));
     assert!(pier.set(pier.farewell).hidden.is_empty());
-    assert!(pier.ui.has("Crate, Set Piece, hidden here"));
+    assert!(
+        pier.ui
+            .has("Crate, Set Piece, in the Location, hidden here")
+    );
     assert!(!pier.ui.is_enabled("Change only here"));
 
     pier.ui.click("Show here");
@@ -244,6 +250,26 @@ fn a_number_is_set_for_all_shots_and_undone_in_one_step() {
     assert_eq!(transform.rotation, turned);
     assert_eq!(transform.scale, millionths([1.0, -2.0, 1.0]));
     assert_eq!(pier.shown("Set Piece turn"), "90");
+    // Three quarters to the left are one to the right, and stay as they were typed.
+    pier.fill("Set Piece turn", "270");
+    let transform = pier.location().items.set_pieces[0].transform;
+    assert_eq!(transform.rotation[1].value(), -turned[1].value());
+    assert_eq!(transform.rotation[3], turned[3]);
+    assert_eq!(pier.shown("Set Piece turn"), "270");
+    pier.undo();
+    assert_eq!(pier.shown("Set Piece turn"), "90");
+    // Straight down there are many turns that look the same.
+    pier.fill("Set Piece tilt", "-90");
+    pier.fill("Set Piece turn", "30");
+    let angles = ["turn", "tilt", "roll"].map(|name| pier.shown(&format!("Set Piece {name}")));
+    assert_eq!(angles, ["30", "-90", "0"]);
+    // What is kept to a millionth is shown so.
+    pier.fill("Set Piece position x", "0.000125");
+    assert_eq!(pier.shown("Set Piece position x"), "0.000125");
+    for _ in 0..3 {
+        pier.undo();
+    }
+    let transform = pier.location().items.set_pieces[0].transform;
 
     // What is no number, and what can't be, is refused with the reason.
     pier.fill("Set Piece scale y", "tall");
@@ -260,6 +286,9 @@ fn a_number_is_set_for_all_shots_and_undone_in_one_step() {
     pier.ui.root.create_shot(project, None, "Dream").unwrap();
     pier.ui.settle();
     pier.ui.click("Dream");
+    assert!(pier.ui.has("Add to this Shot"));
+    // Nor is it on the way back: who it is for has to be said again.
+    pier.ui.click("Farewell");
     assert!(pier.ui.has("Add to this Shot"));
 }
 
@@ -315,6 +344,13 @@ fn what_is_added_to_the_shot_stands_on_the_ground_in_it_alone() {
         panic!("it has {:?}", set.items.set_pieces);
     };
     assert_eq!(ball.name, "Ball");
+    // It came with its Asset in one step.
+    assert_eq!(pier.now().assets.len(), 2);
+    pier.undo();
+    assert_eq!(pier.now().assets.len(), 1);
+    assert_eq!(pier.set(pier.arrival), Set::default());
+    pier.ui.command_shift(Key::Z);
+    pier.ui.click("Ball, Set Piece, in this Shot alone");
     assert!(pier.ui.is_enabled("Set Piece position y"));
 
     // One that is an Asset already is one more of it, and nobody is told so.
@@ -369,7 +405,7 @@ fn an_environment_is_added_set_hidden_and_removed() {
         brightness: Millionths::new(0.5).unwrap(),
     };
     assert_eq!(pier.location().environment, Some(turned));
-    assert!(pier.ui.has("Environment, sky.hdr"));
+    assert!(pier.ui.has("Environment, sky.hdr, in the Location"));
 
     pier.ui.click("This Shot");
     assert!(!pier.ui.is_enabled("Environment turn"));
@@ -402,8 +438,7 @@ fn all_of_it_works_by_keyboard() {
     pier.press(Key::Enter);
     pier.tab_to("Change for all Shots");
     pier.press(Key::Enter);
-    pier.ui.harness.get_by_label(LAMP).focus();
-    pier.ui.settle();
+    assert_eq!(pier.focused(), LAMP);
     pier.tab_to("Rename");
     pier.press(Key::Enter);
     // The box has the keyboard, and all of the old name is selected.
@@ -413,10 +448,15 @@ fn all_of_it_works_by_keyboard() {
     pier.press(Key::Enter);
     assert_eq!(pier.location().items.lights[0].name, "Lantern");
     // The keyboard is where it was.
-    let focused = pier.ui.focused().map(|(name, _)| name);
-    assert_eq!(focused.as_deref(), Some("Lantern, Point light"));
+    assert_eq!(pier.focused(), "Lantern, Point light, in the Location");
+
+    // What is added has it next, and what is beside it once that is removed.
+    pier.ui.click("Add to the Location");
+    pier.pick("Point light");
+    assert_eq!(pier.focused(), "Point light, Point light, in the Location");
+    pier.tab_to("Remove");
+    pier.press(Key::Enter);
+    assert_eq!(pier.focused(), "Lantern, Point light, in the Location");
     pier.press(Key::Delete);
     assert!(pier.location().items.lights.is_empty());
-    let scene = pier.now().storyboard.scenes[0].id;
-    assert_eq!(scene, pier.scene);
 }

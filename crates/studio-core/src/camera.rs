@@ -149,7 +149,7 @@ impl Default for Camera {
     }
 }
 
-/// How a camera, or anything else, is turned, as on a tripod's head: it rolls about its line of
+/// How a camera is turned, as on a tripod's head: it rolls about its line of
 /// sight, then tilts, and then pans about the world's up. In degrees, and
 /// positive clockwise, up and to the right.
 #[derive(Debug, Clone, Copy, PartialEq)]

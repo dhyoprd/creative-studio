@@ -2,7 +2,8 @@
 //! who it is for when it is changed.
 
 use studio_core::{
-    Environment, Light, Millionths, Project, Scene, SetHolder, SetPiece, Shot, ShotId,
+    Color, Environment, EnvironmentKind, Light, Millionths, Project, Scene, SetHolder, SetItems,
+    SetPiece, Shot, ShotId,
 };
 
 use crate::selection::SetPart;
@@ -12,6 +13,14 @@ use crate::selection::SetPart;
 pub(crate) struct Held<'a> {
     pub(crate) holder: SetHolder,
     pub(crate) thing: Thing<'a>,
+}
+
+impl Held<'_> {
+    /// Whether it can be changed while changes are for `scope`. What is a Shot's own
+    /// is for no other.
+    pub(crate) fn is_open(self, scope: SetHolder) -> bool {
+        matches!(self.holder, SetHolder::Shot(_)) || self.holder == scope
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -38,20 +47,33 @@ impl<'a> Thing<'a> {
         }
     }
 
-    /// What it is, in words of the glossary.
-    pub(crate) fn kind(self, project: &Project) -> String {
+    /// What it is, or how it looks if there is one of its kind only.
+    pub(crate) fn about(self, project: &Project) -> String {
         match self {
             Thing::SetPiece(_) => "Set Piece".to_owned(),
             Thing::Light(light) => light.settings.kind.name().to_owned(),
-            Thing::Environment(environment) => match environment.picture() {
-                None => "One colour".to_owned(),
-                Some(asset) => match project.asset(asset) {
-                    Ok(asset) => asset.name.clone(),
-                    Err(_) => "A picture".to_owned(),
-                },
-            },
+            Thing::Environment(environment) => look(project, &environment.kind).to_owned(),
         }
     }
+}
+
+/// What an environment that is no picture is called.
+pub(crate) const ONE_COLOUR: &str = "One colour";
+
+/// What an environment is made of.
+pub(crate) fn look<'a>(project: &'a Project, kind: &EnvironmentKind) -> &'a str {
+    match kind {
+        EnvironmentKind::Color(_) => ONE_COLOUR,
+        EnvironmentKind::Picture { asset, .. } => {
+            (project.asset(*asset)).map_or("A picture", |asset| &asset.name)
+        }
+    }
+}
+
+/// The colour an environment has at first: a grey, which leaves room for lights.
+pub(crate) fn first_colour() -> EnvironmentKind {
+    let grey = Millionths::from_millionths(300_000).unwrap_or(Millionths::ONE);
+    EnvironmentKind::Color(Color([grey; 3]))
 }
 
 /// What the Location of `scene` has, its environment last.
@@ -65,7 +87,7 @@ pub(crate) fn of_shot(shot: &Shot) -> impl Iterator<Item = Thing<'_>> {
     of_items(&shot.set.items)
 }
 
-fn of_items(items: &studio_core::SetItems) -> impl Iterator<Item = Thing<'_>> {
+fn of_items(items: &SetItems) -> impl Iterator<Item = Thing<'_>> {
     let pieces = items.set_pieces.iter().map(Thing::SetPiece);
     pieces.chain(items.lights.iter().map(Thing::Light))
 }
@@ -101,14 +123,21 @@ pub(crate) fn shared_by(scene: &Scene) -> String {
     }
 }
 
-/// How far `direction` is turned to the left and up from -z, in degrees.
+/// `angle` to a thousandth of a degree, where half a turn is one to the left.
+pub(crate) fn rounded(angle: f64) -> f64 {
+    let angle = (angle * 1_000.0).round() / 1_000.0;
+    if angle <= -180.0 { 180.0 } else { angle }
+}
+
+/// How far `direction` is turned to the left and up from -z, in degrees as
+/// [`rounded`] has them.
 pub(crate) fn aim(direction: [Millionths; 3]) -> [f64; 2] {
     let [x, y, z] = direction.map(Millionths::value);
     let turn = match x.hypot(z) > 1e-6 {
         true => (-x).atan2(-z).to_degrees(),
         false => 0.0,
     };
-    [turn, y.atan2(x.hypot(z)).to_degrees()]
+    [turn, y.atan2(x.hypot(z)).to_degrees()].map(rounded)
 }
 
 /// The direction that [`aim`] has those angles of.

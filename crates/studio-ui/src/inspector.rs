@@ -199,13 +199,15 @@ pub(crate) struct Shown<'a> {
     pub(crate) playhead: Rational,
     pub(crate) project: ProjectId,
     /// Who changes of the selected Shot's Set are for.
-    pub(crate) scope: SetHolder,
+    pub(crate) scope: Option<SetHolder>,
 }
 
 /// The panel's own state: what it is in the middle of, never project data.
 #[derive(Debug, Default)]
 pub(crate) struct InspectorPanel {
     drafts: Drafts,
+    /// The angles that were typed last of something in a Set.
+    angles: Option<set_item::Angles>,
 }
 
 impl InspectorPanel {

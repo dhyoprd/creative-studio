@@ -10,7 +10,7 @@ use crate::set_parts;
 /// Something in the Set of a Shot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SetPart {
-    /// A Set Piece or a light.
+    /// A Set Item.
     Item(SetItemId),
     Environment,
 }

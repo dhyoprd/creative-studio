@@ -12,7 +12,7 @@ use crate::drafts::{Drafts, Entry};
 use crate::legible::{self, aside};
 use crate::set_viewport::Edit;
 use crate::timecode;
-use crate::words::{sentence, thousandths};
+use crate::words::{read_number, sentence, thousandths, with_unit};
 
 /// One number of a camera.
 struct Field {
@@ -153,9 +153,7 @@ fn read(text: &str) -> Result<Option<f64>, String> {
     if text.is_empty() || text.eq_ignore_ascii_case(NO_F_STOP) {
         return Ok(None);
     }
-    let number = text.parse().ok().filter(|number: &f64| number.is_finite());
-    let refused = || format!("“{text}” is not a number: write it like 2.8.");
-    number.map(Some).ok_or_else(refused)
+    read_number(text).map(Some)
 }
 
 /// Shows the camera of `path` at `playhead` and lets the user change it there.
@@ -182,10 +180,7 @@ pub(super) fn numbers(
     for field in &FIELDS {
         let shown = (field.get)(&camera).map_or_else(|| NO_F_STOP.to_owned(), thousandths);
         ui.horizontal(|ui| {
-            ui.label(match field.unit {
-                "" => field.name.to_owned(),
-                unit => format!("{} ({unit})", field.name),
-            });
+            ui.label(with_unit(field.name, field.unit));
             let id = ui.make_persistent_id(("camera", field.name));
             let label = format!("Camera {}", field.name.to_lowercase());
             if let Some(typed) = drafts.text_box(ui, id, &label, &shown, Entry::Value) {

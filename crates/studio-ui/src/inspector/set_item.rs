@@ -5,15 +5,14 @@ use egui::{Id, RichText, Role, Ui, WidgetInfo, ecolor};
 use studio_core::api::Command;
 use studio_core::{
     CameraAngles, Color, Environment, EnvironmentKind, Light, LightChange, LightKind, Millionths,
-    Project, Scene, SceneId, SetHolder, SetPiece, SetPieceChange, ShotId,
+    Project, SceneId, SetHolder, SetPiece, SetPieceChange, ShotId,
 };
 
 use super::{InspectorPanel, Outcome, Shown};
 use crate::legible::aside;
 use crate::selection::SetPart;
-use crate::set_parts::{self, Held, Thing, aim, direction};
-use crate::set_viewport::is_open;
-use crate::words::thousandths;
+use crate::set_parts::{self, Held, Thing, aim, direction, rounded};
+use crate::words::{exactly, read_number, with_unit};
 
 const SIDES: [&str; 3] = ["X", "Y", "Z"];
 
@@ -23,6 +22,26 @@ const SIDES: [&str; 3] = ["X", "Y", "Z"];
 struct Boxes {
     of: &'static str,
     id: Id,
+}
+
+/// Angles that were typed. Others may say the same, as 270° and −90° do, and the
+/// user goes on with theirs for as long as they are true.
+#[derive(Debug)]
+pub(super) struct Angles {
+    of: Id,
+    /// Turn, tilt and roll. What doesn't roll has none.
+    degrees: [f64; 3],
+}
+
+/// Whether numbers that were worked out are those that are kept.
+fn are_same<const N: usize>(now: [f64; N], found: [Millionths; N]) -> bool {
+    let mut pairs = now.iter().zip(&found);
+    pairs.all(|(now, found)| (now - found.value()).abs() < 3e-6)
+}
+
+fn rotation([turn, tilt, roll]: [f64; 3]) -> [Millionths; 4] {
+    let pan = -turn;
+    CameraAngles { pan, tilt, roll }.rotation()
 }
 
 impl InspectorPanel {
@@ -41,7 +60,7 @@ impl InspectorPanel {
         let Held { holder, thing } = held;
         ui.label(RichText::new(thing.name()).strong());
         aside(ui, whose(project, shot, held));
-        let is_open = is_open(holder, shown.scope);
+        let is_open = shown.scope.is_some_and(|scope| held.is_open(scope));
         if !is_open {
             aside(
                 ui,
@@ -58,6 +77,11 @@ impl InspectorPanel {
             }
             (Thing::Environment(_), SetHolder::Shot(_)) => {}
         });
+        if !is_open {
+            // A box lets go of what was typed when it is shut.
+            out.arrange = None;
+            out.refused = None;
+        }
     }
 
     fn set_piece(
@@ -212,7 +236,7 @@ impl InspectorPanel {
         now: Millionths,
         out: &mut Outcome,
     ) -> Option<Millionths> {
-        let typed = self.degrees(ui, boxes, (name, unit), now.value(), out)?;
+        let typed = self.value_box(ui, boxes, (name, unit), now.value(), out)?;
         let number = Millionths::new(typed);
         if number.is_none() {
             out.refused = Some(format!("{name}: {typed} is too large."));
@@ -220,8 +244,8 @@ impl InspectorPanel {
         number.filter(|number| *number != now)
     }
 
-    /// The same for one that is worked out from what is kept.
-    fn degrees(
+    /// The same for one that isn't kept as it is shown.
+    fn value_box(
         &mut self,
         ui: &mut Ui,
         Boxes { of, id }: Boxes,
@@ -230,13 +254,41 @@ impl InspectorPanel {
         out: &mut Outcome,
     ) -> Option<f64> {
         let label = format!("{of} {}", name.to_lowercase());
-        let text = match unit {
-            "" => name.to_owned(),
-            unit => format!("{name} ({unit})"),
-        };
-        let shown = thousandths(now);
-        ui.horizontal(|ui| self.typed(ui, id, (&text, &label), &shown, out, read))
+        let text = with_unit(name, unit);
+        let shown = exactly(now);
+        ui.horizontal(|ui| self.typed(ui, id, (&text, &label), &shown, out, read_number))
             .inner
+    }
+
+    /// Boxes with these `angles`. Returns them with what was typed.
+    fn angles(
+        &mut self,
+        ui: &mut Ui,
+        boxes: Boxes,
+        names: &[&str],
+        angles: [f64; 3],
+        out: &mut Outcome,
+    ) -> Option<[f64; 3]> {
+        let mut to = angles;
+        for (angle, name) in to.iter_mut().zip(names) {
+            if let Some(typed) = self.value_box(ui, boxes, (name, "°"), *angle, out) {
+                *angle = typed;
+            }
+        }
+        if to == angles {
+            return None;
+        }
+        self.angles = Some(Angles {
+            of: boxes.id,
+            degrees: to,
+        });
+        Some(to)
+    }
+
+    /// The angles that were typed for `of`, if they are still true.
+    fn typed_angles(&self, of: Id, are_true: impl Fn([f64; 3]) -> bool) -> Option<[f64; 3]> {
+        let typed = self.angles.as_ref().filter(|typed| typed.of == of)?;
+        Some(typed.degrees).filter(|degrees| are_true(*degrees))
     }
 
     fn along_sides(
@@ -276,20 +328,22 @@ impl InspectorPanel {
         now: [Millionths; 4],
         out: &mut Outcome,
     ) -> Option<[Millionths; 4]> {
-        let angles = CameraAngles::of(now);
-        let turn = self.degrees(ui, boxes, ("Turn", "°"), -angles.pan, out);
-        let tilt = self.degrees(ui, boxes, ("Tilt", "°"), angles.tilt, out);
-        let roll = self.degrees(ui, boxes, ("Roll", "°"), angles.roll, out);
+        let parts = now.map(Millionths::value);
+        let is_now = |angles| {
+            let found = rotation(angles);
+            // The opposite of a rotation is the same one.
+            are_same(parts, found) || are_same(parts.map(|part| -part), found)
+        };
+        let angles = self.typed_angles(boxes.id, is_now).unwrap_or_else(|| {
+            let angles = CameraAngles::of(now);
+            [-angles.pan, angles.tilt, angles.roll].map(rounded)
+        });
+        let to = self.angles(ui, boxes, &["Turn", "Tilt", "Roll"], angles, out);
         aside(
             ui,
             "Turned to its left, tilted to its front and rolled to its left side.",
         );
-        let to = CameraAngles {
-            pan: turn.map_or(angles.pan, |turn| -turn),
-            tilt: tilt.unwrap_or(angles.tilt),
-            roll: roll.unwrap_or(angles.roll),
-        };
-        (to != angles).then(|| to.rotation())
+        to.map(rotation)
     }
 
     /// Where a light shines, as two angles from ahead of a camera that isn't
@@ -301,17 +355,19 @@ impl InspectorPanel {
         now: [Millionths; 3],
         out: &mut Outcome,
     ) -> Option<[Millionths; 3]> {
-        let angles = aim(now);
-        let turn = self.degrees(ui, boxes, ("Turn", "°"), angles[0], out);
-        let tilt = self.degrees(ui, boxes, ("Tilt", "°"), angles[1], out);
+        let towards = |[turn, tilt, _]: [f64; 3]| direction([turn, tilt]);
+        let parts = now.map(Millionths::value);
+        let is_now = |angles| towards(angles).is_some_and(|found| are_same(parts, found));
+        let angles = self.typed_angles(boxes.id, is_now).unwrap_or_else(|| {
+            let [turn, tilt] = aim(now);
+            [turn, tilt, 0.0]
+        });
+        let to = self.angles(ui, boxes, &["Turn", "Tilt"], angles, out);
         aside(
             ui,
             "Positive to the left and up. −90° of tilt is straight down.",
         );
-        if turn.is_none() && tilt.is_none() {
-            return None;
-        }
-        direction([turn.unwrap_or(angles[0]), tilt.unwrap_or(angles[1])])
+        towards(to?)
     }
 
     /// A colour as most programs write one.
@@ -339,43 +395,31 @@ impl InspectorPanel {
 
 /// Who `held` is for.
 fn whose(project: &Project, shot: ShotId, held: Held<'_>) -> String {
-    let kind = held.thing.kind(project);
+    let about = held.thing.about(project);
     let storyboard = &project.storyboard;
-    let scene = |id| {
-        storyboard
-            .scenes
-            .iter()
-            .find(|scene: &&Scene| scene.id == id)
-    };
-    let of = match held.holder {
-        SetHolder::Shot(_) => "in this Shot alone".to_owned(),
-        SetHolder::Scene(id) => scene(id).map_or_else(String::new, |scene| {
+    let of = match (held.holder, storyboard.scene_of(shot)) {
+        (SetHolder::Scene(_), Some(scene)) => {
             let shots = set_parts::shared_by(scene);
             format!("in the Location of “{}”, which {shots} share", scene.name)
-        }),
+        }
+        _ => "in this Shot alone".to_owned(),
     };
     let found = storyboard.shot(shot);
     let hidden = match found.is_some_and(|shot| set_parts::is_hidden(shot, held.thing.part())) {
         true => ", and hidden here",
         false => "",
     };
-    format!("{kind}, {of}{hidden}")
+    format!("{about}, {of}{hidden}")
 }
 
 /// What surrounds a Location: one colour, or one of the pictures that can. Returns
 /// another that was picked.
 fn look_menu(ui: &mut Ui, project: &Project, now: EnvironmentKind) -> Option<EnvironmentKind> {
-    const ONE_COLOUR: &str = "One colour";
     let pictures = project.assets.iter();
     let pictures: Vec<_> = pictures
         .filter(|asset| asset.shows_all_directions())
         .collect();
-    let shown = match now {
-        EnvironmentKind::Color(_) => ONE_COLOUR,
-        EnvironmentKind::Picture { asset, .. } => {
-            (project.asset(asset)).map_or("A picture", |asset| &asset.name)
-        }
-    };
+    let shown = set_parts::look(project, &now);
     let mut picked = None;
     ui.horizontal(|ui| {
         ui.label("Picture");
@@ -384,9 +428,8 @@ fn look_menu(ui: &mut Ui, project: &Project, now: EnvironmentKind) -> Option<Env
             .truncate()
             .show_ui(ui, |ui| {
                 let is_colour = matches!(now, EnvironmentKind::Color(_));
-                if ui.selectable_label(is_colour, ONE_COLOUR).clicked() && !is_colour {
-                    let grey = [Millionths::new(0.3).unwrap_or(Millionths::ONE); 3];
-                    picked = Some(EnvironmentKind::Color(Color(grey)));
+                if ui.selectable_label(is_colour, set_parts::ONE_COLOUR).clicked() && !is_colour {
+                    picked = Some(set_parts::first_colour());
                 }
                 for asset in &pictures {
                     let is_it =
@@ -411,13 +454,6 @@ fn look_menu(ui: &mut Ui, project: &Project, now: EnvironmentKind) -> Option<Env
         );
     }
     picked
-}
-
-/// The number written in `text`.
-fn read(text: &str) -> Result<f64, String> {
-    let text = text.trim();
-    let number = text.parse().ok().filter(|number: &f64| number.is_finite());
-    number.ok_or_else(|| format!("“{text}” is not a number: write it like 2.8."))
 }
 
 /// `color` as a display is sent it.

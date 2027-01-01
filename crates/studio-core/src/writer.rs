@@ -33,7 +33,7 @@ use crate::providers::{Capability, ProviderRegistry};
 use crate::routing::weights_for;
 use crate::routing::{Circumstances, RoutingPolicy};
 use crate::run::{NewTake, Surroundings};
-use crate::simple_shape::{self, SimpleShape};
+use crate::simple_shape::{self, PlacedShape, SimpleShape};
 use crate::storyboard::{Shot, ShotId};
 use crate::take::TakeId;
 use crate::voice::{ProviderVoice, VoiceId};
@@ -47,6 +47,8 @@ pub(crate) enum ProjectOp {
     ImportMedia(PathBuf),
     /// Copies the shape into the bundle, then applies [`Change::AddSimpleShape`].
     AddSimpleShape(SimpleShape),
+    /// The same with [`Change::PlaceSimpleShape`].
+    PlaceSimpleShape(SimpleShape, PlacedShape),
     Undo,
     Redo,
     Snapshot,
@@ -816,6 +818,10 @@ impl Writer {
             ProjectOp::AddSimpleShape(shape) => {
                 let shape = simple_shape::ingest(self.bundle.blobs(), &self.readers, shape)?;
                 self.change(Change::AddSimpleShape(shape))
+            }
+            ProjectOp::PlaceSimpleShape(shape, place) => {
+                let shape = simple_shape::ingest(self.bundle.blobs(), &self.readers, shape)?;
+                self.change(Change::PlaceSimpleShape { shape, place })
             }
             ProjectOp::Undo => self.step(Direction::Undo),
             ProjectOp::Redo => self.step(Direction::Redo),

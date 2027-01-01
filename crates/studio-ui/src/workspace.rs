@@ -43,7 +43,7 @@ use crate::projection::Projection;
 use crate::recent::RecentProjects;
 use crate::runs::Runs;
 use crate::selection::Selection;
-use crate::set_viewport::{self, Next, Screen, SetViewport};
+use crate::set_viewport::{self, Screen, SetViewport};
 use crate::settings::Settings;
 use crate::storyboard::{Edit, StoryboardPanel};
 use crate::timeline::{self, Seeded, TimelinePanel};
@@ -623,15 +623,10 @@ impl Workspace {
         let ask = &mut |command| client.send_aside(Request::new(command));
         open.set_viewport.files.sync(id, ask);
         let shown = open.projection.project().zip(open.projection.revision());
-        let next = shown.and_then(|(project, at)| open.set_viewport.next(id, project, at));
-        match next {
-            Some(Next::Send(command)) => self.edit(|_| command),
-            Some(Next::Select(part)) => {
-                if let Some(shot) = self.selection.shot() {
-                    self.selection = Selection::InSet { shot, part };
-                }
-            }
-            None => {}
+        let Some((project, at)) = shown else { return };
+        open.set_viewport.went_to(project, self.selection.shot());
+        if let Some(next) = open.set_viewport.next(project, at, self.selection) {
+            self.selection = next;
         }
     }
 
@@ -695,7 +690,7 @@ impl Workspace {
         }
         if let Some(open) = &mut self.open {
             open.answered(&request, &result);
-            if open.set_viewport.answered(&request, &result) {
+            if open.set_viewport.answered(&result) {
                 return;
             }
         }
@@ -1849,6 +1844,7 @@ fn action_name(command: &Command) -> &'static str {
         Command::ListJobs { .. } => "Listing the Jobs",
         Command::ImportMedia { .. } => "Importing the media",
         Command::AddSimpleShape { .. } => "Adding the shape",
+        Command::PlaceSimpleShape { .. } => "Placing the shape",
         Command::PlaceSetPiece { .. } => "Placing the Set Piece",
         Command::UpdateSetPiece { .. } | Command::UpdateSetPieceInShot { .. } => {
             "Changing the Set Piece"
@@ -1996,7 +1992,7 @@ impl Behavior<Panel> for Panels<'_> {
                         playhead: (shot.map(|shot| open.set_viewport.playhead(shot)))
                             .unwrap_or(Rational::ZERO),
                         project: open.projection.project_id(),
-                        scope: open.set_viewport.scope(project, shot.unwrap_or(ShotId(0))),
+                        scope: shot.map(|shot| open.set_viewport.scope(project, shot)),
                     };
                     let outcome =
                         (open.inspector).show(ui, project, self.selection, shown, &mut open.scores);
