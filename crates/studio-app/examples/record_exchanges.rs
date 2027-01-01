@@ -1079,8 +1079,11 @@ mod tests {
         "elevenlabs/eleven-v4-turbo",
         "elevenlabs/forced-alignment",
         "elevenlabs/instant-voice-clone",
+        "elevenlabs/music-v2.5",
         "fal-ai/chatterbox/text-to-speech",
         "fal-ai/chatterbox/text-to-speech/turbo",
+        "fal-ai/stable-audio-25/text-to-audio",
+        "mirelo-ai/sfx2.1/video-to-audio",
     ];
 
     #[test]

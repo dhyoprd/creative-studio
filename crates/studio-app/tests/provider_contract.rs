@@ -1384,19 +1384,91 @@ fn fal_mapping() -> Subject {
 fn fal_speaking(id: &str) -> Subject {
     let tone = ["tone.wav"];
     let hosts = Loopback::replay(fal::speeches(id));
-    let mut subject = fal_by(id, hosts, |text, _| said_like(&tone, text, 7));
+    let mut subject = fal_sounding(id, hosts, |text, _| said_like(&tone, text, 7));
     subject.others = vec![
         said_like(&tone, fal::PROMPT, 8),
         said_like(&tone, "A lighthouse at dawn", 7),
         said_like(&["clicks.mp3"], fal::PROMPT, 7),
     ];
-    // Nobody can black out a sound.
-    let blacked_out = said_like(&tone, "A lighthouse that is blacked out", 7);
-    subject
-        .failing
-        .retain(|(request, _)| *request != blacked_out);
     subject.files = ["tone.wav", "clicks.mp3"].map(fixture).into();
     subject
+}
+
+/// [`fal_by`] an Endpoint that makes sounds, which nobody can black out.
+fn fal_sounding(id: &str, hosts: Loopback, request: impl Fn(&str, u64) -> JobRequest) -> Subject {
+    let blacked_out = request("A lighthouse that is blacked out", 0);
+    let mut subject = fal_by(id, hosts, request);
+    subject
+        .failing
+        .retain(|(failing, _)| *failing != blacked_out);
+    subject
+}
+
+/// A request for `seconds` of music.
+fn music(prompt: &str, seconds: i64, instrumental: bool, seed: u64) -> JobRequest {
+    JobRequest::TextToMusic {
+        prompt: prompt.to_owned(),
+        duration: Some(Rational::whole(seconds)),
+        instrumental,
+        seed,
+    }
+}
+
+/// fal by its Endpoint for music.
+fn fal_making_music() -> Subject {
+    let recordings = fal::recordings(["fal/music_made", "fal/music_more"]);
+    fal_sounding(
+        fal::MUSIC_ENDPOINT,
+        Loopback::replay(recordings),
+        |prompt, seed| music(prompt, 1, false, seed),
+    )
+}
+
+/// fal by its Endpoint for the sound that goes with a video.
+fn fal_making_foley() -> Subject {
+    let video = fal::footage();
+    let foley = |prompt: Option<&str>, seed| JobRequest::VideoToAudio {
+        video: media(&video),
+        prompt: prompt.map(str::to_owned),
+        seed,
+    };
+    let hosts = Loopback::replay(fal::foleys());
+    let mut subject = fal_sounding(fal::FOLEY_ENDPOINT, hosts, |prompt, seed| {
+        foley(Some(prompt), seed)
+    });
+    subject.others.push(foley(None, 0));
+    subject.files = vec![video];
+    subject
+}
+
+/// ElevenLabs by its Endpoint for music.
+fn elevenlabs_making_music() -> Subject {
+    let hosts = Loopback::replay([Recording::load("elevenlabs/music_made")]);
+    let provider = elevenlabs(hosts.port());
+    let asked = |prompt: &str| music(prompt, 3, false, 0);
+    let strings = "Slow strings, like fog";
+    let failing = [
+        ("with a bad key", FailureKind::BadKey),
+        ("with a limited key", FailureKind::BadKey),
+        ("without credit", FailureKind::NoCredit),
+        ("on another plan", FailureKind::NoCredit),
+        ("too many", FailureKind::Overloaded),
+        ("by somebody famous", FailureKind::RefusedContent),
+    ];
+    Subject {
+        fresh: elevenlabs(hosts.port()),
+        endpoint: elevenlabs::endpoint_called(&*provider, elevenlabs::MUSIC_ENDPOINT),
+        provider,
+        request: asked(strings),
+        cancelled: asked("Slow strings nobody waits for"),
+        others: vec![music(strings, 3, true, 0), music(strings, 4, false, 0)],
+        files: Vec::new(),
+        failing: failing
+            .map(|(why, kind)| (asked(&format!("Slow strings {why}")), Some(kind)))
+            .into(),
+        kept: None,
+        hosts: Some(hosts),
+    }
 }
 
 /// ElevenLabs by its Endpoint for sound effects, which answers a request with
@@ -2327,6 +2399,10 @@ async fn driving_audio_endpoints_and_plain_endpoints_refuse_each_others_requests
     assert!(matches!(err, ProviderError::Unsupported { .. }), "{err:?}");
 }
 
+contract_suite!(fal_composing, fal_making_music());
+contract_suite!(fal_sounding_out_a_video, fal_making_foley());
+input_suite!(fal_given_a_video_to_sound_out, fal_making_foley());
+contract_suite!(elevenlabs_composing, elevenlabs_making_music());
 contract_suite!(elevenlabs_making_sounds, elevenlabs_sounds());
 contract_suite!(elevenlabs_cloning_a_voice, elevenlabs_cloning());
 input_suite!(elevenlabs_given_sounds_to_clone, elevenlabs_cloning());

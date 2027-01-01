@@ -47,6 +47,10 @@ pub const RESTYLE_ENDPOINT: &str = "fal-ai/ltx-2.3-22b/distilled/reference-video
 pub const SPEECH_ENDPOINT: &str = "fal-ai/chatterbox/text-to-speech";
 /// [`SPEECH_ENDPOINT`]'s, faster and for less.
 pub const TURBO_SPEECH_ENDPOINT: &str = "fal-ai/chatterbox/text-to-speech/turbo";
+/// Its Endpoint for music.
+pub const MUSIC_ENDPOINT: &str = "fal-ai/stable-audio-25/text-to-audio";
+/// Its Endpoint for the sound that goes with a video.
+pub const FOLEY_ENDPOINT: &str = "mirelo-ai/sfx2.1/video-to-audio";
 /// The prompt of `fal/still_made`, `fal/video_made` and
 /// `fal/picture_animated`.
 pub const PROMPT: &str = "A lighthouse at dusk";
@@ -394,19 +398,33 @@ pub fn upload_of_a_video() -> (Recording, String) {
 /// uploaded as a WAV and another as an MP3, each once, and can be found there
 /// from then on.
 pub fn speeches(endpoint: &str) -> Vec<Recording> {
-    let link = uploaded_to(&Recording::load("fal/speech_made"));
-    let mut recordings = recordings(["fal/speech_made", "fal/speeches_more"]);
-    let first = uploaded_to(&recordings[0]);
-    let json = serde_json::to_string(&recordings[1]).unwrap();
-    let json = json.replace(&link.replace("scrubbed", "scrubbed1"), &first);
-    recordings[1] = serde_json::from_str(&json).unwrap();
-    for link in [first, uploaded_to(&recordings[1])] {
-        recordings[1].exchanges.push(file_at(&link, b"a sound"));
-    }
+    let (mut recordings, _) = of_one_upload(["fal/speech_made", "fal/speeches_more"]);
+    let second = uploaded_to(&recordings[1]);
+    recordings[1].exchanges.push(file_at(&second, b"a sound"));
     for recording in &mut recordings {
         speak_on(recording, endpoint);
     }
     recordings
+}
+
+/// Everything recorded about the sound that goes with [`footage`], whose copy is
+/// uploaded once.
+pub fn foleys() -> Vec<Recording> {
+    of_one_upload(["fal/foley_made", "fal/foley_more"]).0
+}
+
+/// [`recordings`] of two names, the second of which has Jobs that work from
+/// what the first one uploads. That can be found there from then on. With where
+/// it is.
+fn of_one_upload(names: [&str; 2]) -> (Vec<Recording>, String) {
+    let recorded = uploaded_to(&Recording::load(names[0]));
+    let mut recordings = recordings(names);
+    let link = uploaded_to(&recordings[0]);
+    let json = serde_json::to_string(&recordings[1]).unwrap();
+    let json = json.replace(&recorded.replace("scrubbed", "scrubbed1"), &link);
+    recordings[1] = serde_json::from_str(&json).unwrap();
+    recordings[1].exchanges.push(file_at(&link, b"media"));
+    (recordings, link)
 }
 
 /// Has every line in `recording` be spoken by `endpoint`.

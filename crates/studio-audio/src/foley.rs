@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use studio_core::{
     Capability, CostClass, ExecCtx, ExecError, Extent, JobRequest, NodeTypeDescriptor, NodeTypeId,
-    NodeVersion, PortDecl, PortType, Values,
+    NodeVersion, PortDecl, PortType, Values, text_length,
 };
 
 use crate::{media_on, words_on};
@@ -42,9 +42,13 @@ pub(crate) fn request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobRequest, 
     if let Some(length) = Extent::of(&video.spec).duration {
         ctx.hold_to_limits(|limits| limits.take_length(length))?;
     }
+    let prompt = words_on("prompt", inputs);
+    if let Some(length) = prompt.map(text_length) {
+        ctx.hold_to_limits(|limits| limits.speech.take_text(length))?;
+    }
     Ok(JobRequest::VideoToAudio {
         video: video.clone(),
-        prompt: words_on("prompt", inputs).map(str::to_owned),
+        prompt: prompt.map(str::to_owned),
         seed: ctx.node.seed,
     })
 }

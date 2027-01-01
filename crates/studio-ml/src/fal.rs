@@ -201,6 +201,13 @@ impl Fal {
                     links.push(link);
                     continue;
                 }
+                Takes::Video { field } => {
+                    let video = Source::of(given, u64::MAX, workspace);
+                    let video = unless_cancelled(workspace, video).await?;
+                    let copy = video.copy(given, workspace);
+                    let link = self.storage.link(&client, media, "", copy, workspace);
+                    (field, unless_cancelled(workspace, link).await?)
+                }
                 Takes::VideoToMap { field, frames } => {
                     let video = Source::of(given, frames, workspace);
                     let video = unless_cancelled(workspace, video).await?;
@@ -418,9 +425,9 @@ struct Output {
 /// A PNG of 8.3 megapixels, the most any of its Models here makes, has at most
 /// 67 million bytes of pixels, at 16 bits a channel. The longest video is 30
 /// seconds, and fits at 140 megabits a second, several times what a vendor
-/// spends on 1080p. The longest text that is spoken is some ten minutes, which
-/// as stereo at 48 kHz in 32 bits is 230 megabytes.
-const OUTPUTS: [Output; 4] = [
+/// spends on 1080p. The longest sound that is asked for is ten minutes, which as
+/// stereo at 48 kHz in 32 bits is 230 megabytes.
+const OUTPUTS: [Output; 5] = [
     Output {
         at: "/images/0/url",
         largest: 128 << 20,
@@ -436,7 +443,14 @@ const OUTPUTS: [Output; 4] = [
         largest: LARGEST_SOUND,
         is_picture: false,
     },
-    // Chatterbox Turbo's page has the URL itself in its example.
+    // Mirelo's, which makes one or several.
+    Output {
+        at: "/audio/0/url",
+        largest: LARGEST_SOUND,
+        is_picture: false,
+    },
+    // Chatterbox Turbo's page has the URL itself in its example, and so has
+    // Stable Audio's.
     Output {
         at: "/audio",
         largest: LARGEST_SOUND,
@@ -547,11 +561,12 @@ mod tests {
     }
 
     #[test]
-    fn a_sound_is_found_in_either_form() {
+    fn a_sound_is_found_in_every_form() {
         let url = "https://v3b.fal.media/files/a.wav";
         for body in [
             json!({ "audio": { "url": url, "content_type": "audio/wav" } }),
             json!({ "audio": url }),
+            json!({ "audio": [{ "url": url, "content_type": "audio/wav" }] }),
         ] {
             let found = output(body.to_string().as_bytes()).map(|(url, _)| url);
             assert_eq!(found.as_deref(), Ok(url), "{body}");

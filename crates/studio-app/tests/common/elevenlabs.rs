@@ -15,6 +15,8 @@ use super::secrecy::KEY;
 
 /// Its Endpoint.
 pub const ENDPOINT: &str = "elevenlabs/text-to-sound-v3";
+/// Its Endpoint for music.
+pub const MUSIC_ENDPOINT: &str = "elevenlabs/music-v2.5";
 /// The prompt of `elevenlabs/sound_made`.
 pub const PROMPT: &str = "A foghorn over calm water";
 

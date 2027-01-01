@@ -11,6 +11,7 @@ mod accounts;
 mod alignment;
 mod cloning;
 mod forced_alignment;
+mod music;
 mod sound_effects;
 mod speech;
 mod voices;
@@ -228,6 +229,7 @@ impl ElevenLabs {
     ) -> Result<JobHandle, ProviderError> {
         match endpoint.id.0.as_str() {
             sound_effects::ENDPOINT => sound_effects::submit(self, request, workspace).await,
+            music::ENDPOINT => music::submit(self, request, workspace).await,
             cloning::ENDPOINT => cloning::submit(self, request, workspace).await,
             forced_alignment::ENDPOINT => forced_alignment::submit(self, request, workspace).await,
             id => match speech::model(id) {
@@ -258,6 +260,7 @@ impl Provider for ElevenLabs {
     fn endpoints(&self) -> Vec<EndpointDescriptor> {
         let mut list = vec![
             sound_effects::endpoint(),
+            music::endpoint(),
             cloning::endpoint(),
             forced_alignment::endpoint(),
         ];
@@ -354,6 +357,16 @@ struct Detail {
     status: Option<String>,
     /// For people.
     message: Option<String>,
+    data: Option<Data>,
+}
+
+/// What ElevenLabs tells of a prompt it refuses.
+/// <https://elevenlabs.io/docs/eleven-api/guides/cookbooks/music#prompts-with-copyrighted-material>
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Data {
+    /// One that it would take in its place.
+    prompt_suggestion: Option<String>,
 }
 
 impl Detail {
@@ -434,21 +447,40 @@ impl Detail {
             && (self.code().is_some() || self.r#type.as_deref() == Some("authentication_error"))
     }
 
-    /// `ours`, and then ElevenLabs' own words, or at least its code.
+    /// Whether the prompt is refused for what it says, such as the name of an
+    /// artist. `status` is where the documentation has this one.
+    fn refuses_the_prompt(&self) -> bool {
+        [&self.code, &self.status]
+            .into_iter()
+            .any(|code| code.as_deref() == Some("bad_prompt"))
+    }
+
+    /// `ours`, and then ElevenLabs' own words, or at least its code, and the
+    /// prompt that it suggests, if it does.
     fn words(&self, ours: &str, status: u16) -> String {
         let code = self.code();
-        match (&self.message, code) {
-            (Some(message), _) => {
-                let mut said: String = message.chars().take(LONGEST_MESSAGE).collect();
-                if said.len() < message.len() {
-                    said.push('…');
-                }
-                format!("{ours}. It says: {said}")
-            }
+        let mut words = match (&self.message, code) {
+            (Some(message), _) => format!("{ours}. It says: {}", no_longer(message, 1)),
             (None, Some(code)) if is_plain(code) => format!("{ours} ({code})"),
             (None, _) => format!("{ours} (status {status})"),
+        };
+        let data = self.data.as_ref();
+        if let Some(suggested) = data.and_then(|data| data.prompt_suggestion.as_deref()) {
+            // This is to be copied, so more of it is passed on.
+            let suggested = no_longer(suggested, 8);
+            words.push_str(&format!(". It suggests this prompt: {suggested}"));
         }
+        words
     }
+}
+
+/// `text`, or the beginning of one that is longer than `times` the most.
+fn no_longer(text: &str, times: usize) -> String {
+    let mut told: String = text.chars().take(times * LONGEST_MESSAGE).collect();
+    if told.len() < text.len() {
+        told.push('…');
+    }
+    told
 }
 
 /// What it means that a call failed with `error`. Only where ElevenLabs
@@ -480,7 +512,7 @@ fn failure(error: HttpError, action: &str) -> JobFailure {
 /// <https://elevenlabs.io/docs/eleven-api/resources/errors> and
 /// <https://elevenlabs.io/docs/help-center/technical/api-error-code-400-or-401>.
 fn refused(refusal: &Refusal, action: &str) -> ProviderError {
-    use FailureKind::{BadKey, InvalidRequest, NoCredit, Overloaded, Unavailable};
+    use FailureKind::{BadKey, InvalidRequest, NoCredit, Overloaded, RefusedContent, Unavailable};
 
     let detail = Detail::of(refusal);
     let status = refusal.status;
@@ -509,6 +541,9 @@ fn refused(refusal: &Refusal, action: &str) -> ProviderError {
             Some(NoCredit),
             "the ElevenLabs account's plan doesn't include this",
         ),
+        (400 | 403 | 422, _) if detail.refuses_the_prompt() => {
+            (Some(RefusedContent), "ElevenLabs refuses this prompt")
+        }
         (401 | 403, _) if detail.lacks_a_permission() => (Some(BadKey), &missing_perm),
         // A good key, but nothing will be made with it for now.
         (400 | 401, Some("detected_unusual_activity")) => {
@@ -775,6 +810,30 @@ mod tests {
                 assert!(failure.reason.contains(code), "{failure}");
             }
         }
+    }
+
+    #[test]
+    fn a_prompt_that_is_refused_comes_with_the_one_suggested() {
+        let suggested = "An epic rock ballad. ".repeat(50);
+        let detail = |told: Value| json!({ "detail": told }).to_string();
+        let of_an_artist = json!({
+            "status": "bad_prompt",
+            "message": "It names an artist.",
+            "data": { "prompt_suggestion": suggested },
+        });
+        let mut with_a_code = of_an_artist.clone();
+        with_a_code["code"] = "invalid_request".into();
+        for body in [detail(of_an_artist), detail(with_a_code)] {
+            let ProviderError::Failed(failure) = refusal(400, &body) else {
+                panic!("nothing was made");
+            };
+            assert_eq!(failure.kind, Some(FailureKind::RefusedContent));
+            assert!(failure.reason.contains("It says: It names an artist."));
+            assert!(failure.reason.ends_with(&suggested), "{failure}");
+        }
+        let without = detail(json!({ "status": "bad_prompt", "message": "No.", "data": {} }));
+        let why = refusal(422, &without).to_string();
+        assert!(!why.contains("suggests"), "{why}");
     }
 
     /// Core sends what is unavailable or overloaded again, so neither may be

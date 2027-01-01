@@ -77,6 +77,12 @@ pub(super) enum Takes {
         /// The largest picture, in bytes, if fal says.
         largest: Option<u64>,
     },
+    /// A video to go by, as the copy that [`super::depth`] makes, which has no
+    /// sound.
+    Video {
+        /// The field of its input that takes the link to it.
+        field: &'static str,
+    },
     /// A video to make the depth map of, as [`super::depth`] does.
     VideoToMap {
         /// The field of its input that takes the link to it.
@@ -246,6 +252,21 @@ pub(super) const MODELS: &[Model] = &[
         bills_by_price: true,
         listed: listed(20_000_000, "1000 characters"),
     },
+    Model {
+        endpoint: stable_audio,
+        input: stable_audio_input,
+        takes: Takes::Words,
+        bills_by_price: true,
+        listed: listed(200_000_000, "audios"),
+    },
+    Model {
+        endpoint: mirelo,
+        input: mirelo_input,
+        takes: Takes::Video { field: "video_url" },
+        // Nobody says what fal makes of a part of a second.
+        bills_by_price: false,
+        listed: listed(20_000_000, "seconds"),
+    },
 ];
 
 /// Of somebody to speak like.
@@ -267,7 +288,8 @@ pub(super) fn model(id: &str) -> Option<&'static Model> {
 // <https://artificialanalysis.ai/image/leaderboard/text-to-image>,
 // <https://artificialanalysis.ai/video/leaderboard/text-to-video> and
 // <https://artificialanalysis.ai/video/leaderboard/image-to-video>, and on
-// 2027-01-01 from <https://artificialanalysis.ai/text-to-speech/leaderboard>.
+// 2027-01-01 from <https://artificialanalysis.ai/text-to-speech/leaderboard> and
+// <https://artificialanalysis.ai/music/leaderboard/instrumental>.
 // They are of the Models as their vendors serve them, some with sound.
 //
 // No page of fal's says how long a Model typically takes, so no Endpoint here
@@ -1480,6 +1502,157 @@ fn chatterbox_input(request: &JobRequest) -> Result<Value, ProviderError> {
     Ok(json!({ "text": text, "seed": seed }))
 }
 
+/// Stable Audio 2.5 by Stability AI.
+///
+/// - Price: <https://fal.ai/models/fal-ai/stable-audio-25/text-to-audio> says
+///   "$0.2" for the billing unit "audios".
+/// - Limits: its `/api` page takes whole seconds, "1-190". Without them it makes
+///   190.
+/// - It doesn't say that nobody sings in what it makes.
+/// - Use: fal's registry has it as "commercial".
+/// - Seed: it takes one, and says nothing of what the same one gives.
+///
+/// Read 2027-01-01.
+fn stable_audio() -> EndpointDescriptor {
+    EndpointDescriptor {
+        // Rated 981 for music without a voice.
+        quality: 0.47,
+        est_cost_usd: 0.2,
+        price: Some(Price::new(
+            Usd::from_nanos(200_000_000),
+            PriceUnit::Job,
+            CHECKED_M5,
+        )),
+        limits: Limits {
+            durations: Durations::Between {
+                min: Rational::whole(1),
+                max: Rational::whole(190),
+                step: Some(Rational::whole(1)),
+            },
+            ..Limits::default()
+        },
+        output_rights: Some(OutputRights::Commercial),
+        usage_terms: Some(UsageTerms::Commercial),
+        takes_seed: true,
+        ..EndpointDescriptor::new(
+            "fal-ai/stable-audio-25/text-to-audio",
+            FAL,
+            "stable-audio-2.5",
+            "2.5",
+            &[Capability::TextToMusic],
+        )
+    }
+}
+
+/// <https://fal.ai/models/fal-ai/stable-audio-25/text-to-audio/api>.
+fn stable_audio_input(request: &JobRequest) -> Result<Value, ProviderError> {
+    let JobRequest::TextToMusic {
+        prompt,
+        duration,
+        instrumental,
+        seed,
+    } = request
+    else {
+        return Err(not_offered(request));
+    };
+    if *instrumental {
+        return Err(ProviderError::Unsupported {
+            reason: "it can't promise that nobody sings".to_owned(),
+        });
+    }
+    let mut input = json!({ "prompt": prompt, "seed": seed });
+    if let Some(duration) = duration {
+        if duration.den() != 1 {
+            return Err(ProviderError::Unsupported {
+                reason: format!("it makes whole seconds, not {duration} of them"),
+            });
+        }
+        input["seconds_total"] = duration.num().into();
+    }
+    Ok(input)
+}
+
+/// SFX 2.1 by Mirelo, which makes the sound that goes with a video, in stereo.
+///
+/// - Price: <https://fal.ai/models/mirelo-ai/sfx2.1/video-to-audio> says "$0.020
+///   per second of generated audio, per sample".
+/// - Limits: its `/api` page makes "from 1 s to 600 s, clamped to the video's
+///   length", and takes a text of 2000 characters.
+/// - Use: fal's registry has it as "commercial".
+/// - Seed: it takes one, and says nothing of what the same one gives.
+///
+/// MMAudio, which does the same, is not here: its weights are for no commercial
+/// use.
+///
+/// Read 2027-01-01.
+fn mirelo() -> EndpointDescriptor {
+    EndpointDescriptor {
+        // Nobody rates it, and it is the only one for this.
+        quality: 0.5,
+        // Ten seconds.
+        est_cost_usd: 0.2,
+        price: Some(Price::new(
+            Usd::from_nanos(20_000_000),
+            PriceUnit::StartedSecond,
+            CHECKED_M5,
+        )),
+        limits: Limits {
+            inputs: vec![MediaKind::Video],
+            durations: Durations::Between {
+                min: Rational::whole(1),
+                max: Rational::whole(600),
+                step: None,
+            },
+            speech: SpeechLimits {
+                longest_text: Some(2000),
+                ..SpeechLimits::default()
+            },
+            ..Limits::default()
+        },
+        output_rights: Some(OutputRights::Commercial),
+        usage_terms: Some(UsageTerms::Commercial),
+        media_terms: Some(VIDEO_TERMS.to_owned()),
+        takes_seed: true,
+        ..EndpointDescriptor::new(
+            "mirelo-ai/sfx2.1/video-to-audio",
+            FAL,
+            "mirelo-sfx-2.1",
+            "2.1",
+            &[Capability::VideoToAudio],
+        )
+    }
+}
+
+/// <https://fal.ai/models/mirelo-ai/sfx2.1/video-to-audio/api>. It would keep
+/// what is said in the video, but the copy it gets has no sound. Left alone it
+/// makes two sounds, and only ten seconds of them.
+fn mirelo_input(request: &JobRequest) -> Result<Value, ProviderError> {
+    let JobRequest::VideoToAudio {
+        video,
+        prompt,
+        seed,
+    } = request
+    else {
+        return Err(not_offered(request));
+    };
+    let MediaSpec::Video(video) = &video.spec else {
+        return Err(ProviderError::Unsupported {
+            reason: "it takes a video".to_owned(),
+        });
+    };
+    let length = video.duration.num() as f64 / f64::from(video.duration.den());
+    let mut input = json!({
+        "duration": length,
+        "num_samples": 1,
+        "preserve_speech": false,
+        "seed": seed,
+    });
+    if let Some(prompt) = prompt {
+        input["text_prompt"] = prompt.as_str().into();
+    }
+    Ok(input)
+}
+
 /// What the unit costs at `short_side`, in billionths of a dollar.
 fn at(short_side: u32, nanos: u64) -> ResolutionPrice {
     ResolutionPrice {
@@ -1653,6 +1826,7 @@ mod tests {
                     let first = animates.then_some(MediaKind::Image);
                     (Vec::from_iter(first), None)
                 }
+                Takes::Video { .. } => (vec![MediaKind::Video], None),
                 Takes::VideoToMap { frames, .. } => (vec![MediaKind::Video], Some(frames)),
             };
             let takes_media = !matches!(model.takes, Takes::Words);
