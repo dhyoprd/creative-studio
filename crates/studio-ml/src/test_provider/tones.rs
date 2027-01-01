@@ -85,12 +85,12 @@ impl SpokenStamp {
 
 /// What a test hears in music and foley: three tones of about the same length,
 /// one after another, by their half periods. The first stands for the prompt
-/// and the third for the seed. The second stands for the video that foley goes
-/// with, and for whether music is instrumental.
+/// and the third for the seed. The second stands for the rest it was made by:
+/// of foley the video, and of music whether it is instrumental.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SoundStamp {
     pub prompt: u64,
-    pub from: u64,
+    pub rest: u64,
     pub seed: u64,
 }
 
@@ -105,10 +105,10 @@ impl SoundStamp {
         SoundStamp::new(prompt, video.to_hex().as_bytes(), seed)
     }
 
-    fn new(prompt: &str, from: &[u8], seed: u64) -> SoundStamp {
+    fn new(prompt: &str, rest: &[u8], seed: u64) -> SoundStamp {
         SoundStamp {
             prompt: pitch(fold(FOLD_START, prompt.as_bytes())),
-            from: pitch(fold(FOLD_START, from)),
+            rest: pitch(fold(FOLD_START, rest)),
             seed: pitch(fold(FOLD_START, &seed.to_le_bytes())),
         }
     }
@@ -116,23 +116,15 @@ impl SoundStamp {
     /// Reads it from the `samples` of one channel of all of the sound, or
     /// `None` if they are no such tones.
     pub fn read(samples: &[f32]) -> Option<SoundStamp> {
-        let [prompt, from, seed] = read_three(samples)?;
-        Some(SoundStamp { prompt, from, seed })
+        let [prompt, rest, seed] = read_three(samples)?;
+        Some(SoundStamp { prompt, rest, seed })
     }
 
     /// Its tones, over `duration` seconds in all.
     fn tones(self, duration: Rational) -> Tones {
         let samples = SoundFormat::PROJECT.first_sample(duration);
-        let tone = |half_period| Tone {
-            half_period,
-            samples: samples / 3,
-        };
-        let mut tones = [self.prompt, self.from, self.seed].map(tone);
-        tones[2].samples += samples % 3;
-        Tones {
-            tones: tones.into(),
-            layout: SoundLayout::Stereo,
-        }
+        let stamp = [self.prompt, self.rest, self.seed];
+        Tones::in_thirds(stamp, samples, SoundLayout::Stereo)
     }
 }
 
@@ -181,6 +173,20 @@ pub(super) struct Tones {
 }
 
 impl Tones {
+    /// Tones of three `half_periods` that share `samples` alike, as far as
+    /// those go into three.
+    fn in_thirds(half_periods: [u64; 3], samples: u64, layout: SoundLayout) -> Tones {
+        let mut tones = half_periods.map(|half_period| Tone {
+            half_period,
+            samples: samples / 3,
+        });
+        tones[2].samples += samples % 3;
+        Tones {
+            tones: tones.into(),
+            layout,
+        }
+    }
+
     /// The sound of `request`, whose inputs, if it has any, have this `digest`.
     pub(super) fn new(request: &JobRequest, digest: Option<u64>) -> Result<Tones, ProviderError> {
         match request {
@@ -233,14 +239,9 @@ impl Tones {
                     }
                 };
                 let characters = u64::from(text_length(text).max(SHORTEST));
-                let tone = |half_period| Tone {
-                    half_period,
-                    samples: characters * SAMPLES_PER_CHARACTER / 3,
-                };
-                Ok(Tones {
-                    tones: [stamp.text, stamp.voice, stamp.seed].map(tone).into(),
-                    layout: SoundLayout::Mono,
-                })
+                let samples = characters * SAMPLES_PER_CHARACTER;
+                let stamp = [stamp.text, stamp.voice, stamp.seed];
+                Ok(Tones::in_thirds(stamp, samples, SoundLayout::Mono))
             }
             other => Err(ProviderError::Unsupported {
                 reason: format!("{} makes no sound", other.capability()),

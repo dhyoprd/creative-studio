@@ -1030,7 +1030,7 @@ fn steered() -> [EndpointDescriptor; 6] {
 }
 
 /// The Endpoints that make music and foley.
-fn scoring() -> [EndpointDescriptor; 2] {
+fn music_and_foley() -> [EndpointDescriptor; 2] {
     let limited = |id, capability, [min, max]: [i64; 2], (cents, per)| EndpointDescriptor {
         limits: Limits {
             durations: Durations::Between {
@@ -1150,7 +1150,7 @@ impl Provider for TestProvider {
                 SOUND_EFFECT_ENDPOINT,
                 Capability::TextToSoundEffect,
             ));
-            endpoints.extend(scoring());
+            endpoints.extend(music_and_foley());
             endpoints.extend(speaking());
             endpoints.push(EndpointDescriptor {
                 price: Some(Price::new(

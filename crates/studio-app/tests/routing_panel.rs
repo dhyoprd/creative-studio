@@ -631,10 +631,21 @@ fn a_sound_effect_shows_its_price_and_that_a_duration_of_0_is_the_models_choice(
     }
 }
 
+fn with_sounds() -> TestRoot {
+    TestRoot::with_config(|config| config.providers.test_provider.sounds = true)
+}
+
 #[test]
-fn music_is_kept_instrumental_and_foley_is_added_in_the_panels() {
-    let sounds = || TestRoot::with_config(|config| config.providers.test_provider.sounds = true);
-    let mut ui = selected(sounds(), "text_to_music");
+fn music_is_priced_by_its_length_and_kept_instrumental() {
+    let mut ui = selected(with_sounds(), "text_to_music");
+    let prompt = Command::SetParam {
+        project: ui.engine_project().0,
+        owner: shot_id(&ui).into(),
+        node: NodeId(1),
+        name: "text".to_owned(),
+        value: Some(ParamValue::Text("Slow strings".to_owned())),
+    };
+    ui.root.apply(prompt).unwrap();
     let title = ui.painted_at("Text to music #2")[0].center();
     ui.click_at(title);
 
@@ -653,28 +664,29 @@ fn music_is_kept_instrumental_and_foley_is_added_in_the_panels() {
     checkboxes[0].click();
     drop(checkboxes);
     ui.settle();
-    let project = ui.engine_project().1.project;
-    let music = project
-        .storyboard
-        .shot(shot_id(&ui))
-        .unwrap()
-        .graph
-        .node(NodeId(2));
-    let music = music.unwrap();
     let instrumental = ParamValue::Bool(true);
-    assert_eq!(music.params.get("instrumental"), Some(&instrumental));
+    assert_eq!(node(&ui).params.get("instrumental"), Some(&instrumental));
+}
+
+/// The last in a menu that is higher than the window.
+#[test]
+fn foley_is_added_from_the_end_of_the_menu() {
+    let mut ui = selected(with_sounds(), "text_to_music");
 
     ui.click("Add Node");
     click(&mut ui, "Video to audio");
     ui.harness.run_steps(5);
     ui.settle();
-    // The last in a menu that is higher than the window.
+
     let project = ui.engine_project().1.project;
     let shot = project.storyboard.shot(shot_id(&ui)).unwrap();
     let added = shot.graph.node(NodeId(3)).expect("a third Node");
     assert_eq!(added.node_type.0, "video_to_audio");
+}
 
-    let mut ui = selected(sounds(), "video_to_audio");
+#[test]
+fn a_foley_node_without_a_video_says_so() {
+    let mut ui = selected(with_sounds(), "video_to_audio");
     let title = ui.painted_at("Video to audio #2")[0].center();
     ui.click_at(title);
     assert!(ui.has("Video to audio (Node 2)"));

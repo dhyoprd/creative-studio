@@ -19,7 +19,7 @@ use crate::control::{ControlKind, ControlWish, Strength, is_short};
 use crate::date::Date;
 use crate::error::Error;
 use crate::exec::{MediaRef, SoundLengths};
-use crate::fallback::{Ask, Asks};
+use crate::fallback::{self, Ask, Asks};
 use crate::fitting::{Aspect, Fitted, LimitUnmet, ResolutionChoice, Wishes, seconds};
 use crate::graph::{Node, NodeGraph, NodeId, NodePin, ParamKind, ParamValue, PortRef};
 use crate::ledger::LastResult;
@@ -506,6 +506,17 @@ pub(crate) fn price_in_doubt(provider: &ProviderId, known: Usd, listed: Usd) -> 
          not ${known}",
         provider.0
     )
+}
+
+impl CompileWarning {
+    /// Whether it is good to know and no reason to worry: a result is as good
+    /// with it as without.
+    pub fn is_a_remark(&self) -> bool {
+        matches!(
+            self,
+            CompileWarning::PinAgainstScore { .. } | CompileWarning::SeedWithoutEffect
+        )
+    }
 }
 
 impl fmt::Display for CompileWarning {
@@ -1472,7 +1483,14 @@ impl<'a> Compiler<'a> {
         if is_as_large || is_as_long {
             for input in inputs {
                 if let Some(ask) = self.asks.0.get_mut(&input.from.node) {
-                    ask.feeds.get_or_insert(node.id);
+                    let fed = fallback::Fed {
+                        node: node.id,
+                        by_picture: is_as_large,
+                    };
+                    let known = ask.feeds.get_or_insert(fed);
+                    if fed.by_picture && !known.by_picture {
+                        *known = fed;
+                    }
                 }
             }
         }
@@ -1571,12 +1589,16 @@ impl<'a> Compiler<'a> {
         let timed = media.iter().filter(|(port, _)| *port != PortType::Image);
         // Unknown as soon as one of them is.
         let lengths: Option<Vec<Rational>> = timed.map(|(_, made)| made.duration).collect();
-        let source = Extent {
+        let mut source = Extent {
             frame_size: picture.and_then(|(_, made)| made.frame_size),
             duration: lengths.and_then(|lengths| lengths.into_iter().max()),
             frames: media.iter().filter_map(|(_, made)| made.frames).max(),
             text_length: self.text(inputs).map(text_length),
         };
+        if capability == Capability::VideoToAudio {
+            // It makes no picture, whatever that of its video is like.
+            (source.frame_size, source.frames) = (None, None);
+        }
         let duration = match params.get(DURATION_PARAM) {
             Some(ParamValue::Rational(duration)) => Some(*duration),
             _ => None,
@@ -1629,6 +1651,7 @@ impl<'a> Compiler<'a> {
         let reason = match capability {
             Capability::TextToSpeech => "has no text to speak",
             Capability::Alignment => "has no text to find in the sound",
+            Capability::TextToMusic => "has no text to make music from",
             _ => return,
         };
         if self.text(inputs).is_some_and(|text| text.trim().is_empty()) {
@@ -2322,6 +2345,16 @@ mod tests {
                 &[("audio", PortType::Audio)],
                 &[("duration", ParamValue::Rational(Rational::ZERO))],
                 Some(Capability::TextToSoundEffect),
+            ),
+            node_type(
+                "text_to_music",
+                &[("prompt", PortType::Text)],
+                &[("audio", PortType::Audio)],
+                &[
+                    ("duration", ParamValue::Rational(Rational::ZERO)),
+                    (INSTRUMENTAL_PARAM, ParamValue::Bool(false)),
+                ],
+                Some(Capability::TextToMusic),
             ),
             node_type(
                 "listen",
@@ -3167,6 +3200,44 @@ mod tests {
             compiled(Rational::ZERO),
             (duration(Rational::ZERO), "$0.30".to_owned()),
             "the Model decides, and it may be its longest"
+        );
+    }
+
+    #[test]
+    fn music_that_is_to_be_instrumental_goes_where_that_is_promised() {
+        let sings = endpoint("sings", &[Capability::TextToMusic]);
+        let promises = EndpointDescriptor {
+            limits: Limits {
+                instrumental: true,
+                ..Limits::default()
+            },
+            // The last choice otherwise.
+            quality: 0.1,
+            ..endpoint("promises", &[Capability::TextToMusic])
+        };
+        let compiled = |instrumental, endpoints: &[EndpointDescriptor]| {
+            let mut graph = Graph::default();
+            let prompt = graph.add("prompt");
+            let music = graph.add("text_to_music");
+            graph.connect(prompt, "text", music, "prompt");
+            graph.output(music);
+            let instrumental = ParamValue::Bool(instrumental);
+            graph.set(music, INSTRUMENTAL_PARAM, instrumental);
+            compile_with(graph, endpoints)
+        };
+        let chosen = |instrumental, endpoints: &[EndpointDescriptor]| {
+            let dag = compiled(instrumental, endpoints).unwrap();
+            dag.nodes[1].endpoint.clone().unwrap().id.0
+        };
+        let both = [sings.clone(), promises];
+
+        assert_eq!(chosen(false, &both), "sings");
+        assert_eq!(chosen(true, &both), "promises");
+        let refused = errors(compiled(true, &[sings]));
+        let unmet = LimitUnmet::Instrumental;
+        assert_eq!(
+            refused[0].rejected()[0].reason,
+            RejectionReason::LimitUnmet { unmet }
         );
     }
 

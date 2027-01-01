@@ -148,6 +148,13 @@ fn lengths_are_held_to_what_the_endpoint_makes(studio: &mut dyn Studio, bundles:
         unmet: LimitUnmet::Duration { asked, longest },
     };
     film.pin(music, MUSIC_ENDPOINT);
+    let prompt = film.add("prompt", []);
+    let silent = film.add("text_to_music", []);
+    film.connect((prompt, "text"), (silent, "prompt"));
+    let reason = "has no text to make music from".to_owned();
+    let node = silent;
+    assert!(refusals(film).contains(&CompileError::NothingToHear { node, reason }));
+    film.set_param(prompt, "text", Some(ParamValue::Text(MUSIC.to_owned())));
     let too_long = refused(music, MUSIC_ENDPOINT, asked, longest);
     assert_eq!(refusals(film), [too_long]);
 

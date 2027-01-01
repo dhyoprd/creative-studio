@@ -16,7 +16,7 @@ use crate::camera_fit::{CameraFit, CameraForm, CameraLoss, CameraWish, all_lost}
 use crate::character::CharacterId;
 use crate::character_lock::{CharacterLimits, CharacterWish, RequestPart, left_out};
 use crate::compile::CompileWarning;
-use crate::control::{self, ControlKind, ControlLimits, ControlWish, FittedControl};
+use crate::control::{self, ControlKind, ControlLimits, ControlWish, FittedControl, is_short};
 use crate::error::Error;
 use crate::media::MediaKind;
 use crate::model::{EditRate, Format, Resolution};
@@ -523,13 +523,16 @@ impl Limits {
     /// - **Resolution:** as [`ResolutionChoice`] says.
     /// - **Duration:** the shortest offered that is long enough, with a
     ///   warning if it is longer than asked. The Take is never trimmed. If the
-    ///   Endpoint counts Frames, it is that of a count it makes.
+    ///   Endpoint counts Frames, it is that of a count it makes. What is as
+    ///   long as the media it is made from has to be as long as these limits
+    ///   say, as that media is neither cut nor padded.
     /// - **Camera:** in the form these limits name, with a warning for each
     ///   thing that is lost. If the wishes insist on an exact one, no motion
     ///   and no lens change may be.
     /// - **Characters:** all of them, with the first of the images there are
     ///   of each, and a warning if that isn't all.
     /// - **Control Maps:** all of them, each as strong as asked.
+    /// - **Instrumental:** only if these limits promise it.
     ///
     /// How it speaks goes by its Provider too, so
     /// [`EndpointDescriptor::quote`](crate::EndpointDescriptor::quote) says it.
@@ -644,15 +647,16 @@ impl Limits {
         })
     }
 
-    /// Whether it takes media of `given` seconds, for something as long.
+    /// Whether it takes media of `given` seconds, for something as long. What
+    /// was asked to be just as long as it takes may be a Frame more or less.
     pub fn take_length(&self, given: Rational) -> Result<(), LimitUnmet> {
         let (shortest, longest) = (self.durations.shortest(), self.durations.longest());
-        if let Some(longest) = longest.filter(|&longest| given > longest) {
+        if let Some(longest) = longest.filter(|&longest| is_short(longest, given)) {
             let asked = given;
             return Err(LimitUnmet::Duration { asked, longest });
         }
         match shortest {
-            Some(shortest) if given < shortest => {
+            Some(shortest) if is_short(given, shortest) => {
                 Err(LimitUnmet::SourceTooShort { given, shortest })
             }
             _ => Ok(()),
@@ -715,11 +719,12 @@ pub(crate) fn short_side(size: Format) -> u32 {
     size.width().min(size.height())
 }
 
-/// A length for people to read.
+/// A length for people to read, to the millisecond.
 pub(crate) fn seconds(time: Rational) -> String {
     match time.den() {
         1 => format!("{} s", time.num()),
-        den => format!("{}/{den} s", time.num()),
+        den if den <= 10 => format!("{}/{den} s", time.num()),
+        den => format!("{:.3} s", time.num() as f64 / f64::from(den)),
     }
 }
 
@@ -1113,6 +1118,11 @@ mod tests {
         for taken in [None, Some(whole(1)), Some(whole(10))] {
             assert_eq!(fitted(taken), Ok(None), "{taken:?}");
         }
+        // Files of 24 Frames a second that hold one more, and one less.
+        for frames in [241, 23] {
+            let taken = Rational::new(frames, 24).ok();
+            assert_eq!(fitted(taken), Ok(None), "{frames} Frames");
+        }
         let given = Rational::new(1, 2).unwrap();
         let too_short = fitted(Some(given)).unwrap_err();
         let shortest = whole(1);
@@ -1121,6 +1131,8 @@ mod tests {
         let (asked, longest) = (whole(11), whole(10));
         let too_long = LimitUnmet::Duration { asked, longest };
         assert_eq!(fitted(Some(asked)), Err(too_long));
+        let too_long = fitted(Rational::new(245, 24).ok()).unwrap_err();
+        assert_eq!(too_long.to_string(), "it makes at most 10 s, not 10.208 s");
     }
 
     #[test]

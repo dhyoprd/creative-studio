@@ -57,10 +57,20 @@ pub enum Capability {
 impl Capability {
     /// Whether a `duration` of 0 leaves the length of what is made to the Model.
     pub fn leaves_length_open(self) -> bool {
-        matches!(
-            self,
-            Capability::TextToSoundEffect | Capability::TextToMusic
-        )
+        match self {
+            Capability::TextToSoundEffect | Capability::TextToMusic => true,
+            Capability::TextToVideo
+            | Capability::TextToImage
+            | Capability::ImageToVideo
+            | Capability::VideoToAudio
+            | Capability::TextToSpeech
+            | Capability::VoiceClone
+            | Capability::Alignment
+            | Capability::DepthEstimation
+            | Capability::FaceDetection
+            | Capability::FaceEmbedding
+            | Capability::PoseEstimation => false,
+        }
     }
 
     /// Whether what is made for it goes by a seed, if the Endpoint takes one.

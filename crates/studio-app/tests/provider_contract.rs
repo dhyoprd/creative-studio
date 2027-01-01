@@ -188,8 +188,14 @@ fn is_of_the_shape_asked(made: &MediaSpec, request: &JobRequest) {
         | JobRequest::VideoToAudio { .. } => {
             // Compressed sound comes in blocks of some hundredths of a second.
             let made = length_of_sound(made).checked_add(Rational::new(1, 10).unwrap());
-            let asked = length_asked(request);
-            assert!(asked.is_none_or(|asked| made.unwrap() >= asked));
+            let (made, asked) = (made.unwrap(), length_asked(request));
+            assert!(asked.is_none_or(|asked| made >= asked));
+            if let JobRequest::VideoToAudio { .. } = request {
+                // As long as the video, and not only long enough.
+                let slack = Rational::new(1, 5).unwrap();
+                let most = asked.unwrap().checked_add(slack).unwrap();
+                assert!(made <= most, "{made} is longer than the video");
+            }
             return;
         }
         JobRequest::TextToSpeech { .. } => return is_speech(made),
@@ -1486,8 +1492,7 @@ fn speaking_by_sounds() -> Subject {
     subject
 }
 
-/// The test Provider making music of half a second more than one, which nobody
-/// sings in.
+/// The test Provider making music of a second and a half, instrumental or not.
 fn making_music() -> Subject {
     let music = |duration, instrumental| JobRequest::TextToMusic {
         prompt: "A lighthouse at dusk".to_owned(),
@@ -1502,7 +1507,6 @@ fn making_music() -> Subject {
         instrumental: true,
         seed,
     });
-    assert_eq!(subject.request, music(length, true));
     subject
         .others
         .extend([music(length, false), music(Some(Rational::whole(2)), true)]);

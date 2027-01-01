@@ -10,8 +10,9 @@ use std::sync::Arc;
 
 use studio_core::{
     Capability, CostClass, DURATION_PARAM, ExecCtx, ExecError, Executor, JobNode, JobRequest,
-    LANGUAGE_PARAM, NodeTypeDescriptor, NodeTypeId, NodeVersion, ParamValue, PortDecl, PortType,
-    Rational, VOICE_PARAM, Value, Values, WORDS_PARAM, spoken_language, text_length,
+    LANGUAGE_PARAM, LimitUnmet, Limits, NodeTypeDescriptor, NodeTypeId, NodeVersion, ParamValue,
+    PortDecl, PortType, Rational, VOICE_PARAM, Value, Values, WORDS_PARAM, spoken_language,
+    text_length,
 };
 
 pub use alignment::ALIGNMENT;
@@ -131,11 +132,23 @@ fn prompt_and_length(
 fn text_taken<'a>(ctx: &ExecCtx<'_>, inputs: &'a Values) -> Result<Option<&'a str>, ExecError> {
     let text = inputs.get("text").and_then(Value::as_text);
     let text = text.filter(|text| !text.trim().is_empty());
-    if let Some((text, endpoint)) = text.zip(ctx.node.endpoint.as_ref()) {
-        let taken = endpoint.limits.speech.take_text(text_length(text));
-        taken.map_err(|unmet| ExecError::failed(format!("{}: {unmet}", endpoint.id)))?;
+    if let Some(text) = text {
+        let length = text_length(text);
+        held_to_limits(ctx, |limits| limits.speech.take_text(length))?;
     }
     Ok(text)
+}
+
+/// What `taken` says of the limits of the Node's Endpoint, for an input that
+/// wasn't known at compile. Nothing is submitted if that is past one.
+fn held_to_limits(
+    ctx: &ExecCtx<'_>,
+    taken: impl Fn(&Limits) -> Result<(), LimitUnmet>,
+) -> Result<(), ExecError> {
+    let Some(endpoint) = &ctx.node.endpoint else {
+        return Ok(());
+    };
+    taken(&endpoint.limits).map_err(|unmet| ExecError::failed(format!("{}: {unmet}", endpoint.id)))
 }
 
 /// The Text to speech Node's Job: its text as it is, the Voice compile

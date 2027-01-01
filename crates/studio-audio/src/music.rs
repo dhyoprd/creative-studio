@@ -39,6 +39,10 @@ pub(crate) fn descriptor() -> NodeTypeDescriptor {
 /// for one, whether nobody may sing, and its seed.
 pub(crate) fn request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobRequest, ExecError> {
     let (prompt, duration) = prompt_and_length(TEXT_TO_MUSIC, ctx, inputs)?;
+    if prompt.trim().is_empty() {
+        let why = format!("the {TEXT_TO_MUSIC} Node has no text to make music from");
+        return Err(ExecError::failed(why));
+    }
     Ok(JobRequest::TextToMusic {
         prompt,
         duration,

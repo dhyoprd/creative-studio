@@ -91,6 +91,10 @@ _Avoid_: offset, delay (when meaning where a sound goes)
 A unit of audio-only generation placed on the Timeline rather than in the Storyboard, such as narration or a music bed spanning several Shots; it owns exactly one Node Graph, and may be anchored to the Shots it goes with.
 _Avoid_: audio Shot, soundtrack
 
+**Foley**:
+The effects and ambience that go with a video, made from its picture as a sound that is as long. It is a sound alone, apart from any the video has.
+_Avoid_: sound effect (one made from a text), soundtrack, SFX
+
 **Cue Brief**:
 A narration Cue's structured intent: its Narration text, its Voice, the Shots it is anchored to, and the Script excerpt it came from. The Cue's Node Graph is generated from it once and is authoritative afterwards.
 _Avoid_: cue description, prompt
