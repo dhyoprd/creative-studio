@@ -1380,6 +1380,25 @@ fn fal_mapping() -> Subject {
     }
 }
 
+/// fal by its Endpoint `id` for speech.
+fn fal_speaking(id: &str) -> Subject {
+    let tone = ["tone.wav"];
+    let hosts = Loopback::replay(fal::speeches(id));
+    let mut subject = fal_stills_by(id, hosts, |text, _| said_like(&tone, text, 7));
+    subject.others = vec![
+        said_like(&tone, fal::PROMPT, 8),
+        said_like(&tone, "A lighthouse at dawn", 7),
+        said_like(&["clicks.mp3"], fal::PROMPT, 7),
+    ];
+    // Nobody can black out a sound.
+    let blacked_out = said_like(&tone, "A lighthouse that is blacked out", 7);
+    subject
+        .failing
+        .retain(|(request, _)| *request != blacked_out);
+    subject.files = ["tone.wav", "clicks.mp3"].map(fixture).into();
+    subject
+}
+
 /// ElevenLabs by its Endpoint for sound effects, which answers a request with
 /// the sound itself.
 fn elevenlabs_sounds() -> Subject {
@@ -2259,6 +2278,19 @@ contract_suite!(fal_restyling_from_text, fal_restyling(true));
 input_suite!(fal_given_a_moving_map, fal_restyling(true));
 contract_suite!(fal_mapping_a_video, fal_mapping());
 input_suite!(fal_given_a_video, fal_mapping());
+contract_suite!(
+    fal_speaking_like_somebody,
+    fal_speaking(fal::SPEECH_ENDPOINT)
+);
+input_suite!(fal_given_a_voice, fal_speaking(fal::SPEECH_ENDPOINT));
+contract_suite!(
+    fal_speaking_fast_like_somebody,
+    fal_speaking(fal::TURBO_SPEECH_ENDPOINT)
+);
+input_suite!(
+    fal_given_a_voice_to_be_fast_with,
+    fal_speaking(fal::TURBO_SPEECH_ENDPOINT)
+);
 contract_suite!(
     the_test_provider_making_video_driven_by_sound,
     driving_audio(false)

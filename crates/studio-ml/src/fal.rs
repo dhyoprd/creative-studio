@@ -13,6 +13,7 @@ mod depth;
 mod links;
 mod models;
 mod queue;
+mod sound;
 mod steady;
 mod storage;
 mod terms;
@@ -186,7 +187,12 @@ impl Fal {
                             let link = self.storage.link(&client, media, &how, copy, workspace);
                             unless_cancelled(workspace, link).await?
                         }
-                        _ => {
+                        MediaSpec::Audio(_) => {
+                            let sound = Upload::sound(given, workspace);
+                            let link = self.storage.link(&client, media, "", sound, workspace);
+                            unless_cancelled(workspace, link).await?
+                        }
+                        MediaSpec::Image(_) => {
                             let picture = Upload::picture(given, largest.unwrap_or(u64::MAX));
                             let link = self.storage.link(&client, media, "", picture, workspace);
                             unless_cancelled(workspace, link).await?
@@ -412,8 +418,9 @@ struct Output {
 /// A PNG of 8.3 megapixels, the most any of its Models here makes, has at most
 /// 67 million bytes of pixels, at 16 bits a channel. The longest video is 30
 /// seconds, and fits at 140 megabits a second, several times what a vendor
-/// spends on 1080p.
-const OUTPUTS: [Output; 2] = [
+/// spends on 1080p. The longest text that is spoken is some ten minutes, which
+/// as stereo at 48 kHz in 32 bits is 230 megabytes.
+const OUTPUTS: [Output; 4] = [
     Output {
         at: "/images/0/url",
         largest: 128 << 20,
@@ -424,7 +431,20 @@ const OUTPUTS: [Output; 2] = [
         largest: 512 << 20,
         is_picture: false,
     },
+    Output {
+        at: "/audio/url",
+        largest: LARGEST_SOUND,
+        is_picture: false,
+    },
+    // Chatterbox Turbo's page has the URL itself in its example.
+    Output {
+        at: "/audio",
+        largest: LARGEST_SOUND,
+        is_picture: false,
+    },
 ];
+
+const LARGEST_SOUND: u64 = 256 << 20;
 
 /// The URL of what a Model made, from its answer in `body`, or why there is
 /// none to use.
@@ -470,6 +490,7 @@ fn billed(headers: &HeaderMap, price: &Price) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use reqwest::header::HeaderValue;
+    use serde_json::json;
 
     use super::*;
 
@@ -523,5 +544,17 @@ mod tests {
         assert_eq!(url, "https://v3b.fal.media/files/a.mp4");
         assert!(!found.is_picture);
         assert!(found.largest > OUTPUTS[0].largest);
+    }
+
+    #[test]
+    fn a_sound_is_found_in_either_form() {
+        let url = "https://v3b.fal.media/files/a.wav";
+        for body in [
+            json!({ "audio": { "url": url, "content_type": "audio/wav" } }),
+            json!({ "audio": url }),
+        ] {
+            let found = output(body.to_string().as_bytes()).map(|(url, _)| url);
+            assert_eq!(found.as_deref(), Ok(url), "{body}");
+        }
     }
 }

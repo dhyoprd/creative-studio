@@ -48,6 +48,7 @@ const PATIENCE: Duration = Duration::from_secs(300);
 /// <https://elevenlabs.io/docs/help-center/product/voices/voice-cloning/what-files-do-you-accept-for-voice-cloning>
 const SHORTEST: ReferenceLengths = ReferenceLengths {
     shortest: Some(Rational::whole(5)),
+    longest: None,
     shortest_together: Some(Rational::whole(10)),
 };
 

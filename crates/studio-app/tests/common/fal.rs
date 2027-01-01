@@ -43,6 +43,10 @@ pub const CAMERA_ENDPOINT: &str = "minimax/h3-max/camera-controls";
 pub const CONTROLLED_ENDPOINT: &str = "fal-ai/z-image/turbo/controlnet";
 /// Its Endpoint that makes video by a Control Map.
 pub const RESTYLE_ENDPOINT: &str = "fal-ai/ltx-2.3-22b/distilled/reference-video-to-video";
+/// Its Endpoint that speaks like somebody in a recording.
+pub const SPEECH_ENDPOINT: &str = "fal-ai/chatterbox/text-to-speech";
+/// [`SPEECH_ENDPOINT`]'s, faster and for less.
+pub const TURBO_SPEECH_ENDPOINT: &str = "fal-ai/chatterbox/text-to-speech/turbo";
 /// The prompt of `fal/still_made`, `fal/video_made` and
 /// `fal/picture_animated`.
 pub const PROMPT: &str = "A lighthouse at dusk";
@@ -384,6 +388,35 @@ pub fn upload_of_a_video() -> (Recording, String) {
     let mut upload: Recording = serde_json::from_str(&recorded.replace(&link, &own)).unwrap();
     upload.exchanges.push(file_at(&own, b"a video"));
     (upload, own)
+}
+
+/// Everything recorded about speech, as the answers of `endpoint`. One sound is
+/// uploaded as a WAV and another as an MP3, each once, and can be found there
+/// from then on.
+pub fn speeches(endpoint: &str) -> Vec<Recording> {
+    let link = uploaded_to(&Recording::load("fal/speech_made"));
+    let mut recordings = recordings(["fal/speech_made", "fal/speeches_more"]);
+    let first = uploaded_to(&recordings[0]);
+    let json = serde_json::to_string(&recordings[1]).unwrap();
+    let json = json.replace(&link.replace("scrubbed", "scrubbed1"), &first);
+    recordings[1] = serde_json::from_str(&json).unwrap();
+    for link in [first, uploaded_to(&recordings[1])] {
+        recordings[1].exchanges.push(file_at(&link, b"a sound"));
+    }
+    for recording in &mut recordings {
+        speak_on(recording, endpoint);
+    }
+    recordings
+}
+
+/// Has every line in `recording` be spoken by `endpoint`.
+pub fn speak_on(recording: &mut Recording, endpoint: &str) {
+    let at = |endpoint: &str| format!("https://queue.fal.run/{endpoint}");
+    for Exchange { request, .. } in &mut recording.exchanges {
+        if request.url == at(SPEECH_ENDPOINT) {
+            request.url = at(endpoint);
+        }
+    }
 }
 
 /// `request`, steered by the map of `kind` that `file` is.

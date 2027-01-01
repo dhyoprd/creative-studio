@@ -10361,6 +10361,17 @@
     "ReferenceLengths": {
       "description": "How long the sounds of a Voice have to be that an Endpoint goes by, in\nseconds.",
       "properties": {
+        "longest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rational"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The most that each of them lasts."
+        },
         "shortest": {
           "anyOf": [
             {
@@ -17639,6 +17650,31 @@
           },
           "required": [
             "reference_too_short"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "One of the sounds it would be sent is too long, in seconds. A part of it\nmay do.",
+          "properties": {
+            "reference_too_long": {
+              "properties": {
+                "given": {
+                  "$ref": "#/$defs/Rational"
+                },
+                "longest": {
+                  "$ref": "#/$defs/Rational"
+                }
+              },
+              "required": [
+                "given",
+                "longest"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "reference_too_long"
           ],
           "type": "object"
         },

@@ -233,7 +233,10 @@ async fn upload(client: &Client<'_>, file: &Upload) -> Result<String, ProviderEr
         file_url: String,
     }
     let kind = file.content_type;
-    let file_name = kind.replace('/', ".");
+    let file_name = match kind {
+        "audio/mpeg" => "audio.mp3".to_owned(),
+        _ => kind.replace('/', "."),
+    };
     let wanted = json!({ "file_name": file_name, "content_type": kind });
     let lifecycle = json!({ "expiration_duration_seconds": LIFE }).to_string();
     let lifecycle = HeaderValue::from_str(&lifecycle).expect("JSON in ASCII");

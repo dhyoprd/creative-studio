@@ -167,7 +167,7 @@ fn a_line_that_goes_on_after_the_video_is_never_sent(studio: &mut dyn Studio, bu
     let lips = synced(film, (video, "video"), (speech, "audio"));
     film.set_output(lips);
 
-    let both = "the sound is 6/5 s, and the video it is to go with is 1 s";
+    let both = "the sound is 1.2 s, and the video it is to go with is 1 s";
     let why = film.run_in_vain();
     assert!(why.contains(both), "{why}");
     let ran = Vec::from_iter(film.jobs().iter().filter_map(|job| job.node));
@@ -316,7 +316,7 @@ fn lengths_are_held_to_what_the_endpoint_takes(studio: &mut dyn Studio, bundles:
     let open = needs(film);
     film.start(agreeing_to(open)).unwrap();
     let outcome = format!("{:?}", film.finish().0);
-    let why = "it takes at least 1 s of sound, not 1/2 s";
+    let why = "it takes at least 1 s of sound, not 0.5 s";
     assert!(outcome.contains(why), "{outcome}");
     let ran = Vec::from_iter(film.jobs().iter().filter_map(|job| job.node));
     assert!(!ran.contains(&lips), "{ran:?}");
