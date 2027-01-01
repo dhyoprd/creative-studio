@@ -6,7 +6,7 @@ mod common;
 use common::framings;
 use common::studio::*;
 use serde_json::{Value, json};
-use studio_core::{BlobHash, Camera, Correction, Millionths, Transform};
+use studio_core::{BlobHash, Camera, Correction, Millionths, SetItemId, Transform};
 use studio_render::{DrawState, Eye, Orbit, shared_device};
 
 #[test]
@@ -404,4 +404,42 @@ fn a_cleared_picture_is_drawn_again() {
     assert!(studio.renderer.read_back().is_none());
     let after = studio.filmed(ASIDE, (2, 1.0), 3.0);
     assert!(after.frame.data == before.frame.data);
+}
+
+/// Ticket #336: what is selected has a box around it in either view, and nothing
+/// else has.
+#[test]
+fn what_is_selected_is_marked() {
+    let mut studio = Studio::new();
+    let grey = a_box(&unlit(json!({})), [[0.2, 0.2, 0.2, 1.0]; 6], &[]);
+    studio.place(&grey, ASIDE);
+    studio.place(&grey, [ASIDE[0] - 2.0, ASIDE[1], ASIDE[2]]);
+    let [x, y, z] = ASIDE;
+    // The middle of the upper edge that is nearest to who looks.
+    let edges = [0.0, 2.0].map(|aside| [x - aside, y + 0.5, z + 0.5]);
+    let is_marked = |[r, g, b]: Rgb| r > 180 && g > 170 && b < 190 && r > b + 40;
+    let orbit = Orbit {
+        target: ASIDE,
+        distance: 9.0,
+        around: 0.0,
+        above: 0.2,
+    };
+    for eye in [Eye::Outside(orbit), Eye::Lens] {
+        for selected in [None, Some(1), Some(2)] {
+            studio.selected = selected.map(SetItemId);
+            let shown = match eye {
+                Eye::Lens => studio.filmed(ASIDE, (2, 1.0), 6.0),
+                _ => studio.shown(eye),
+            };
+            for (edge, id) in edges.into_iter().zip([1, 2]) {
+                let around = (-2..=2).flat_map(|x| (-2..=2).map(move |y| [x, y].map(f64::from)));
+                let found = around.map(|off| shown.beside(edge, off)).any(is_marked);
+                assert_eq!(
+                    found,
+                    selected == Some(id),
+                    "{id} for {selected:?} from {eye:?}"
+                );
+            }
+        }
+    }
 }

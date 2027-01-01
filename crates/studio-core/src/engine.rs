@@ -53,6 +53,7 @@ use crate::routing::{Circumstances, KeyGap, Reach, Router, RoutingError, Routing
 use crate::run::{RunId, Runner, Surroundings, node_cache, reuse};
 use crate::services::Services;
 use crate::sets::{NewSetItem, SetItemChange};
+use crate::simple_shape::PlacedShape;
 use crate::sounds::{Measuring, unmeasured};
 use crate::storyboard::{Slot, Storyboard};
 use crate::time::Rational;
@@ -604,6 +605,20 @@ impl Engine {
                     transform,
                 };
                 self.change(project, expect, Change::PlaceSetItem { holder, new })
+            }
+            Command::PlaceSimpleShape {
+                project,
+                holder,
+                shape,
+                name,
+                transform,
+            } => {
+                let place = PlacedShape {
+                    holder,
+                    name,
+                    transform,
+                };
+                self.to_writer(project, expect, ProjectOp::PlaceSimpleShape(shape, place))
             }
             Command::PlaceLight {
                 project,

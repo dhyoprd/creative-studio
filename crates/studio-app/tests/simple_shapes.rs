@@ -6,6 +6,7 @@ mod common;
 use std::path::Path;
 
 use common::film::Film;
+use common::harbour::{self, placed};
 use common::sounds::{in_process, over_json_rpc};
 use common::studio::Studio;
 use common::ui::UiHarness;
@@ -13,7 +14,7 @@ use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use studio_core::api::{Command, Reply};
 use studio_core::{
-    AssetId, BlobHash, Correction, Error, MediaSpec, MeshSpec, Millionths, SimpleShape,
+    AssetId, BlobHash, Correction, Error, MediaSpec, MeshSpec, Millionths, SetHolder, SimpleShape,
 };
 
 /// The Asset that the reply names, and whether it was there before.
@@ -76,6 +77,70 @@ fn each_shape_is_an_asset_once_in_process() {
 #[test]
 fn each_shape_is_an_asset_once_over_json_rpc() {
     over_json_rpc(each_shape_is_an_asset_once);
+}
+
+/// It is there at once, and its Asset with it.
+fn a_shape_is_placed_in_one_step(studio: &mut dyn Studio, bundles: &Path) {
+    let film = &mut Film::new(studio, bundles, 24, (128, 96));
+    let project = film.project;
+    let scene = harbour::scene(film, "Pier");
+    let holder = SetHolder::Scene(scene);
+    let place = |shape, name: Option<&str>, x| Command::PlaceSimpleShape {
+        project,
+        holder,
+        shape,
+        name: name.map(str::to_owned),
+        transform: harbour::at(x),
+    };
+    let crate_ = placed(film.in_one_step(place(SimpleShape::Box, Some("Crate"), 1.0)));
+
+    let now = film.snapshot().project;
+    let [asset] = &now.assets[..] else {
+        panic!("it has {:?}", now.assets);
+    };
+    assert_eq!((&asset.name[..], asset.user_media), ("Box", false));
+    let [piece] = &now.storyboard.scenes[0].location.items.set_pieces[..] else {
+        panic!("it has {:?}", now.storyboard.scenes[0].location);
+    };
+    assert_eq!((piece.id, piece.asset), (crate_, asset.id));
+    assert_eq!(
+        (&piece.name[..], piece.transform),
+        ("Crate", harbour::at(1.0))
+    );
+
+    // Another is of the same Asset, and is called as that is.
+    let other = placed(film.in_one_step(place(SimpleShape::Box, None, 2.0)));
+    let now = film.snapshot().project;
+    assert_eq!(now.assets.len(), 1);
+    let pieces = &now.storyboard.scenes[0].location.items.set_pieces;
+    assert_eq!((pieces[1].id, &pieces[1].name[..]), (other, "Box"));
+
+    // What can't be placed leaves no Asset either.
+    let before = film.snapshot();
+    let mut flat = harbour::at(0.0);
+    flat.scale[0] = Millionths::ZERO;
+    let refused = film.refusal(Command::PlaceSimpleShape {
+        project,
+        holder,
+        shape: SimpleShape::Ball,
+        name: None,
+        transform: flat,
+    });
+    assert!(
+        matches!(refused, Error::TransformRefused { .. }),
+        "{refused}"
+    );
+    assert_eq!(film.snapshot(), before);
+}
+
+#[test]
+fn a_shape_is_placed_in_one_step_in_process() {
+    in_process(a_shape_is_placed_in_one_step);
+}
+
+#[test]
+fn a_shape_is_placed_in_one_step_over_json_rpc() {
+    over_json_rpc(a_shape_is_placed_in_one_step);
 }
 
 /// Whoever draws a Set on this machine reads it from there.

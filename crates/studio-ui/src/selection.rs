@@ -2,8 +2,18 @@
 //! data: it never goes through the API and undo never reverts it.
 
 use studio_core::{
-    Clip, ClipId, CueId, NodeId, Owned, Owner, Project, SceneId, ShotId, Track, TrackId,
+    Clip, ClipId, CueId, NodeId, Owned, Owner, Project, SceneId, SetItemId, ShotId, Track, TrackId,
 };
+
+use crate::set_parts;
+
+/// Something in the Set of a Shot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SetPart {
+    /// A Set Item.
+    Item(SetItemId),
+    Environment,
+}
 
 /// What is selected. Later panels select other things; each is one more
 /// variant, and every panel reads this same value.
@@ -19,6 +29,11 @@ pub enum Selection {
     Node {
         owner: Owner,
         node: NodeId,
+    },
+    /// Something in the Set of a Shot, which stays selected with it.
+    InSet {
+        shot: ShotId,
+        part: SetPart,
     },
     Clip(ClipId),
     Track(TrackId),
@@ -41,6 +56,7 @@ impl Selection {
             Selection::Shot(shot) => Some(shot.into()),
             Selection::Cue(cue) => Some(cue.into()),
             Selection::Node { owner, .. } => Some(owner),
+            Selection::InSet { shot, .. } => Some(shot.into()),
             Selection::Nothing | Selection::Scene(_) | Selection::Clip(_) | Selection::Track(_) => {
                 None
             }
@@ -86,6 +102,14 @@ impl Selection {
         }
     }
 
+    /// What is selected of the Set of `shot`.
+    pub(crate) fn part_of(self, shot: ShotId) -> Option<SetPart> {
+        match self {
+            Selection::InSet { shot: of, part } if of == shot => Some(part),
+            _ => None,
+        }
+    }
+
     /// What is still selected once `project` has changed: the selection, or
     /// nothing if what it named is gone.
     pub(crate) fn within(self, project: &Project) -> Selection {
@@ -98,14 +122,17 @@ impl Selection {
             Selection::Node { owner, node } => {
                 (project.owned(owner)).is_ok_and(|owned| owned.graph.node(node).is_some())
             }
+            Selection::InSet { shot, part } => set_parts::find(project, shot, part).is_some(),
             Selection::Clip(clip) => project.timeline.clip(clip).is_some(),
             Selection::Track(track) => project.timeline.track(track).is_ok(),
         };
         if exists {
             self
-        } else if let Selection::Node { owner, .. } = self {
-            // The Node is gone; whose it was may well not be.
-            Selection::from(owner).within(project)
+        } else if let Selection::Node { .. } | Selection::InSet { .. } = self {
+            // What is in it is gone; the Shot or the Cue may well not be.
+            (self.owner())
+                .map_or(Selection::Nothing, Selection::from)
+                .within(project)
         } else {
             Selection::Nothing
         }

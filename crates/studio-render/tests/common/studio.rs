@@ -195,6 +195,7 @@ pub struct Studio {
     pub woken: Receiver<()>,
     pub set: ResolvedSet,
     pub format: Format,
+    pub selected: Option<SetItemId>,
 }
 
 impl Studio {
@@ -210,6 +211,7 @@ impl Studio {
             woken,
             set: ResolvedSet::default(),
             format: Format::new(SIZE.0, SIZE.1).unwrap(),
+            selected: None,
         }
     }
 
@@ -300,6 +302,7 @@ impl Studio {
             time: Rational::ZERO,
             format: self.format,
             eye,
+            selected: self.selected,
         }
     }
 

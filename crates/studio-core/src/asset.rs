@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::blobs::{BlobHash, BlobStore, StageError, Staged};
 use crate::error::Error;
 use crate::exec::MediaRef;
+use crate::lights::shows_all_directions;
 use crate::made_with::MadeWith;
 use crate::media::{Correction, MediaError, MediaKind, MediaReader, MediaSpec, ThreeDReader};
 use crate::simple_shape::SimpleShape;
@@ -68,6 +69,11 @@ impl Asset {
     /// The media kind its probe found.
     pub fn kind(&self) -> MediaKind {
         self.spec.kind()
+    }
+
+    /// Whether it is a picture of all directions, which an environment can have.
+    pub fn shows_all_directions(&self) -> bool {
+        shows_all_directions(&self.spec)
     }
 
     /// Its media, by reference.

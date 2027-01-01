@@ -11,6 +11,7 @@ use crate::blobs::{BlobStore, StageError};
 use crate::error::Error;
 use crate::exec::MediaRef;
 use crate::keep::{Kept, Made};
+use crate::sets::{SetHolder, Transform};
 
 /// A shape that ships with the app. It is in metres, and stands on the ground.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -49,6 +50,15 @@ impl fmt::Display for SimpleShape {
             SimpleShape::Figure => "Human figure",
         })
     }
+}
+
+/// Where a shape is to stand.
+#[derive(Debug, Clone)]
+pub(crate) struct PlacedShape {
+    pub(crate) holder: SetHolder,
+    /// Without one it is called as the shape is.
+    pub(crate) name: Option<String>,
+    pub(crate) transform: Transform,
 }
 
 /// Puts `shape` into `blobs`. Nobody brought or made it, so it isn't the user's

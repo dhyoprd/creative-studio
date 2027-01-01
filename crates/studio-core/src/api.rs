@@ -232,6 +232,19 @@ pub enum Command {
         #[serde(flatten)]
         transform: Transform,
     },
+    /// Places a shape that ships with the app, as [`Command::PlaceSetPiece`] does
+    /// with an Asset. If the project has no Asset of it yet, one is added, and it
+    /// is still one undo step.
+    PlaceSimpleShape {
+        project: ProjectId,
+        #[serde(flatten)]
+        holder: SetHolder,
+        shape: SimpleShape,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(flatten)]
+        transform: Transform,
+    },
     /// Changes what is given of a Set Piece, wherever it is: one of a Location
     /// in every Shot of the Scene, except where a Shot hides it.
     UpdateSetPiece {
@@ -1810,6 +1823,7 @@ pub enum Mutation {
     SetCamera,
     ApplyCameraMoves,
     PlaceSetPiece,
+    PlaceSimpleShape,
     UpdateSetPiece,
     UpdateSetPieceInShot,
     PlaceLight,

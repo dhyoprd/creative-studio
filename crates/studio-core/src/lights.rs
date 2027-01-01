@@ -174,7 +174,7 @@ impl LightKind {
     }
 
     /// What one is called that was given no name.
-    pub(crate) fn name(&self) -> &'static str {
+    pub fn name(&self) -> &'static str {
         match self {
             LightKind::Point { .. } => "Point light",
             LightKind::Spot { .. } => "Spot light",

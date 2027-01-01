@@ -159,6 +159,44 @@ pub struct CameraAngles {
     pub roll: f64,
 }
 
+impl CameraAngles {
+    /// Those of a rotation as [`Camera::rotation`] is one.
+    pub fn of(rotation: [Millionths; 4]) -> CameraAngles {
+        let [right, up, backward] = axes(rotation);
+        let tilt = (-backward[1]).clamp(-1.0, 1.0).asin();
+        // Straight up or down a pan and a roll are the same: it is all pan.
+        let (pan, roll) = match right[1].hypot(up[1]) > 1e-6 {
+            true => (backward[0].atan2(backward[2]), right[1].atan2(up[1])),
+            false => ((-right[2]).atan2(right[0]), 0.0),
+        };
+        CameraAngles {
+            pan: -pan.to_degrees(),
+            tilt: tilt.to_degrees(),
+            roll: -roll.to_degrees(),
+        }
+    }
+
+    /// The rotation with these.
+    pub fn rotation(self) -> [Millionths; 4] {
+        let roll = about([0.0, 0.0, 1.0], -self.roll.to_radians());
+        let tilt = about([1.0, 0.0, 0.0], self.tilt.to_radians());
+        let pan = about([0.0, 1.0, 0.0], -self.pan.to_radians());
+        rounded(followed(followed(roll, tilt), pan))
+    }
+}
+
+/// Where `rotation` takes x, y and z.
+fn axes(rotation: [Millionths; 4]) -> [[f64; 3]; 3] {
+    let rotation = at_length_one(rotation);
+    [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|axis| turned(axis, rotation))
+}
+
+fn at_length_one(rotation: [Millionths; 4]) -> [f64; 4] {
+    let rotation = rotation.map(Millionths::value);
+    let size = length(rotation);
+    rotation.map(|x| x / size)
+}
+
 /// Which part of the sensor makes the picture, and how much of the world is
 /// in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -177,34 +215,18 @@ impl Camera {
     /// The camera's own right, up and backward directions in the world, each
     /// of length 1. It looks opposite to the last.
     pub fn axes(&self) -> [[f64; 3]; 3] {
-        let rotation = self.unit_rotation();
-        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|axis| turned(axis, rotation))
+        axes(self.rotation)
     }
 
     /// Its rotation as three turns from looking down −Z.
     pub fn angles(&self) -> CameraAngles {
-        let [right, up, backward] = self.axes();
-        let tilt = (-backward[1]).clamp(-1.0, 1.0).asin();
-        // Straight up or down a pan and a roll are the same: it is all pan.
-        let (pan, roll) = match right[1].hypot(up[1]) > 1e-6 {
-            true => (backward[0].atan2(backward[2]), right[1].atan2(up[1])),
-            false => ((-right[2]).atan2(right[0]), 0.0),
-        };
-        CameraAngles {
-            pan: -pan.to_degrees(),
-            tilt: tilt.to_degrees(),
-            roll: -roll.to_degrees(),
-        }
+        CameraAngles::of(self.rotation)
     }
 
     /// The same camera turned as `angles` say.
     pub fn turned_to(self, angles: CameraAngles) -> Camera {
-        let CameraAngles { pan, tilt, roll } = angles;
-        let roll = about([0.0, 0.0, 1.0], -roll.to_radians());
-        let tilt = about([1.0, 0.0, 0.0], tilt.to_radians());
-        let pan = about([0.0, 1.0, 0.0], -pan.to_radians());
         Camera {
-            rotation: rounded(followed(followed(roll, tilt), pan)),
+            rotation: angles.rotation(),
             ..self
         }
     }
@@ -212,9 +234,7 @@ impl Camera {
     /// Its rotation at length 1 exactly, which in millionths it only nearly
     /// has.
     pub(crate) fn unit_rotation(&self) -> [f64; 4] {
-        let rotation = self.rotation.map(Millionths::value);
-        let size = length(rotation);
-        rotation.map(|x| x / size)
+        at_length_one(self.rotation)
     }
 
     /// What of the sensor makes a picture of `format`'s shape: the largest

@@ -116,7 +116,7 @@ impl InspectorPanel {
 
     /// A box under `name`, for screen readers `label`, that holds `shown`.
     /// Returns what `parse` makes of what was typed, once the box lets go.
-    fn typed<T>(
+    pub(super) fn typed<T>(
         &mut self,
         ui: &mut Ui,
         id: Id,
