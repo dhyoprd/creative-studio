@@ -949,6 +949,7 @@ mod tests {
 
     fn image() -> Asset {
         Asset {
+            correction: Default::default(),
             id: AssetId(1),
             name: "a.png".to_owned(),
             blob: studio_core::BlobHash::of(b"a"),

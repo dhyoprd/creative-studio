@@ -124,7 +124,7 @@ impl JobLayer {
             runtime: Some(runtime),
             providers: services.providers.clone(),
             desk: Desk {
-                media_reader: services.media_reader.clone(),
+                readers: services.readers(),
                 media_writer: services.media_writer.clone(),
                 previews: services.previews.clone(),
                 weights,

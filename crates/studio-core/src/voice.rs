@@ -393,6 +393,7 @@ mod tests {
     /// Asset 1, a sound of ten seconds.
     fn recording() -> Vec<Asset> {
         vec![Asset {
+            correction: Default::default(),
             id: AssetId(1),
             name: "mara.wav".to_owned(),
             blob: BlobHash::of(b"wav"),

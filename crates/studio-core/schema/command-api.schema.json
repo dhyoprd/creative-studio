@@ -84,6 +84,10 @@
           "$ref": "#/$defs/BlobHash",
           "description": "The bytes, by hash. Assets holding the same bytes share one blob."
         },
+        "correction": {
+          "$ref": "#/$defs/Correction",
+          "description": "What makes 3D media upright and as large as it is. It changes nothing\nfor any other."
+        },
         "id": {
           "$ref": "#/$defs/AssetId"
         },
@@ -3170,6 +3174,29 @@
       ],
       "type": "object"
     },
+    "Correction": {
+      "description": "What makes a 3D Asset upright and as large as it is, in glTF's axes and in\nmetres: everything in it is turned by `rotation` and then scaled by `scale`,\nabout its origin. So every Set Piece of it agrees.",
+      "properties": {
+        "rotation": {
+          "description": "The unit quaternion x, y, z, w.",
+          "items": {
+            "$ref": "#/$defs/Millionths"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "scale": {
+          "$ref": "#/$defs/Millionths",
+          "description": "Above 0."
+        }
+      },
+      "required": [
+        "rotation",
+        "scale"
+      ],
+      "type": "object"
+    },
     "CostClass": {
       "description": "Where a Node's outputs are cached (ADR-0006).",
       "oneOf": [
@@ -4739,7 +4766,7 @@
           "type": "object"
         },
         {
-          "description": "`import_media` read the file, but it is not an image, video or audio\nfile this engine decodes. Nothing was imported.",
+          "description": "`import_media` read the file, but it is not an image, video, audio or 3D\nfile this engine decodes. Nothing was imported.",
           "properties": {
             "error": {
               "const": "media_unsupported",
@@ -14020,7 +14047,7 @@
           "type": "object"
         },
         {
-          "description": "Imports the image, video or audio file at `path`, a path on the engine's\nmachine, as an Asset. Its bytes are copied byte-exact into the\nbundle, and an Asset holding the same bytes as another shares its\nblob (ADR-0007, ADR-0015).",
+          "description": "Imports the image, video, audio or 3D file at `path`, a path on the engine's\nmachine, as an Asset. Its bytes are copied byte-exact into the\nbundle, and an Asset holding the same bytes as another shares its\nblob (ADR-0007, ADR-0015).",
           "properties": {
             "method": {
               "const": "import_media",

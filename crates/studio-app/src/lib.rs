@@ -109,6 +109,7 @@ pub fn build_services_to_play(
         node_types: Arc::new(nodes::node_types()),
         providers: Arc::new(ProviderRegistry::new(providers).with_keyed(keyed)),
         media_reader,
+        three_d_reader: Arc::new(studio_3d::Reader),
         media_writer,
         session_host,
         previews,

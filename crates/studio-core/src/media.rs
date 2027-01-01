@@ -211,6 +211,40 @@ pub struct SplatSpec {
     pub bounds: BoundingBox,
 }
 
+/// What makes a 3D Asset upright and as large as it is, in glTF's axes and in
+/// metres: everything in it is turned by `rotation` and then scaled by `scale`,
+/// about its origin. So every Set Piece of it agrees.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct Correction {
+    /// The unit quaternion x, y, z, w.
+    pub rotation: [Millionths; 4],
+    /// Above 0.
+    pub scale: Millionths,
+}
+
+impl Correction {
+    /// The one that changes nothing.
+    pub const NONE: Correction = Correction {
+        rotation: [
+            Millionths::ZERO,
+            Millionths::ZERO,
+            Millionths::ZERO,
+            Millionths::ONE,
+        ],
+        scale: Millionths::ONE,
+    };
+
+    pub(crate) fn is_none(&self) -> bool {
+        *self == Correction::NONE
+    }
+}
+
+impl Default for Correction {
+    fn default() -> Correction {
+        Correction::NONE
+    }
+}
+
 /// The pixel layout a consumer asks a reader for (ADR-0015: the consumer
 /// chooses). Rows are tightly packed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -400,8 +434,8 @@ pub enum MediaError {
     /// The file can't be read at all: it is missing, a folder, or refused.
     #[error("cannot read it: {reason}")]
     Unreadable { reason: String },
-    /// The bytes are not an image, video or audio file this engine decodes.
-    #[error("it is not a supported image, video or audio file: {reason}")]
+    /// The bytes are not an image, video, audio or 3D file this engine decodes.
+    #[error("it is not a supported image, video, audio or 3D file: {reason}")]
     Unsupported { reason: String },
     /// It is an image, or a video without sound, and samples were asked for.
     #[error("it has no sound")]
@@ -696,6 +730,29 @@ pub trait MediaSink: Send {
 
     /// Encodes whatever is buffered and closes the file.
     fn finish(self: Box<Self>) -> Result<(), MediaError>;
+}
+
+/// What a [`ThreeDReader`] found in 3D media.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreeDFound {
+    /// A mesh's or a splat's.
+    pub spec: MediaSpec,
+    /// As its format usually needs, until the user says otherwise.
+    pub correction: Correction,
+}
+
+/// Says what 3D media is, as [`MediaReader`] does of what is seen and heard.
+/// Drawing it is no part of this: only `studio-render` does, and never through
+/// core (ADR-0025).
+pub trait ThreeDReader: Send + Sync {
+    /// Reads the whole of `file`, and checks it. `None` if it is no 3D media.
+    /// Fails with [`MediaError::Unsupported`] if it is, but of a kind that isn't
+    /// read, and with [`MediaError::Decode`] if it is damaged.
+    fn inspect(&self, file: &Path) -> Result<Option<ThreeDFound>, MediaError>;
+
+    /// The one file that `file` and those it needs are together, without loss.
+    /// `None` if it needs none, whatever it is.
+    fn packed(&self, file: &Path) -> Result<Option<Vec<u8>>, MediaError>;
 }
 
 #[cfg(test)]

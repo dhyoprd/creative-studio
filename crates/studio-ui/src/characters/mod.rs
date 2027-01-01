@@ -495,6 +495,7 @@ mod tests {
 
     fn image(id: u64) -> Asset {
         Asset {
+            correction: Default::default(),
             id: AssetId(id),
             name: format!("{id}.png"),
             blob: BlobHash::of(b"image"),

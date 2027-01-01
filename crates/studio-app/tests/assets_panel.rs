@@ -204,7 +204,7 @@ fn an_unsupported_file_shows_its_typed_error_and_creates_no_asset() {
     assert!(assets(&ui).is_empty());
     assert_eq!(ui.engine_project().1.revision, before);
     ui.wait_until("the unsupported media notice", |ui| {
-        ui.mentions("not a supported image, video or audio file")
+        ui.mentions("not a supported image, video, audio or 3D file")
     });
 }
 

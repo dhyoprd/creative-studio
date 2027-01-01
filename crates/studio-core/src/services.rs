@@ -4,12 +4,13 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::asset::Readers;
 use crate::export::{ExportControl, ExportError, ExportPlan, Exported, SessionHost};
 use crate::frames::{FrameError, FrameOptions, FramePublisher, FrameSubscriptionHost};
 use crate::machine::Machine;
 use crate::media::{
     Frame, FrameRequest, FrameStream, MediaError, MediaReader, MediaSink, MediaSpec, MediaWriter,
-    VideoEncoding,
+    ThreeDFound, ThreeDReader, VideoEncoding,
 };
 use crate::node_types::NodeRegistry;
 use crate::playback::{
@@ -45,6 +46,8 @@ pub struct Services {
     pub providers: Arc<ProviderRegistry>,
     /// Probes and decodes media: `studio-media`'s reader (ADR-0015).
     pub media_reader: Arc<dyn MediaReader>,
+    /// Says what 3D media is: `studio-3d`'s reader (ADR-0025).
+    pub three_d_reader: Arc<dyn ThreeDReader>,
     /// Encodes media: `studio-media`'s writer (ADR-0015).
     pub media_writer: Arc<dyn MediaWriter>,
     /// Renders Exports, which span engines: `studio-app`'s (ADR-0018).
@@ -80,6 +83,7 @@ impl Services {
             node_types: Arc::default(),
             providers: Arc::default(),
             media_reader: Arc::new(NoMedia),
+            three_d_reader: Arc::new(NoMedia),
             media_writer: Arc::new(NoMedia),
             session_host: Arc::new(NoMedia),
             previews: Arc::new(NoMedia),
@@ -89,6 +93,13 @@ impl Services {
             weights: Arc::new(NoWeights),
             workers: Workers::default(),
             machine: Machine::default(),
+        }
+    }
+
+    pub(crate) fn readers(&self) -> Readers {
+        Readers {
+            media: self.media_reader.clone(),
+            three_d: self.three_d_reader.clone(),
         }
     }
 }
@@ -120,6 +131,16 @@ impl MediaReader for NoMedia {
 
     fn open(&self, file: &Path, _: FrameRequest) -> Result<Box<dyn FrameStream>, MediaError> {
         Err(self.probe(file).unwrap_err())
+    }
+}
+
+impl ThreeDReader for NoMedia {
+    fn inspect(&self, _: &Path) -> Result<Option<ThreeDFound>, MediaError> {
+        Ok(None)
+    }
+
+    fn packed(&self, _: &Path) -> Result<Option<Vec<u8>>, MediaError> {
+        Ok(None)
     }
 }
 

@@ -17,3 +17,7 @@ crates/studio-ml/tests/fixtures/z_image/* binary
 
 # A project as M4 left it, whose blobs are named by the hash of their bytes.
 crates/studio-core/tests/fixtures/m4_project/** binary
+
+# 3D fixtures are packed and compared byte for byte.
+crates/studio-3d/tests/fixtures/** binary
+crates/studio-3d/tests/fixtures/make.py text eol=lf diff merge

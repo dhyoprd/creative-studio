@@ -3239,6 +3239,7 @@ mod tests {
         graph.set(source, "asset", ParamValue::Asset(AssetId(id)));
         let mut project = project(graph);
         project.assets.push(Asset {
+            correction: Default::default(),
             id: AssetId(id),
             name: "still.png".to_owned(),
             blob: BlobHash::of(bytes),
@@ -3343,6 +3344,7 @@ mod tests {
         graph.connect(still, "image", animated, "first_image");
         let mut project = project(graph);
         project.assets.push(Asset {
+            correction: Default::default(),
             id: AssetId(1),
             name: "song.opus".to_owned(),
             blob: BlobHash::of(b"song"),
@@ -3381,6 +3383,7 @@ mod tests {
         graph.connect(source, "media", fed, input);
         let mut project = project(graph);
         project.assets.push(Asset {
+            correction: Default::default(),
             id: AssetId(1),
             name: "imported".to_owned(),
             blob: BlobHash::of(b"imported"),
@@ -3461,6 +3464,7 @@ mod tests {
             .into_iter()
             .zip(1..)
             .map(|((name, spec), id)| Asset {
+                correction: Default::default(),
                 id: AssetId(id),
                 name: name.to_owned(),
                 blob: BlobHash::of(name.as_bytes()),
@@ -3987,6 +3991,7 @@ mod tests {
             graph.output(lips);
             let mut project = project(graph);
             let asset = |id, spec| Asset {
+                correction: Default::default(),
                 id: AssetId(id),
                 name: format!("{id}"),
                 blob: BlobHash::of(&[id as u8]),
@@ -4209,6 +4214,7 @@ mod tests {
         let mut project = project(graph);
         project.assets = a_still_and_a_video();
         project.assets.push(Asset {
+            correction: Default::default(),
             id: AssetId(3),
             name: "line".to_owned(),
             blob: BlobHash::of(b"line"),
@@ -4511,6 +4517,7 @@ mod tests {
             graph.set(source, "asset", ParamValue::Asset(AssetId(1)));
             let mut project = project(graph);
             project.assets.push(crate::Asset {
+                correction: Default::default(),
                 id: AssetId(1),
                 name: "chair".to_owned(),
                 blob: BlobHash::of(b"chair"),
@@ -4671,6 +4678,7 @@ mod tests {
         let mut project = project(graph);
         project.assets = (1..=4)
             .map(|id| Asset {
+                correction: Default::default(),
                 id: AssetId(id),
                 name: format!("{id}.png"),
                 blob: BlobHash::of(&id.to_le_bytes()),
@@ -4904,6 +4912,7 @@ mod tests {
         graph.set(speech, VOICE_PARAM, ParamValue::Voice(Some(choice)));
         let mut project = project(graph);
         let sounds = (1..=3).map(|id| Asset {
+            correction: Default::default(),
             id: AssetId(id),
             name: format!("{id}.wav"),
             blob: BlobHash::of(&id.to_le_bytes()),
@@ -6168,6 +6177,7 @@ mod tests {
         let mut proj = project(driven_graph);
         let asset = AssetId(1);
         proj.assets.push(crate::Asset {
+            correction: Default::default(),
             id: asset,
             name: "line.wav".to_owned(),
             blob: BlobHash::of(b"line"),

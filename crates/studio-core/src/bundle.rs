@@ -24,7 +24,7 @@ use crate::jobs::{JobHandle, JobRequest};
 use crate::ledger::{
     JobChange, JobRecord, JobRecordId, JobState, LastResult, NewJob, Timestamp, Unfinished,
 };
-use crate::media::MediaSpec;
+use crate::media::{Correction, MediaSpec};
 use crate::mixing::{ClipSound, Gain};
 use crate::model::{EditRate, Format, NextIds, Project, Revision, State};
 use crate::money::Usd;
@@ -336,6 +336,9 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE asset ADD COLUMN made_with TEXT NOT NULL DEFAULT '[]';
      UPDATE asset SET made_with = '[\"unrecorded\"]'
         WHERE id IN (SELECT asset FROM take_output);",
+    // 29: what makes 3D media upright and as large as it is, in its serde form.
+    // NULL for what needs nothing.
+    "ALTER TABLE asset ADD COLUMN correction TEXT;",
 ];
 
 /// The columns [`Bundle::job_record`] reads, in its order.
@@ -786,7 +789,10 @@ impl Bundle {
     fn load_assets(&self) -> Result<Vec<Asset>, Error> {
         let mut statement = self
             .conn
-            .prepare("SELECT id, name, blob, spec, user_media, made_with FROM asset ORDER BY id")
+            .prepare(
+                "SELECT id, name, blob, spec, user_media, made_with, correction
+                 FROM asset ORDER BY id",
+            )
             .map_err(Error::storage)?;
         let rows = statement
             .query_map([], |row| {
@@ -797,12 +803,13 @@ impl Bundle {
                     row.get::<_, String>(3)?,
                     row.get::<_, bool>(4)?,
                     row.get::<_, String>(5)?,
+                    row.get::<_, Option<String>>(6)?,
                 ))
             })
             .map_err(Error::storage)?;
         let mut assets = Vec::new();
         for row in rows {
-            let (id, name, blob, spec, user_media, made_with) =
+            let (id, name, blob, spec, user_media, made_with, correction) =
                 row.map_err(|error| self.reading("damaged Asset rows", error))?;
             let blob = BlobHash::from_hex(&blob).ok_or_else(|| {
                 self.damaged(format!("Asset {id} names an invalid blob {blob:?}"))
@@ -813,6 +820,12 @@ impl Bundle {
             let made_with = serde_json::from_str(&made_with).map_err(|error| {
                 self.damaged(format!("what Asset {id} was made with is damaged: {error}"))
             })?;
+            let correction = match correction {
+                Some(correction) => serde_json::from_str(&correction).map_err(|error| {
+                    self.damaged(format!("the correction of Asset {id} is damaged: {error}"))
+                })?,
+                None => Correction::NONE,
+            };
             if !self.blobs.path(&blob).is_file() {
                 return Err(self.damaged(format!("the blob {blob} of Asset {id} is missing")));
             }
@@ -823,6 +836,7 @@ impl Bundle {
                 spec,
                 user_media,
                 made_with,
+                correction,
             });
         }
         Ok(assets)
@@ -1541,14 +1555,16 @@ impl Bundle {
         {
             let mut asset_row = tx
                 .prepare(
-                    "INSERT INTO asset (id, name, blob, spec, user_media, made_with)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    "INSERT INTO asset (id, name, blob, spec, user_media, made_with,
+                                        correction)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 )
                 .map_err(Error::storage)?;
             for asset in &project.assets {
                 let spec = serde_json::to_string(&asset.spec).map_err(|error| Error::Internal {
                     message: format!("cannot serialise a media spec: {error}"),
                 })?;
+                let corrected = !asset.correction.is_none();
                 asset_row
                     .execute(params![
                         stored(asset.id.0)?,
@@ -1557,6 +1573,7 @@ impl Bundle {
                         spec,
                         asset.user_media,
                         json(&asset.made_with)?,
+                        corrected.then(|| json(&asset.correction)).transpose()?,
                     ])
                     .map_err(Error::storage)?;
             }

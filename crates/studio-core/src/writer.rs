@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use crate::acceptance::UnknownJobs;
 use crate::analysis::AnalysisId;
 use crate::api::{Event, Mutation, Reply, Snapshot};
-use crate::asset;
+use crate::asset::{self, Readers};
 use crate::blobs::{BlobHash, BlobStore};
 use crate::bundle::Bundle;
 use crate::cache::MemoryCache;
@@ -25,7 +25,7 @@ use crate::export::{Export, ExportPlan, ExportRecord, ExportSettings, destinatio
 use crate::fallback::Asks;
 use crate::graph::NodeId;
 use crate::ledger::{JobChange, JobRecord, JobRecordId, JobState, NewJob, Spend, Timestamp};
-use crate::media::{MediaReader, VideoSound};
+use crate::media::VideoSound;
 use crate::model::{Project, ProjectId, Revision, State};
 use crate::owner::Owner;
 use crate::playback::{PlaybackPlan, PlaybackRequest};
@@ -212,7 +212,7 @@ impl WriterHandle {
         state: State,
         revision: Revision,
         events: EventBus,
-        media: Arc<dyn MediaReader>,
+        readers: Readers,
     ) -> std::io::Result<WriterHandle> {
         let name = state.project.name.clone();
         let blobs = bundle.blobs().clone();
@@ -224,7 +224,7 @@ impl WriterHandle {
             revision,
             history: History::default(),
             events,
-            media,
+            readers,
         };
         let thread = std::thread::Builder::new()
             .name(format!("studio-writer-{id}"))
@@ -512,7 +512,7 @@ struct Writer {
     revision: Revision,
     history: History,
     events: EventBus,
-    media: Arc<dyn MediaReader>,
+    readers: Readers,
 }
 
 impl Writer {
@@ -805,7 +805,7 @@ impl Writer {
             }),
             ProjectOp::Change(change) => self.change(change),
             ProjectOp::ImportMedia(path) => {
-                let ingested = asset::ingest(self.bundle.blobs(), &*self.media, &path)?;
+                let ingested = asset::ingest_any(self.bundle.blobs(), &self.readers, &path)?;
                 self.change(Change::ImportMedia(ingested))
             }
             ProjectOp::Undo => self.step(Direction::Undo),
@@ -1120,7 +1120,10 @@ mod tests {
             State::new(project),
             Revision::INITIAL,
             EventBus::default(),
-            Arc::new(NoMedia),
+            Readers {
+                media: Arc::new(NoMedia),
+                three_d: Arc::new(NoMedia),
+            },
         )
         .unwrap()
     }

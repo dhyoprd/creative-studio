@@ -1810,9 +1810,12 @@ impl Inner {
         let media = self.services.media_reader.clone();
         let videos = unmeasured(&state.project);
         let events = self.events.clone();
-        let writer = WriterHandle::spawn(id, bundle, state, revision, events, media.clone())
-            .map_err(|error| Error::Internal {
-                message: format!("cannot start the project's writer: {error}"),
+        let readers = self.services.readers();
+        let writer =
+            WriterHandle::spawn(id, bundle, state, revision, events, readers).map_err(|error| {
+                Error::Internal {
+                    message: format!("cannot start the project's writer: {error}"),
+                }
             })?;
         if !unfinished.is_empty() {
             // Before the project is known, so that no Run misses a Job.

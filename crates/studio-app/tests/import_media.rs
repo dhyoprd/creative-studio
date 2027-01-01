@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use common::TestRoot;
 use studio_core::api::{Command, Event, Mutation, Reply};
 use studio_core::{
-    Asset, AssetId, BlobHash, Error, MediaKind, MediaSpec, ProjectId, Rational, Revision,
+    Asset, AssetId, BlobHash, Correction, Error, MediaKind, MediaSpec, Millionths, ProjectId,
+    Rational, Revision,
 };
 
 /// The MediaReader contract suite's fixtures, shared with `studio-media`.
@@ -115,6 +116,71 @@ fn importing_a_still_creates_an_image_asset() {
             ("quadrants.jpg".to_owned(), image("jpeg")),
         ]
     );
+}
+
+/// `studio-3d`'s fixtures. The chair is 1 m high.
+fn in_three_d(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../studio-3d/tests/fixtures")
+        .join(name)
+}
+
+#[test]
+fn importing_a_mesh_creates_an_asset_with_its_facts() {
+    let root = TestRoot::new();
+    let (project, bundle, _) = root.create("Pilot", "");
+    let source = in_three_d("chair.glb");
+
+    import(&root, project, &source).unwrap();
+
+    let [chair] = assets(&root, project).try_into().unwrap();
+    assert_eq!(chair.name, "chair.glb");
+    let MediaSpec::Mesh(mesh) = &chair.spec else {
+        panic!("expected a mesh, got {:?}", chair.spec);
+    };
+    assert_eq!((mesh.triangles, mesh.materials), (48, 2));
+    assert_eq!(mesh.bounds.to[1], Millionths::ONE);
+    assert!(!mesh.animated);
+    assert_eq!(chair.correction, Correction::NONE);
+    let [blob] = blob_files(&bundle).try_into().unwrap();
+    assert_eq!(std::fs::read(blob).unwrap(), std::fs::read(source).unwrap());
+
+    // It is read back as it was.
+    root.send(Command::CloseProject { project }).unwrap();
+    let (project, _) = root.open(&bundle).unwrap();
+    assert_eq!(assets(&root, project), [chair]);
+}
+
+#[test]
+fn a_gltf_and_its_parts_become_one_blob() {
+    let root = TestRoot::new();
+    let (project, bundle, _) = root.create("Pilot", "");
+
+    import(&root, project, &in_three_d("chair/chair.gltf")).unwrap();
+
+    let [chair] = assets(&root, project).try_into().unwrap();
+    assert_eq!(chair.name, "chair.gltf");
+    assert!(matches!(&chair.spec, MediaSpec::Mesh(mesh) if mesh.triangles == 48));
+    let [blob] = blob_files(&bundle).try_into().unwrap();
+    assert!(std::fs::read(blob).unwrap().starts_with(b"glTF"));
+}
+
+#[test]
+fn a_gltf_that_misses_a_part_imports_nothing_and_names_it() {
+    let root = TestRoot::new();
+    let (project, bundle, _) = root.create("Pilot", "");
+    let alone = root.bundles().join("chair.gltf");
+    std::fs::copy(in_three_d("chair/chair.gltf"), &alone).unwrap();
+
+    let refused = import(&root, project, &alone).unwrap_err();
+
+    let Error::MediaUnsupported { path, reason } = refused else {
+        panic!("expected MediaUnsupported, got {refused:?}");
+    };
+    assert_eq!(path, alone);
+    assert!(reason.contains("parts/seat.bin"), "{reason}");
+    assert!(reason.contains("missing"), "{reason}");
+    assert_eq!(blob_files(&bundle), Vec::<PathBuf>::new());
 }
 
 #[test]

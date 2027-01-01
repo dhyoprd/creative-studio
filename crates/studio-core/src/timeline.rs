@@ -759,6 +759,7 @@ pub(crate) mod tests {
     pub(crate) fn asset(project: &mut Project, spec: MediaSpec) -> AssetId {
         let id = AssetId(project.assets.len() as u64 + 1);
         project.assets.push(Asset {
+            correction: Default::default(),
             id,
             name: format!("media {id}"),
             blob: BlobHash::of(&id.0.to_le_bytes()),
