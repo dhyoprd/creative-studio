@@ -44,4 +44,5 @@ thiserror = "2.0.21"
 wgpu.workspace = true
 
 [dev-dependencies]
+half = "2.7.1"
 tempfile = "3.27.0"
