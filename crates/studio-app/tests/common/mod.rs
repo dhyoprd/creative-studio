@@ -115,9 +115,15 @@ impl TestRoot {
 
     /// A fresh root whose playback is heard on `device`.
     pub fn heard_on(device: &ManualDevice) -> Self {
+        Self::heard_on_with(device, |_| {})
+    }
+
+    /// [`TestRoot::heard_on`], composed from the default config as `configure`
+    /// changes it.
+    pub fn heard_on_with(device: &ManualDevice, configure: impl FnOnce(&mut AppConfig)) -> Self {
         let bundles = tempfile::tempdir().expect("temporary bundle directory");
         let cache = tempfile::tempdir().expect("temporary cache directory");
-        Self::heard_from(bundles, cache, |_| {}, Some(Arc::new(device.clone())))
+        Self::heard_from(bundles, cache, configure, Some(Arc::new(device.clone())))
     }
 
     /// A fresh root composed from the default config, with its `Services`

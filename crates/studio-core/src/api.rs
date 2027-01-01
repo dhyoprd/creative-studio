@@ -886,6 +886,14 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         acceptance: Option<RunAcceptance>,
     },
+    /// Stops cloning a Voice. If its Job still waits for its turn at the
+    /// Provider, nothing was sent and the cloning finishes as cancelled. Later
+    /// this is what `cancel_job` does. Refused with `cloning_not_running` if
+    /// the Voice isn't being cloned.
+    CancelCloning {
+        project: ProjectId,
+        voice: VoiceId,
+    },
     /// Removes a clone from the user's account with its Provider, for good:
     /// undo doesn't bring it back. Whatever is bound to it no longer is. It is
     /// refused once, for the user to agree, and needs a Provider Key for the
@@ -1266,6 +1274,11 @@ pub enum Reply {
         /// What the user should know of how the Endpoint does it.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         warnings: Vec<CompileWarning>,
+    },
+    /// Cloning `voice` will stop, or its Provider is asked to. A
+    /// `voice_cloning_finished` event follows.
+    CloningCancelRequested {
+        voice: VoiceId,
     },
     /// Every Provider: those that take a key, then the others.
     Providers {

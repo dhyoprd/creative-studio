@@ -22,6 +22,11 @@ pub(crate) fn action(ui: &mut Ui, text: &str, label: &str) -> Response {
 /// How much higher a row is for each small line of text after its first.
 const SECOND_LINE: f32 = 14.0;
 
+/// How high a [`row`] of `lines` lines is.
+pub(crate) fn height(ui: &Ui, lines: u8) -> f32 {
+    ui.spacing().interact_size.y + 6.0 + f32::from(lines - 1) * SECOND_LINE
+}
+
 /// What one drawn row gives back.
 pub(crate) struct Row {
     pub(crate) response: Response,
@@ -39,8 +44,7 @@ pub(crate) fn row<Payload: Any + Send + Sync>(
     payload: Option<Payload>,
     contents: impl FnOnce(&mut Ui),
 ) -> Row {
-    let height = ui.spacing().interact_size.y + 6.0 + f32::from(lines - 1) * SECOND_LINE;
-    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
+    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height(ui, lines)));
     let response = ui.interact(rect, id, Sense::click_and_drag());
     if let Some(payload) = payload {
         response.dnd_set_drag_payload(payload);

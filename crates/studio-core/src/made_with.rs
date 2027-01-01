@@ -30,7 +30,7 @@ pub enum MadeWith {
 
 impl MadeWith {
     /// What the output of `endpoint` is made with now.
-    pub(crate) fn now(endpoint: &EndpointDescriptor) -> MadeWith {
+    pub fn now(endpoint: &EndpointDescriptor) -> MadeWith {
         MadeWith::Endpoint {
             endpoint: endpoint.id.clone(),
             output_rights: endpoint.output_rights,

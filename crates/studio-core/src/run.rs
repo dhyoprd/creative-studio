@@ -242,6 +242,12 @@ impl Runner {
         self.clonings.is_submitting(project, voice)
     }
 
+    /// Stops submitting that Job, if there is none in the ledger yet. Returns
+    /// whether it was being submitted.
+    pub(crate) fn stop_submitting_clone(&self, project: ProjectId, voice: VoiceId) -> bool {
+        self.clonings.cancel(project, voice)
+    }
+
     /// Submits the Job of `plan`, which clones a Voice of `project`, if its
     /// `clearance` covers that by then. The project keeps the clone, and
     /// `voice_cloning_finished` says how it ended.

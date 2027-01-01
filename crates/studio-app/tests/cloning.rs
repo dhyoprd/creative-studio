@@ -481,6 +481,47 @@ fn a_cloning_can_be_cancelled() {
     assert_eq!(bindings(film, voice), []);
 }
 
+/// By its Voice, a cloning can be cancelled while it still waits for its turn,
+/// when there is no Job to name, and as well once there is one.
+#[test]
+fn a_cloning_that_waits_for_its_turn_can_be_cancelled_too() {
+    let root = TestRoot::with_config(|config| {
+        cloud(config);
+        config.providers.test_provider.latency = Duration::from_secs(60);
+    });
+    let mut studio = InProcess::new(&root.engine);
+    let film = &mut Film::new(&mut studio, root.bundles(), 24, (640, 360));
+    film.send(set(PROVIDER, ADA));
+    film.send(Command::SetProviderJobLimit {
+        provider: ProviderId(PROVIDER.to_owned()),
+        max: Some(1),
+    });
+    let (_, ana) = recorded_cast(film, root.bundles());
+    let (_, bea) = cast(film, "Bea");
+    let other = root.bundles().join("bea.wav");
+    write(&other, SoundLayout::Mono, &[0.25; 9600]);
+    let other = film.import(&other);
+    refer(film, bea, other, None);
+    let project = film.project;
+    let cancel = |voice| Command::CancelCloning { project, voice };
+
+    start_cloning(film, ana);
+    film.job_once(|job| job.job.is_some());
+    start_cloning(film, bea);
+    let requested = film.send(cancel(bea));
+    assert_eq!(requested, Reply::CloningCancelRequested { voice: bea });
+    assert_eq!(cloned(film), CloningOutcome::Cancelled);
+    assert_eq!(film.jobs().len(), 1, "nothing of Bea was sent");
+    let over = film.refusal(cancel(bea));
+    assert_eq!(over, Error::CloningNotRunning { voice: bea });
+
+    film.send(cancel(ana));
+    assert_eq!(cloned(film), CloningOutcome::Cancelled);
+    let jobs = film.jobs();
+    assert_eq!((jobs.len(), jobs[0].state), (1, JobState::Cancelled));
+    assert_eq!(film.snapshot().project.clones, []);
+}
+
 #[test]
 fn a_clone_is_in_the_account_of_the_key_it_was_made_with() {
     let root = TestRoot::with_config(slow);

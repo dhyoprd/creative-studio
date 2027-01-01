@@ -5711,6 +5711,23 @@
           "type": "object"
         },
         {
+          "description": "The Voice isn't being cloned, or no longer.",
+          "properties": {
+            "error": {
+              "const": "cloning_not_running",
+              "type": "string"
+            },
+            "voice": {
+              "$ref": "#/$defs/VoiceId"
+            }
+          },
+          "required": [
+            "error",
+            "voice"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Reading or writing the bundle, or a file of the user's settings, failed.",
           "properties": {
             "error": {
@@ -12007,6 +12024,23 @@
           "type": "object"
         },
         {
+          "description": "Cloning `voice` will stop, or its Provider is asked to. A\n`voice_cloning_finished` event follows.",
+          "properties": {
+            "reply": {
+              "const": "cloning_cancel_requested",
+              "type": "string"
+            },
+            "voice": {
+              "$ref": "#/$defs/VoiceId"
+            }
+          },
+          "required": [
+            "reply",
+            "voice"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Every Provider: those that take a key, then the others.",
           "properties": {
             "providers": {
@@ -15625,6 +15659,35 @@
                     }
                   ],
                   "description": "Whose Endpoint is to clone it. Without one Routing chooses among\nall that can."
+                },
+                "voice": {
+                  "$ref": "#/$defs/VoiceId"
+                }
+              },
+              "required": [
+                "project",
+                "voice"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Stops cloning a Voice. If its Job still waits for its turn at the\nProvider, nothing was sent and the cloning finishes as cancelled. Later\nthis is what `cancel_job` does. Refused with `cloning_not_running` if\nthe Voice isn't being cloned.",
+          "properties": {
+            "method": {
+              "const": "cancel_cloning",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
                 },
                 "voice": {
                   "$ref": "#/$defs/VoiceId"

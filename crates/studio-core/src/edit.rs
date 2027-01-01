@@ -458,7 +458,7 @@ impl Change {
             }
             Change::RenameVoice { voice, name } => (Edit::RenameVoice { voice, name }, None),
             Change::DeleteVoice { voice } => {
-                let clones = state.project.clones_of(voice);
+                let clones = state.project.clones_of(voice).cloned().collect();
                 (
                     Edit::RemoveVoice { voice },
                     Some(Report::VoiceDeleted { clones }),

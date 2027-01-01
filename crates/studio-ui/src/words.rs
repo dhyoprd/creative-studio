@@ -1,6 +1,8 @@
 //! The engine's words, as the panels print them, and what they call things.
 
-use studio_core::{Owner, PlaybackSource, Project, Rational, Take, TakeId, TimeRange};
+use studio_core::{
+    Owner, PlaybackSource, Project, Rational, SilentReason, Take, TakeId, TimeRange,
+};
 
 use crate::snap;
 
@@ -87,4 +89,12 @@ pub(crate) fn sentence(text: &str) -> String {
     let mut rest = text.chars();
     let first = rest.next().into_iter().flat_map(char::to_uppercase);
     ended(&first.chain(rest).collect::<String>())
+}
+
+/// Why nothing is heard of a playback that has sound.
+pub(crate) fn why_silent(reason: &SilentReason) -> &str {
+    match reason {
+        SilentReason::NoOutput { reason } => reason,
+        SilentReason::Headless => "this engine plays no sound",
+    }
 }

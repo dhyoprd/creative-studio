@@ -19,6 +19,8 @@ use studio_core::{
 use crate::Panel;
 use crate::assets;
 use crate::drafts::Drafts;
+use crate::errands::Errand;
+use crate::jobs;
 use crate::legible::{self, aside};
 use crate::naming::Renaming;
 use crate::reach;
@@ -33,6 +35,7 @@ pub(crate) use self::edit::Edit;
 pub(crate) use self::picture::Picture;
 pub(crate) use self::suggestion::Suggestions;
 use self::uses::Somebody;
+pub(crate) use self::voices::{AtProviders, Cloning, Shown, recordings_sent};
 use self::voices::{VoiceEdit, Voices};
 
 /// What one frame of the panel asks for.
@@ -44,6 +47,12 @@ pub(crate) struct Outcome {
     edit: Option<Edit>,
     /// Why something the user tried can't be.
     pub(crate) refused: Option<String>,
+    /// What the user wants a Provider to do, which Undo doesn't bring back.
+    pub(crate) errand: Option<Errand>,
+    /// The cloning that the user wants stopped.
+    pub(crate) cancel: Option<jobs::Ask>,
+    /// The user wants to set a Provider Key.
+    pub(crate) settings: bool,
     /// The user wants to see to the Models.
     pub(crate) models: bool,
     /// Where the user wants to go.
@@ -100,11 +109,17 @@ impl CharactersPanel {
         self.target = Some(target);
     }
 
+    /// What the Providers have for the Voices.
+    pub(crate) fn at_providers(&mut self) -> &mut AtProviders {
+        &mut self.voices.at_providers
+    }
+
     /// Draws the panel for `project`, with pictures from `viewport`.
     pub(crate) fn show(
         &mut self,
         ui: &mut Ui,
         project: &Project,
+        shown: &Shown<'_>,
         viewport: &mut Viewport,
     ) -> Outcome {
         let mut out = Outcome::default();
@@ -142,7 +157,7 @@ impl CharactersPanel {
                     ui.add_space(4.0);
                 }
                 ui.separator();
-                self.voices.show(ui, project, self.target, &mut out);
+                (self.voices).show(ui, project, shown, self.target, &mut out);
                 reach::follow(ui);
             });
         self.target = None;
@@ -453,14 +468,28 @@ fn dropped(ui: &Ui, character: CharacterId, rows: &[Rect], area: Rect) -> Option
 mod tests {
     use std::sync::Arc;
 
+    use studio_core::api::{Command, Event, Reply};
     use studio_core::{
-        AudioSpec, BlobHash, Crop, ImageSpec, MediaSpec, Rational, TimeRange, Voice, VoiceReference,
+        AccountHash, AudioSpec, BlobHash, Capability, CloneGap, CloneStanding, CloningOutcome,
+        Crop, EndpointDescriptor, ImageSpec, JobRecordId, Limits, MediaSpec, ProjectId, ProviderId,
+        ProviderVoice, Rational, ReadyMadeVoice, SpeechLimits, TimeRange, Voice, VoiceBinding,
+        VoiceClone, VoiceMade, VoiceReference, VoiceSet,
     };
     use studio_render::TextureRegistry;
 
     use super::*;
+    use crate::client::Ticket;
+    use crate::inspector::Endpoints;
     use crate::jobs::tests::project;
     use crate::legible::tests::assert_legible_everywhere;
+
+    fn of_provider(voice_id: &str) -> ProviderVoice {
+        ProviderVoice {
+            provider: ProviderId("test".to_owned()),
+            set: None,
+            voice_id: voice_id.to_owned(),
+        }
+    }
 
     fn image(id: u64) -> Asset {
         Asset {
@@ -513,6 +542,60 @@ mod tests {
                 bindings: Vec::new(),
             })
             .collect();
+        let ready_made = of_provider("bram");
+        full.voices[0].bindings = vec![VoiceBinding {
+            voice: ready_made.clone(),
+            made: VoiceMade::ReadyMade,
+        }];
+        let (other, permission) = (CloneGap::OtherAccount, "user_read".to_owned());
+        let gaps = [
+            (1, None),
+            (1, Some(other)),
+            (1, Some(CloneGap::AccountNotAllowed { permission })),
+            // Of a Voice that was deleted.
+            (9, None),
+        ];
+        for (index, (of, _)) in gaps.iter().enumerate() {
+            let voice = of_provider(&format!("clone {index}"));
+            let account = AccountHash::of(&voice.provider, "ada");
+            if *of == 1 {
+                let made = VoiceMade::Cloned { account };
+                let voice = voice.clone();
+                full.voices[0].bindings.push(VoiceBinding { voice, made });
+            }
+            full.clones.push(VoiceClone {
+                account,
+                voice,
+                name: "Mara".to_owned(),
+                verified: true,
+                cloned_from: VoiceId(*of),
+            });
+        }
+        let listed = [ready_made, of_provider("ada")].map(|voice| ReadyMadeVoice {
+            name: voice.voice_id.clone(),
+            voice,
+            description: Some("A calm voice".to_owned()),
+            has_sample: true,
+        });
+        let answer = |command: &Command| match command {
+            Command::ListVoices { .. } => Reply::Voices {
+                voices: Vec::new(),
+                clones: full
+                    .clones
+                    .iter()
+                    .zip(&gaps)
+                    .map(|(clone, (_, gap))| CloneStanding {
+                        clone: clone.clone(),
+                        gap: gap.clone(),
+                    })
+                    .collect(),
+            },
+            Command::ListProviderVoices { provider } => Reply::ProviderVoices {
+                provider: provider.clone(),
+                voices: listed.to_vec(),
+            },
+            other => panic!("unexpected {other:?}"),
+        };
         let crop = Some(Crop {
             x: 0,
             y: 0,
@@ -534,6 +617,27 @@ mod tests {
             })
             .collect();
         let ana = CharacterId(1);
+        let speech = SpeechLimits {
+            own_voices: Some(VoiceSet::default()),
+            references: 1,
+            ..SpeechLimits::default()
+        };
+        let endpoint = |id, capability| EndpointDescriptor {
+            limits: Limits {
+                speech: speech.clone(),
+                ..Limits::default()
+            },
+            ..EndpointDescriptor::new(id, "test", "a-model", "1", &[capability])
+        };
+        let capabilities = [Capability::TextToSpeech, Capability::VoiceClone];
+        let endpoints = capabilities.map(|c| (c, vec![endpoint("test/a", c)]));
+        let endpoints = Endpoints::from_iter(endpoints);
+        let going = Cloning {
+            voice: VoiceId(2),
+            provider: ProviderId("test".to_owned()),
+            state: "In progress",
+            cancel: Some(jobs::Ask::Cancel(JobRecordId(1))),
+        };
 
         for (project, name, selected) in [
             (&empty, "", None),
@@ -549,7 +653,29 @@ mod tests {
                     voices: Voices::asking(name, selected.map(|_| &project.voices[0])),
                     ..CharactersPanel::default()
                 };
-                panel.show(ui, project, &mut viewport);
+                let (at, id) = (panel.at_providers(), ProjectId(1));
+                let mut asked = Vec::new();
+                at.sync(id, project, &mut |command| {
+                    asked.push(answer(&command));
+                    Ticket(asked.len() as u64)
+                });
+                for (ticket, reply) in (1..).zip(asked) {
+                    assert!(at.answered(Ticket(ticket), &Ok(reply)));
+                }
+                at.event(&Event::VoiceCloningFinished {
+                    project: id,
+                    voice: VoiceId(1),
+                    outcome: CloningOutcome::Failed {
+                        reason: "It is too short".to_owned(),
+                        failure: None,
+                    },
+                });
+                let shown = Shown {
+                    endpoints: &endpoints,
+                    going: vec![going.clone()],
+                    asked: Vec::new(),
+                };
+                panel.show(ui, project, &shown, &mut viewport);
             });
         }
     }

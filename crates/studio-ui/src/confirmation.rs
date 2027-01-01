@@ -1,11 +1,11 @@
-//! The Run confirmation: one dialog that asks for everything a Run needs its
-//! user to agree to, after the engine refused to start it without.
+//! The confirmation: one dialog that asks for everything a Run needs its user
+//! to agree to, after the engine refused to start it without. Cloning a Voice
+//! asks for the same things, and deleting a clone for a yes.
 //!
 //! What it shows is what is agreed to. Each need has a tick of its own, but
 //! for the cost, whose consent is the button that names it. The acceptance is
-//! the engine's own list, and its maximum the very amount on the button, so a
-//! Run that has come to cost or need more is refused again and asked about
-//! again.
+//! the engine's own list, and its maximum the very amount on the button, so what
+//! has come to cost or need more is refused again and asked about again.
 //!
 //! Nothing here may be agreed to by accident. The dialog comes up while the
 //! user is still pressing Run, so it takes no answer until it has been there
@@ -22,6 +22,9 @@ use studio_core::{
     RunNeed, Spend, Usd, WhyMissed, size_in_words as size,
 };
 
+use crate::characters::recordings_sent;
+use crate::errands::Errand;
+use crate::inspector::Endpoints;
 use crate::legible;
 use crate::node_graph::type_title;
 use crate::reach;
@@ -33,25 +36,78 @@ use crate::words::{ended, full_name};
 /// second click of a double click comes sooner.
 const READING: f64 = 0.5;
 
-/// A Run that waits for its user.
+/// What waits for its user.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Waiting {
+    /// A Run of `targets` of `owner`, or of all of it.
+    Run {
+        owner: Owner,
+        targets: Option<Vec<NodeId>>,
+    },
+    Errand(Errand),
+}
+
+/// How the dialog speaks of what waits.
+struct Words {
+    /// Why it asks.
+    why: &'static str,
+    /// What the button says that does it, before the cost if it has any.
+    yes: &'static str,
+    /// What the button says that does nothing of it.
+    no: &'static str,
+    /// What is done once the user has agreed.
+    under_way: &'static str,
+    /// What an Endpoint does with the recordings of a Voice.
+    with_recordings: &'static str,
+}
+
+impl Waiting {
+    fn words(&self) -> Words {
+        match self {
+            Waiting::Run { .. } => Words {
+                why: "It needs your agreement. Until then nothing runs and nothing is spent.",
+                yes: "Run",
+                no: "Don't run",
+                under_way: "Starting the Run.",
+                with_recordings: "speak as",
+            },
+            Waiting::Errand(Errand::Clone { .. }) => Words {
+                why: "It needs your agreement. Until then nothing is sent and nothing is spent.",
+                yes: "Clone",
+                no: "Don't clone",
+                under_way: "Starting to clone.",
+                with_recordings: "make a voice of its own that sounds like",
+            },
+            Waiting::Errand(Errand::RemoveClone(_)) => Words {
+                why: "It can't be undone, so it needs your agreement.",
+                yes: "Delete it for good",
+                no: "Keep it",
+                under_way: "Asking the Provider to delete it.",
+                // It gets none.
+                with_recordings: "",
+            },
+        }
+    }
+}
+
+/// Something that waits for its user.
 #[derive(Debug)]
 pub(crate) struct Confirmation {
-    pub(crate) owner: Owner,
-    pub(crate) targets: Option<Vec<NodeId>>,
-    /// What the Run would newly cost.
+    pub(crate) waiting: Waiting,
+    /// What it would newly cost.
     cost: Estimate,
     needs: Vec<RunNeed>,
     /// Those of `needs` that are ticked.
     agreed: Vec<RunNeed>,
-    /// What the user agreed to before, for which the Run was refused again.
+    /// What the user agreed to before, for which it was refused again.
     before: Option<Before>,
     /// Where Jobs could go that failed in the last Run.
     stand_ins: Option<StandIns>,
     money: Money,
     /// When it was first drawn as it is now.
     shown: Option<f64>,
-    /// The Run is on its way with what was agreed to.
-    sent: bool,
+    /// It is on its way with what was agreed to.
+    is_sent: bool,
 }
 
 #[derive(Debug)]
@@ -97,17 +153,11 @@ pub(crate) enum Answer {
 }
 
 impl Confirmation {
-    /// What to ask before `targets` of `owner` run, or all of it, which the
-    /// engine refused as it would newly cost `cost` and needs `needs`.
-    pub(crate) fn new(
-        owner: Owner,
-        targets: Option<Vec<NodeId>>,
-        cost: Estimate,
-        needs: Vec<RunNeed>,
-    ) -> Confirmation {
+    /// What to ask about `waiting`, which the engine refused as it would newly
+    /// cost `cost` and needs `needs`.
+    pub(crate) fn new(waiting: Waiting, cost: Estimate, needs: Vec<RunNeed>) -> Confirmation {
         Confirmation {
-            owner,
-            targets,
+            waiting,
             cost,
             needs,
             agreed: Vec::new(),
@@ -115,7 +165,7 @@ impl Confirmation {
             stand_ins: None,
             money: Money::Asked,
             shown: None,
-            sent: false,
+            is_sent: false,
         }
     }
 
@@ -125,14 +175,14 @@ impl Confirmation {
         targets: Option<Vec<NodeId>>,
         stand_ins: StandIns,
     ) -> Confirmation {
-        let needs = stand_ins.needs.clone();
+        let (waiting, needs) = (Waiting::Run { owner, targets }, stand_ins.needs.clone());
         Confirmation {
             stand_ins: Some(stand_ins.clone()),
-            ..Confirmation::new(owner, targets, stand_ins.cost, needs)
+            ..Confirmation::new(waiting, stand_ins.cost, needs)
         }
     }
 
-    /// The Run was refused again: it would newly cost `cost` by now, and needs
+    /// It was refused again: it would newly cost `cost` by now, and needs
     /// `needs`.
     pub(crate) fn refused_again(&mut self, cost: Estimate, needs: Vec<RunNeed>) {
         let (cost, needs) = match &self.stand_ins {
@@ -146,7 +196,7 @@ impl Confirmation {
         self.agreed.retain(|agreed| self.needs.contains(agreed));
         self.money = Money::Asked;
         self.shown = None;
-        self.sent = false;
+        self.is_sent = false;
     }
 
     /// Takes in what the project has spent.
@@ -184,45 +234,56 @@ impl Confirmation {
         (self.before.as_ref()).is_some_and(|before| !before.needs.contains(need))
     }
 
-    /// Draws the dialog over everything else, for the Run of a Shot or Cue of
-    /// `project`. `escaped` is whether the user pressed Escape.
+    /// Whether it may cost anything, for which the budget is to be looked up.
+    pub(crate) fn may_cost(&self) -> bool {
+        !matches!(self.waiting, Waiting::Errand(Errand::RemoveClone(_)))
+    }
+
+    /// Draws the dialog over everything else, for something of `project`. The
+    /// `endpoints` say what they are sent, and `escaped` is whether the user
+    /// pressed Escape.
     pub(crate) fn show(
         &mut self,
         ctx: &Context,
         project: &Project,
+        endpoints: &Endpoints,
         escaped: bool,
     ) -> Option<Answer> {
         // Once it is sent the user has agreed, and the engine answers at once.
-        if escaped && !self.sent {
+        if escaped && !self.is_sent {
             return Some(Answer::Decline);
         }
         let now = ctx.input(|input| input.time);
         let left = READING - (now - *self.shown.get_or_insert(now));
-        let open = left <= 0.0 && !self.sent;
+        let open = left <= 0.0 && !self.is_sent;
         if left > 0.0 {
             ctx.request_repaint_after_secs(left as f32);
         }
-        let title = full_name(project, self.owner).unwrap_or_else(|| self.owner.to_string());
-        let graph = project.owned(self.owner).ok().map(|owned| owned.graph);
+        let graph = match &self.waiting {
+            Waiting::Run { owner, .. } => project.owned(*owner).ok().map(|owned| owned.graph),
+            Waiting::Errand(_) => None,
+        };
         let named = |node| node_name(graph, node);
 
-        let modal = Modal::new(Id::unique("run confirmation"));
+        let modal = Modal::new(Id::unique("confirmation"));
         let answer = modal.show(ctx, |ui| {
             ui.set_width(520.0);
-            ui.heading(match &self.targets {
-                None => format!("Run {title}?"),
-                Some(targets) => {
-                    let names: Vec<_> = targets.iter().map(|&node| named(node)).collect();
-                    format!("Run {} of {title}?", names.join(" and "))
-                }
-            });
-            ui.label("It needs your agreement. Until then nothing runs and nothing is spent.");
+            ui.heading(self.title(project, &named));
+            ui.label(self.waiting.words().why);
             if let Some(changed) = self.changed() {
                 ui.colored_label(legible::warning(ui.visuals()), changed);
             }
             ui.separator();
             // These stay in sight, however long the list is.
-            self.costs(ui);
+            if self.may_cost() {
+                self.costs(ui);
+            }
+            // As it is now, which is what the engine goes by.
+            if let Waiting::Errand(Errand::Clone { voice, provider }) = &self.waiting
+                && let Some(sent) = recordings_sent(project, *voice, provider, endpoints)
+            {
+                ui.label(format!("Sent: {}", ended(&sent)));
+            }
             self.reasons(ui, &named);
             let items: Vec<RunNeed> = self.items().cloned().collect();
             let first_new = items.iter().find(|need| self.is_new(need));
@@ -253,6 +314,32 @@ impl Confirmation {
             self.buttons(ui, open)
         });
         answer.inner
+    }
+
+    /// What is asked, in a line.
+    fn title(&self, project: &Project, named: &dyn Fn(NodeId) -> String) -> String {
+        match &self.waiting {
+            Waiting::Run { owner, targets } => {
+                let title = full_name(project, *owner).unwrap_or_else(|| owner.to_string());
+                match targets {
+                    None => format!("Run {title}?"),
+                    Some(targets) => {
+                        let names: Vec<_> = targets.iter().map(|&node| named(node)).collect();
+                        format!("Run {} of {title}?", names.join(" and "))
+                    }
+                }
+            }
+            Waiting::Errand(Errand::Clone { voice, provider }) => {
+                let voice = project.voice(*voice).map_or("a Voice", |voice| &voice.name);
+                format!("Clone “{voice}” at {}?", provider.0)
+            }
+            Waiting::Errand(Errand::RemoveClone(clone)) => {
+                format!(
+                    "Delete a clone from your account with {}?",
+                    clone.provider.0
+                )
+            }
+        }
     }
 
     /// What is different since the user agreed, if they did.
@@ -365,8 +452,9 @@ impl Confirmation {
                         1 => "a recording",
                         _ => "recordings",
                     };
+                    let why = self.waiting.words().with_recordings;
                     ui.label(format!(
-                        "An Endpoint would get {of} of this Voice, to speak as whoever is heard \
+                        "An Endpoint would get {of} of this Voice, to {why} whoever is heard \
                          there. You need that person's leave, unless it is you. You are not \
                          asked again for the same recording, in any project."
                     ));
@@ -421,13 +509,14 @@ impl Confirmation {
 
     fn buttons(&mut self, ui: &mut Ui, open: bool) -> Option<Answer> {
         let mut answer = None;
-        let known = !matches!(self.money, Money::Asked);
+        let known = !self.may_cost() || !matches!(self.money, Money::Asked);
         let agreed = self.is_all_agreed();
+        let Words { no, under_way, .. } = self.waiting.words();
         ui.horizontal(|ui| {
-            let refuse = ui.add_enabled(!self.sent, Button::new("Don't run"));
+            let refuse = ui.add_enabled(!self.is_sent, Button::new(no));
             // The keyboard starts here, and comes back here if it is nowhere.
             let nowhere = ui.memory(|memory| memory.focused()).is_none();
-            if !self.sent && (nowhere || self.is_fresh(ui)) {
+            if !self.is_sent && (nowhere || self.is_fresh(ui)) {
                 refuse.request_focus();
             }
             if refuse.clicked() && open {
@@ -443,12 +532,12 @@ impl Confirmation {
             }
             let run = Button::new(self.main_button());
             if ui.add_enabled(open && known && agreed, run).clicked() {
-                self.sent = true;
+                self.is_sent = true;
                 answer = Some(Answer::Accept(self.acceptance()));
             }
-            if self.sent {
+            if self.is_sent {
                 ui.spinner();
-                ui.label("Starting the Run.");
+                ui.label(under_way);
             } else if !agreed {
                 ui.label("Tick everything you are asked to go on.");
             }
@@ -462,13 +551,15 @@ impl Confirmation {
     }
 
     fn main_button(&self) -> String {
-        let cost = self.cost;
-        if is_unknown(cost) {
-            "Run at an unknown cost".to_owned()
+        let (cost, yes) = (self.cost, self.waiting.words().yes);
+        if !self.may_cost() {
+            yes.to_owned()
+        } else if is_unknown(cost) {
+            format!("{yes} at an unknown cost")
         } else if self.stand_ins.is_some() && !cost.minimum {
-            format!("Run for up to {}", words(cost))
+            format!("{yes} for up to {}", words(cost))
         } else {
-            format!("Run for {}", words(cost))
+            format!("{yes} for {}", words(cost))
         }
     }
 }
@@ -624,7 +715,7 @@ fn is_unknown(cost: Estimate) -> bool {
 
 /// `cost` to the last decimal, as it is what is agreed to, and never as
 /// nothing if it isn't known.
-fn words(cost: Estimate) -> String {
+pub(crate) fn words(cost: Estimate) -> String {
     if is_unknown(cost) {
         "not known".to_owned()
     } else {
@@ -651,8 +742,12 @@ fn dearer(one: Estimate, other: Estimate) -> Estimate {
     }
 }
 
-/// A Node of `graph` as the Node Graph panel calls it.
+/// A Node of `graph` as the Node Graph panel calls it, or what is done without
+/// one.
 fn node_name(graph: Option<&NodeGraph>, node: NodeId) -> String {
+    if node == NodeId::NONE {
+        return "the cloning".to_owned();
+    }
     let found = graph.and_then(|graph| graph.node(node));
     found.map_or_else(
         || format!("Node {node}"),
@@ -685,8 +780,8 @@ mod tests {
     use studio_core::api::Event as ApiEvent;
     use studio_core::{
         BlobHash, Connection, EditRate, Format, JobRecordId, MissedFallback, ModelId, Node,
-        NodeEditor, NodeTypeId, PortRef, ProjectId, ProviderId, RunId, ShotId, VoiceId,
-        VoiceRecording, WeightManifest,
+        NodeEditor, NodeTypeId, PortRef, ProjectId, ProviderId, ProviderVoice, RunId, ShotId,
+        VoiceId, VoiceRecording, WeightManifest,
     };
 
     use super::*;
@@ -724,7 +819,8 @@ mod tests {
     }
 
     fn asked(cost: Estimate, needs: &[RunNeed]) -> Confirmation {
-        Confirmation::new(SHOT, None, cost, needs.to_vec())
+        let (owner, targets) = (SHOT, None);
+        Confirmation::new(Waiting::Run { owner, targets }, cost, needs.to_vec())
     }
 
     #[test]
@@ -1017,7 +1113,30 @@ mod tests {
             timeline: Default::default(),
             routing_policy: Default::default(),
         };
-        let states: [(&str, &dyn Fn() -> Confirmation); 4] = [
+        let provider = ProviderId("test".to_owned());
+        let clone = || {
+            let waiting = Waiting::Errand(Errand::Clone {
+                voice: VoiceId(1),
+                provider: provider.clone(),
+            });
+            Confirmation::new(waiting, exactly("0.05"), needs[3..5].to_vec())
+        };
+        let remove = || {
+            let clone = ProviderVoice {
+                provider: provider.clone(),
+                set: None,
+                voice_id: "a-clone".to_owned(),
+            };
+            let need = RunNeed::RemoveClone {
+                clone: clone.clone(),
+                name: "Mara".to_owned(),
+            };
+            let waiting = Waiting::Errand(Errand::RemoveClone(clone));
+            Confirmation::new(waiting, Estimate::default(), vec![need])
+        };
+        let states: [(&str, &dyn Fn() -> Confirmation); 6] = [
+            ("cloning", &clone),
+            ("deleting a clone", &remove),
             ("first asked", &first),
             ("ticked", &ticked),
             ("refused again", &again),
@@ -1042,7 +1161,7 @@ mod tests {
                         ..Default::default()
                     };
                     let mut drawn = ctx.run_ui(input, |ui| {
-                        confirmation.show(ui.ctx(), &project, false);
+                        confirmation.show(ui.ctx(), &project, &Endpoints::new(), false);
                     });
                     // No screen, so no textures to keep.
                     drawn.textures_delta.clear();

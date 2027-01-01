@@ -420,7 +420,7 @@ impl Plan {
 /// From then on the ledger has the Job, and says how it ends.
 #[derive(Default)]
 pub(crate) struct Clonings {
-    /// Each is told by its flag that its project closes.
+    /// Each is told by its flag that it was cancelled, or its project closes.
     live: Mutex<BTreeMap<(ProjectId, VoiceId), StopFlag>>,
     ended: Condvar,
 }
@@ -428,7 +428,7 @@ pub(crate) struct Clonings {
 /// Whoever submits the Job of a clone. It waits for a slot and the like, but
 /// not for the Job.
 struct Submitter {
-    closing: StopFlag,
+    stopped: StopFlag,
     /// Whether the ledger has the Job.
     is_recorded: AtomicBool,
 }
@@ -441,7 +441,7 @@ impl Submitter {
 
 impl Supervisor for Submitter {
     fn is_cancelled(&self) -> bool {
-        self.is_recorded() || self.closing.get().is_some()
+        self.is_recorded() || self.stopped.get().is_some()
     }
 
     fn gives_up_its_job(&self) -> bool {
@@ -480,17 +480,17 @@ impl Clonings {
         events: EventBus,
     ) -> Result<(), Error> {
         let voice = plan.of.voice;
-        let closing = StopFlag::default();
+        let stopped = StopFlag::default();
         match self.live().entry((project, voice)) {
             Entry::Occupied(_) => return Err(CloneRefusal::UnderWay.into()),
-            Entry::Vacant(free) => free.insert(closing.clone()),
+            Entry::Vacant(free) => free.insert(stopped.clone()),
         };
         let all = self.clone();
         let spawned = std::thread::Builder::new()
             .name("studio-clone".to_owned())
             .spawn(move || {
                 let submitter = Submitter {
-                    closing,
+                    stopped,
                     is_recorded: AtomicBool::new(false),
                 };
                 let submitted = catch_unwind(AssertUnwindSafe(|| plan.submit(&env, &submitter)));
@@ -502,8 +502,10 @@ impl Clonings {
                     reason: reason.to_owned(),
                     failure,
                 };
+                let is_cancelled = submitter.stopped.get() == Some(&Stopped::Cancelled);
                 let outcome = match submitted {
                     Ok(Err(ExecError::Failed { reason, failure })) => failed(&reason, failure),
+                    Ok(Err(ExecError::Cancelled)) if is_cancelled => CloningOutcome::Cancelled,
                     Ok(Err(ExecError::Cancelled)) => failed("the project was closed", None),
                     Ok(Ok(())) | Err(_) => failed("its Job was never submitted", None),
                 };
@@ -529,19 +531,37 @@ impl Clonings {
     /// Stops submitting for `project`, which is closing, and waits until that
     /// has stopped.
     pub(crate) fn close_project(&self, project: ProjectId) {
+        self.stop(project, |(of, _)| *of == project, Stopped::ProjectClosed);
+    }
+
+    /// Stops submitting the Job that clones `voice` of `project`, and waits
+    /// until that has stopped. From then on the ledger says whether there is
+    /// one. Returns whether it was being submitted.
+    pub(crate) fn cancel(&self, project: ProjectId, voice: VoiceId) -> bool {
+        self.stop(project, |of| *of == (project, voice), Stopped::Cancelled)
+    }
+
+    /// Stops those of `project` that `is_it` picks, for the reason `why`, and
+    /// waits until they have. Returns whether there was any.
+    fn stop(
+        &self,
+        project: ProjectId,
+        is_it: impl Fn(&(ProjectId, VoiceId)) -> bool,
+        why: Stopped,
+    ) -> bool {
         let live = self.live();
-        for ((of, _), closing) in live.iter() {
-            if *of == project {
-                let _ = closing.set(Stopped::ProjectClosed);
-            }
+        let mut was_any = false;
+        for (_, stopped) in live.iter().filter(|(of, _)| is_it(of)) {
+            was_any = true;
+            let _ = stopped.set(why);
         }
-        let is_going = |live: &mut BTreeMap<(ProjectId, VoiceId), StopFlag>| {
-            live.keys().any(|(of, _)| *of == project)
-        };
+        let is_going =
+            |live: &mut BTreeMap<(ProjectId, VoiceId), StopFlag>| live.keys().any(&is_it);
         let waited = (self.ended).wait_timeout_while(live, CLOSING_PATIENCE, is_going);
         if waited.is_ok_and(|(_, waited)| waited.timed_out()) {
-            tracing::warn!(%project, "a Voice is still being cloned after its project was closed");
+            tracing::warn!(%project, "a Job that clones a Voice is still being submitted");
         }
+        was_any
     }
 }
 

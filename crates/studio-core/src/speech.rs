@@ -298,6 +298,12 @@ impl SpeechLimits {
         }
     }
 
+    /// Those of a Voice's `references` that the Endpoint is sent, which are the
+    /// first ones, and those that it has no room for.
+    pub fn sent_of<'a, R>(&self, references: &'a [R]) -> (&'a [R], &'a [R]) {
+        references.split_at(references.len().min(to_usize(self.references)))
+    }
+
     fn speak_in(&self, provider: &ProviderId, wish: &VoiceWish) -> Result<FittedVoice, LimitUnmet> {
         let is_own = |voice: &ProviderVoice| {
             let set = self.own_voices.as_ref();
@@ -311,8 +317,7 @@ impl SpeechLimits {
             name: wish.name.clone(),
             why,
         };
-        let most = wish.references.len().min(to_usize(self.references));
-        let sent = &wish.references[..most];
+        let (sent, _) = self.sent_of(&wish.references);
         if !sent.is_empty() {
             self.reference_lengths.hold(sent).map_err(cannot)?;
             return Ok(FittedVoice::References(count(sent.len())));

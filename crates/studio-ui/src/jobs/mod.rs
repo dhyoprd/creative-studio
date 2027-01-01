@@ -17,10 +17,12 @@ use egui::{
 };
 use studio_core::api::{Command, Event};
 use studio_core::{
-    AnalysisId, JobRecord, JobRecordId, JobState, Project, ProjectId, Spend, Timestamp, Usd,
+    AnalysisId, JobRecord, JobRecordId, JobState, Project, ProjectId, ProviderId, Spend, Timestamp,
+    Usd, VoiceId,
 };
 
 use crate::Panel;
+use crate::characters::Cloning;
 use crate::legible;
 use crate::outside::{BRIEF, FULL};
 use crate::rows::action;
@@ -35,6 +37,8 @@ pub(crate) enum Ask {
     Cancel(JobRecordId),
     Dismiss(JobRecordId),
     CancelAnalysis(AnalysisId),
+    /// Before there is a Job to cancel.
+    CancelCloning(VoiceId),
 }
 
 /// What an [`Ask`] is about.
@@ -42,6 +46,7 @@ pub(crate) enum Ask {
 pub(crate) enum About {
     Job(JobRecordId),
     Analysis(AnalysisId),
+    Cloning(VoiceId),
 }
 
 impl Ask {
@@ -51,6 +56,7 @@ impl Ask {
             Ask::Cancel(job) => Command::CancelJob { project, job },
             Ask::Dismiss(job) => Command::DismissJob { project, job },
             Ask::CancelAnalysis(analysis) => Command::CancelAnalysis { project, analysis },
+            Ask::CancelCloning(voice) => Command::CancelCloning { project, voice },
         }
     }
 
@@ -62,6 +68,7 @@ impl Ask {
             Command::CancelAnalysis { project, analysis } => {
                 Some((project, Ask::CancelAnalysis(analysis)))
             }
+            Command::CancelCloning { project, voice } => Some((project, Ask::CancelCloning(voice))),
             _ => None,
         }
     }
@@ -70,6 +77,7 @@ impl Ask {
         match self {
             Ask::Cancel(job) | Ask::Dismiss(job) => About::Job(job),
             Ask::CancelAnalysis(analysis) => About::Analysis(analysis),
+            Ask::CancelCloning(voice) => About::Cloning(voice),
         }
     }
 }
@@ -139,6 +147,32 @@ impl JobsPanel {
     /// event came first.
     pub(crate) fn answered(&mut self, ask: Ask) {
         self.asked.remove(&ask.about());
+    }
+
+    /// The clones that are being made, and those that are `begun` where there
+    /// is no slot for their Jobs yet.
+    pub(crate) fn clonings(&self, begun: &[(VoiceId, ProviderId)]) -> Vec<Cloning> {
+        let waiting = begun.iter().map(|(voice, provider)| Cloning {
+            voice: *voice,
+            provider: provider.clone(),
+            state: "Waiting for a slot",
+            cancel: (!self.asked.contains(&About::Cloning(*voice)))
+                .then_some(Ask::CancelCloning(*voice)),
+        });
+        let going = self.ledger.jobs().iter();
+        let going = going.filter(|job| job.state.is_going());
+        let going = going.filter_map(|job| {
+            let cloning = job.cloning.as_ref()?;
+            let asked = self.asked.contains(&About::Job(job.id));
+            let is_ending = asked || job.cancel_requested_at.is_some();
+            Some(Cloning {
+                voice: cloning.voice,
+                provider: cloning.provider.clone(),
+                state: words::state(job, asked),
+                cancel: (!is_ending).then_some(Ask::Cancel(job.id)),
+            })
+        });
+        going.chain(waiting).collect()
     }
 
     /// Whether the engine was asked about `line` and has not answered.
