@@ -12,7 +12,7 @@ use studio_core::{
     ProviderError, Rational,
 };
 
-use super::depth::{Services, apart, encoding, largest, not_copied, unreadable, written_in};
+use super::depth::{Services, VIDEO, apart, encoding, largest, not_copied, unreadable, written_in};
 use super::storage::Upload;
 
 /// The Frames of a clip.
@@ -68,8 +68,12 @@ impl Steady {
         let limit = largest(video.width, video.height);
         let (from, dir) = (input.file.clone(), workspace.dir.clone());
         let services = Services::of(workspace);
-        apart(move |stop| written_in(&dir, |made| self.write(&services, &from, limit, made, stop)))
-            .await
+        apart(move |stop| {
+            written_in(&dir, VIDEO, "video/webm", |made| {
+                self.write(&services, &from, limit, made, stop)
+            })
+        })
+        .await
     }
 
     /// When the Frame at `index` starts.
@@ -97,14 +101,14 @@ impl Steady {
         let mut shown: Frame =
             first.ok_or_else(|| unsupported("its Control Map has no Frames".to_owned()))?;
         let sink = services.writer.create(to, &encoding(&shown, self.rate));
-        let mut sink = sink.map_err(|error| not_copied(&error.to_string()))?;
+        let mut sink = sink.map_err(|error| not_copied(VIDEO, &error.to_string()))?;
         next = given.next_frame().map_err(unreadable)?;
         for index in 0..self.frames {
             if stop.is_cancelled() {
                 return Err(ProviderError::Cancelled);
             }
             let start = self.start(index);
-            let start = start.ok_or_else(|| not_copied("it is too long"))?;
+            let start = start.ok_or_else(|| not_copied(VIDEO, "it is too long"))?;
             let now = start.checked_add(slack).unwrap_or(start);
             while let Some(frame) = next.take_if(|frame| frame.pts <= now) {
                 shown = frame;
@@ -112,10 +116,10 @@ impl Steady {
             }
             shown.pts = start;
             let written = sink.write_frame(&shown);
-            written.map_err(|error| not_copied(&error.to_string()))?;
+            written.map_err(|error| not_copied(VIDEO, &error.to_string()))?;
         }
         sink.finish()
-            .map_err(|error| not_copied(&error.to_string()))
+            .map_err(|error| not_copied(VIDEO, &error.to_string()))
     }
 }
 

@@ -1079,6 +1079,8 @@ mod tests {
         "elevenlabs/eleven-v4-turbo",
         "elevenlabs/forced-alignment",
         "elevenlabs/instant-voice-clone",
+        "fal-ai/chatterbox/text-to-speech",
+        "fal-ai/chatterbox/text-to-speech/turbo",
     ];
 
     #[test]

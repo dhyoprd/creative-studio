@@ -232,7 +232,7 @@ fn images_and_sounds_are_held_to_what_the_endpoint_takes(studio: &mut dyn Studio
     assert!(ran.contains(&speech) && !ran.contains(&talks), "{ran:?}");
     let errors = refusals(film);
     let said = errors[0].to_string();
-    assert!(said.contains("at most 4 s of sound, not 24/5 s"), "{said}");
+    assert!(said.contains("at most 4 s of sound, not 4.8 s"), "{said}");
 
     // A cached image Node whose size wasn't known at first is measured on the
     // next compile too, so it fails compile rather than running again.

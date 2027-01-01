@@ -72,6 +72,9 @@ pub struct ReferenceLengths {
     /// The least that each of them lasts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shortest: Option<Rational>,
+    /// The most that each of them lasts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub longest: Option<Rational>,
     /// The least that all of them last together.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shortest_together: Option<Rational>,
@@ -88,6 +91,11 @@ impl ReferenceLengths {
             && let Some(&given) = given.iter().find(|&&given| given < shortest)
         {
             return Err(VoiceGap::ReferenceTooShort { given, shortest });
+        }
+        if let Some(longest) = self.longest
+            && let Some(&given) = given.iter().find(|&&given| given > longest)
+        {
+            return Err(VoiceGap::ReferenceTooLong { given, longest });
         }
         if let Some(shortest) = self.shortest_together {
             // More than can be counted is long enough.
@@ -172,14 +180,23 @@ pub enum VoiceGap {
     /// One of the sounds it would be sent is too short, in seconds.
     #[error(
         "one of the Voice's recordings lasts {}, and each has to last at least {}",
-        seconds(*given),
+        seconds(just_under(*given)),
         seconds(*shortest)
     )]
     ReferenceTooShort { given: Rational, shortest: Rational },
+    /// One of the sounds it would be sent is too long, in seconds. A part of it
+    /// may do.
+    #[error(
+        "one of the Voice's recordings lasts {}, and each may last at most {}. A part of it can \
+         be chosen",
+        seconds(just_over(*given)),
+        seconds(*longest)
+    )]
+    ReferenceTooLong { given: Rational, longest: Rational },
     /// The sounds it would be sent are too short together, in seconds.
     #[error(
         "the Voice's recordings last {} together, and it needs at least {}",
-        seconds(*given),
+        seconds(just_under(*given)),
         seconds(*shortest)
     )]
     ReferencesTooShort { given: Rational, shortest: Rational },
@@ -191,6 +208,23 @@ pub enum VoiceGap {
     /// take. It may be able to speak in it, but it wouldn't sound the same.
     #[error("it would speak in another voice than the one chosen")]
     OtherVoice,
+}
+
+/// `time`, or the whole millisecond before it: what is too short by a sample
+/// isn't to read as long enough.
+fn just_under(time: Rational) -> Rational {
+    let millis = i128::from(time.num()) * 1000 / i128::from(time.den());
+    in_millis(millis).unwrap_or(time)
+}
+
+/// `time`, or the whole millisecond after it.
+fn just_over(time: Rational) -> Rational {
+    let (num, den) = (i128::from(time.num()) * 1000, i128::from(time.den()));
+    in_millis((num + den - 1) / den).unwrap_or(time)
+}
+
+fn in_millis(millis: i128) -> Option<Rational> {
+    Rational::new(i64::try_from(millis).ok()?, 1000).ok()
 }
 
 fn remedy(gap: &CloneGap) -> &'static str {
@@ -662,10 +696,11 @@ mod tests {
     }
 
     #[test]
-    fn sounds_that_are_too_short_say_how_long_they_have_to_be() {
+    fn sounds_that_are_too_short_or_too_long_say_how_long_they_have_to_be() {
         let limits = SpeechLimits {
             reference_lengths: ReferenceLengths {
                 shortest: Some(Rational::whole(5)),
+                longest: Some(Rational::whole(30)),
                 shortest_together: Some(Rational::whole(12)),
             },
             ..limits(Some(None), 2)
@@ -685,6 +720,32 @@ mod tests {
             "the Voice's recordings last 11 s together, and it needs at least 12 s",
             "the third isn't sent"
         );
+        assert_eq!(
+            why(&[30, 31]),
+            "one of the Voice's recordings lasts 31 s, and each may last at most 30 s. A part \
+             of it can be chosen"
+        );
+        for (given, limit, told) in [
+            (480_001, 10, ["10.001 s", "10 s"]),
+            (239_999, 5, ["4.999 s", "5 s"]),
+        ] {
+            let (given, limit) = (
+                Rational::new(given, 48_000).unwrap(),
+                Rational::whole(limit),
+            );
+            let why = match given > limit {
+                true => VoiceGap::ReferenceTooLong {
+                    given,
+                    longest: limit,
+                },
+                false => VoiceGap::ReferenceTooShort {
+                    given,
+                    shortest: limit,
+                },
+            };
+            assert!(why.to_string().contains(told[0]), "{why}");
+            assert!(why.to_string().contains(told[1]), "{why}");
+        }
         let two = Ok(FittedVoice::References(2));
         assert_eq!(spoken(&limits, of(&[7, 5])), two);
         assert_eq!(spoken(&limits, of(&[7, 5, 1])), two);

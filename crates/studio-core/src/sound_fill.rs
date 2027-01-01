@@ -81,7 +81,7 @@ mod tests {
     fn both_lengths_are_said() {
         let said = outlasts_message(millis(2500), millis(2000));
 
-        assert!(said.contains("5/2 s") && said.contains("2 s"), "{said}");
+        assert!(said.contains("2.5 s") && said.contains("2 s"), "{said}");
     }
 
     #[test]

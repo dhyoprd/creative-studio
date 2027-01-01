@@ -999,7 +999,7 @@ fn test_provider(forgetful: bool, request: fn(&str, u64) -> JobRequest) -> Subje
 /// fal by its Endpoint for stills, on exchanges with its queue.
 fn fal_stills() -> Subject {
     let hosts = Loopback::replay(fal::recordings(STILLS));
-    fal_stills_by(fal::ENDPOINT, hosts, still)
+    fal_by(fal::ENDPOINT, hosts, still)
 }
 
 const STILLS: [&str; 4] = [
@@ -1009,9 +1009,9 @@ const STILLS: [&str; 4] = [
     "fal/still_failed",
 ];
 
-/// fal by its Endpoint `id` for stills, on `hosts`. `request` makes a request
-/// of a prompt and a seed.
-fn fal_stills_by(id: &str, hosts: Loopback, request: impl Fn(&str, u64) -> JobRequest) -> Subject {
+/// fal by its Endpoint `id`, on `hosts`, which have what is recorded about
+/// stills for it. `request` makes a request of a prompt and a seed.
+fn fal_by(id: &str, hosts: Loopback, request: impl Fn(&str, u64) -> JobRequest) -> Subject {
     let provider = fal(hosts.port());
     let endpoint = common::local::endpoint(&*provider, id);
     let failing = [
@@ -1116,7 +1116,7 @@ fn fal_drawing_characters() -> Subject {
         }
         request
     };
-    let subject = fal_stills_by(fal::CHARACTERS_ENDPOINT, hosts, request);
+    let subject = fal_by(fal::CHARACTERS_ENDPOINT, hosts, request);
     Subject {
         files: pictures,
         kept: Some(dir),
@@ -1294,7 +1294,7 @@ fn fal_drawing_by_a_map() -> Subject {
     });
     recordings.push(uploads);
     let hosts = Loopback::replay(recordings);
-    let subject = fal_stills_by(fal::CONTROLLED_ENDPOINT, hosts, |prompt, seed| {
+    let subject = fal_by(fal::CONTROLLED_ENDPOINT, hosts, |prompt, seed| {
         fal::steered(still(prompt, seed), ControlKind::Pose, &maps[0], 0.6)
     });
     Subject {
@@ -1378,6 +1378,25 @@ fn fal_mapping() -> Subject {
         kept: Some(mapping.dir),
         hosts: Some(mapping.hosts),
     }
+}
+
+/// fal by its Endpoint `id` for speech.
+fn fal_speaking(id: &str) -> Subject {
+    let tone = ["tone.wav"];
+    let hosts = Loopback::replay(fal::speeches(id));
+    let mut subject = fal_by(id, hosts, |text, _| said_like(&tone, text, 7));
+    subject.others = vec![
+        said_like(&tone, fal::PROMPT, 8),
+        said_like(&tone, "A lighthouse at dawn", 7),
+        said_like(&["clicks.mp3"], fal::PROMPT, 7),
+    ];
+    // Nobody can black out a sound.
+    let blacked_out = said_like(&tone, "A lighthouse that is blacked out", 7);
+    subject
+        .failing
+        .retain(|(request, _)| *request != blacked_out);
+    subject.files = ["tone.wav", "clicks.mp3"].map(fixture).into();
+    subject
 }
 
 /// ElevenLabs by its Endpoint for sound effects, which answers a request with
@@ -2259,6 +2278,19 @@ contract_suite!(fal_restyling_from_text, fal_restyling(true));
 input_suite!(fal_given_a_moving_map, fal_restyling(true));
 contract_suite!(fal_mapping_a_video, fal_mapping());
 input_suite!(fal_given_a_video, fal_mapping());
+contract_suite!(
+    fal_speaking_like_somebody,
+    fal_speaking(fal::SPEECH_ENDPOINT)
+);
+input_suite!(fal_given_a_voice, fal_speaking(fal::SPEECH_ENDPOINT));
+contract_suite!(
+    fal_turbo_speaking_like_somebody,
+    fal_speaking(fal::TURBO_SPEECH_ENDPOINT)
+);
+input_suite!(
+    fal_turbo_given_a_voice,
+    fal_speaking(fal::TURBO_SPEECH_ENDPOINT)
+);
 contract_suite!(
     the_test_provider_making_video_driven_by_sound,
     driving_audio(false)

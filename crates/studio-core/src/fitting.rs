@@ -952,11 +952,13 @@ pub(crate) fn short_side(size: Format) -> u32 {
     size.width().min(size.height())
 }
 
-/// A length for people to read, to the millisecond.
+/// A length for people to read, to the millisecond. A fraction whose decimals
+/// would never end stays one if it is short.
 pub(crate) fn seconds(time: Rational) -> String {
     match time.den() {
         1 => format!("{} s", time.num()),
-        den if den <= 10 => format!("{}/{den} s", time.num()),
+        den @ (3 | 6 | 7 | 9) => format!("{}/{den} s", time.num()),
+        den @ ..=10 => format!("{} s", time.num() as f64 / f64::from(den)),
         den => format!("{:.3} s", time.num() as f64 / f64::from(den)),
     }
 }
@@ -1443,7 +1445,7 @@ mod tests {
             longest: whole(10),
         };
 
-        assert_eq!(unmet.to_string(), "it makes at most 10 s, not 21/2 s");
+        assert_eq!(unmet.to_string(), "it makes at most 10 s, not 10.5 s");
     }
 
     #[test]
@@ -1525,7 +1527,7 @@ mod tests {
         let too_short = fitted(Some(given)).unwrap_err();
         let shortest = whole(1);
         assert_eq!(too_short, LimitUnmet::SourceTooShort { given, shortest });
-        assert_eq!(too_short.to_string(), "it makes at least 1 s, not 1/2 s");
+        assert_eq!(too_short.to_string(), "it makes at least 1 s, not 0.5 s");
         let (asked, longest) = (whole(11), whole(10));
         let too_long = LimitUnmet::Duration { asked, longest };
         assert_eq!(fitted(Some(asked)), Err(too_long));

@@ -162,8 +162,12 @@ impl Source {
         let from = input.file.clone();
         let dir = workspace.dir.clone();
         let services = Services::of(workspace);
-        apart(move |stop| written_in(&dir, |made| copy(&services, &from, limit, rate, made, stop)))
-            .await
+        apart(move |stop| {
+            written_in(&dir, VIDEO, "video/webm", |made| {
+                copy(&services, &from, limit, rate, made, stop)
+            })
+        })
+        .await
     }
 
     /// Writes the map of this video, which `answer` holds as fal made it, as
@@ -327,21 +331,28 @@ pub(super) fn largest(width: u32, height: u32) -> (u32, u32) {
     }
 }
 
-/// The video that `write` writes to the file it is given, which is in `dir`
-/// for as long as it is needed.
+pub(super) const VIDEO: &str = "video";
+
+/// What `write` writes to the file it is given, which is in `dir` for as long
+/// as it is needed. `what` it is is for people, and `content_type` such as
+/// `video/webm`.
 pub(super) fn written_in(
     dir: &Path,
+    what: &'static str,
+    content_type: &'static str,
     write: impl FnOnce(&Path) -> Result<(), ProviderError>,
 ) -> Result<Upload, ProviderError> {
-    let made = tempfile::Builder::new().suffix(".webm").tempfile_in(dir);
-    let made = made
-        .map_err(|error| not_copied(&error.to_string()))?
-        .into_temp_path();
+    let not_made = |error: std::io::Error| not_copied(what, &error.to_string());
+    let extension = content_type.rsplit('/').next().unwrap_or_default();
+    let made = tempfile::Builder::new()
+        .suffix(&format!(".{extension}"))
+        .tempfile_in(dir);
+    let made = made.map_err(not_made)?.into_temp_path();
     write(&made)?;
-    let length = fs::metadata(&made).map_err(|error| not_copied(&error.to_string()))?;
+    let length = fs::metadata(&made).map_err(not_made)?;
     Ok(Upload {
-        what: "video",
-        content_type: "video/webm",
+        what,
+        content_type,
         file: made.to_path_buf(),
         length: length.len(),
         _made: Some(made),
@@ -369,7 +380,7 @@ fn copy(
     to: &Path,
     stop: &CancelSignal,
 ) -> Result<(), ProviderError> {
-    let not_written = |error: MediaError| not_copied(&error.to_string());
+    let not_written = |error: MediaError| not_copied(VIDEO, &error.to_string());
     let request = FrameRequest {
         format: PixelFormat::Nv12,
         max_size: Some(limit),
@@ -439,8 +450,8 @@ fn failed(reason: String) -> ProviderError {
     ProviderError::Failed(JobFailure::other(reason))
 }
 
-pub(super) fn not_copied(why: &str) -> ProviderError {
-    failed(format!("a copy of the video can't be written: {why}"))
+pub(super) fn not_copied(what: &str, why: &str) -> ProviderError {
+    failed(format!("a copy of the {what} can't be written: {why}"))
 }
 
 fn wrong(reason: String) -> NoMap {

@@ -46,8 +46,9 @@ const PATIENCE: Duration = Duration::from_secs(300);
 /// file must be at least 5 seconds long, and all your samples together must add
 /// up to at least 10 seconds".
 /// <https://elevenlabs.io/docs/help-center/product/voices/voice-cloning/what-files-do-you-accept-for-voice-cloning>
-const SHORTEST: ReferenceLengths = ReferenceLengths {
+const LENGTHS: ReferenceLengths = ReferenceLengths {
     shortest: Some(Rational::whole(5)),
+    longest: None,
     shortest_together: Some(Rational::whole(10)),
 };
 
@@ -92,7 +93,7 @@ pub(super) fn endpoint() -> EndpointDescriptor {
             speech: SpeechLimits {
                 own_voices: Some(VoiceSet { name: None }),
                 references: MOST_RECORDINGS,
-                reference_lengths: SHORTEST,
+                reference_lengths: LENGTHS,
                 ..SpeechLimits::default()
             },
             ..Limits::default()

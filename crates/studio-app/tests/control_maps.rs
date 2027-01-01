@@ -481,7 +481,7 @@ fn a_map_may_not_end_before_its_clip(studio: &mut dyn Studio, bundles: &Path) {
     };
     assert_eq!(errors, [short]);
     let said = errors[0].to_string();
-    assert!(said.contains("1/2 s") && said.contains("1 s"), "{said}");
+    assert!(said.contains("0.5 s") && said.contains("1 s"), "{said}");
 
     // A Node that may change what it is given hides how long that is.
     let (project, shot) = (film.project, film.shot);
@@ -510,7 +510,7 @@ fn a_map_may_not_end_before_its_clip(studio: &mut dyn Studio, bundles: &Path) {
     let RunOutcome::Failed { reason, .. } = film.finish().0 else {
         panic!("it followed half a map");
     };
-    let why = "the pose map is 1/2 s, and the video it is to steer is 1 s";
+    let why = "the pose map is 0.5 s, and the video it is to steer is 1 s";
     assert!(reason.contains(why), "{reason}");
     assert_eq!(film.jobs(), [], "nothing was submitted");
 

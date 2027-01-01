@@ -9,11 +9,12 @@ use studio_core::{
     Aspect, CameraForm, Capability, CharacterLimits, ControlKind, ControlLimits, Date, Durations,
     EndpointDescriptor, EndpointId, Format, FrameCounts, JobRequest, Limits, MediaKind, MediaSpec,
     Millionths, ModelId, MoveDirection, OutputRights, Price, PriceUnit, ProviderError, Rational,
-    Resolution, ResolutionPrice, StrengthRange, UsageTerms, Usd,
+    ReferenceLengths, Resolution, ResolutionPrice, SpeechLimits, StrengthRange, UsageTerms, Usd,
+    VoiceSource,
 };
 
 use super::steady::Steady;
-use super::storage::{MAP_TERMS, MEDIA_TERMS, VIDEO_TERMS};
+use super::storage::{MAP_TERMS, MEDIA_TERMS, SOUND_TERMS, VIDEO_TERMS};
 use crate::{FAL, camera, characters};
 
 /// One Model on fal.
@@ -66,8 +67,9 @@ pub(super) enum Takes {
         /// The largest one, in bytes, if fal says.
         largest: Option<u64>,
     },
-    /// All the media of a request: pictures as they are, and of a video, which
-    /// can only be a Control Map, a copy as [`super::steady`] makes it.
+    /// All the media of a request: pictures as they are, sounds as
+    /// [`super::sound`] sends them, and of a video, which can only be a Control
+    /// Map, a copy as [`super::steady`] makes it.
     Several {
         /// Writes the links to them, in the order of [`JobRequest::inputs`],
         /// into its input.
@@ -230,7 +232,27 @@ pub(super) const MODELS: &[Model] = &[
         bills_by_price: false,
         listed: listed(40_000_000, "seconds"),
     },
+    Model {
+        endpoint: chatterbox,
+        input: chatterbox_input,
+        takes: BY_ONE_SOUND,
+        bills_by_price: true,
+        listed: listed(25_000_000, "1000 characters"),
+    },
+    Model {
+        endpoint: chatterbox_turbo,
+        input: chatterbox_input,
+        takes: BY_ONE_SOUND,
+        bills_by_price: true,
+        listed: listed(20_000_000, "1000 characters"),
+    },
 ];
+
+/// Of somebody to speak like.
+const BY_ONE_SOUND: Takes = Takes::Several {
+    place: |_, links, input| input["audio_url"] = links.into_iter().next().into(),
+    largest: None,
+};
 
 /// The Model whose Endpoint is `id`.
 pub(super) fn model(id: &str) -> Option<&'static Model> {
@@ -244,8 +266,9 @@ pub(super) fn model(id: &str) -> Option<&'static Model> {
 // were read on 2026-12-24, from
 // <https://artificialanalysis.ai/image/leaderboard/text-to-image>,
 // <https://artificialanalysis.ai/video/leaderboard/text-to-video> and
-// <https://artificialanalysis.ai/video/leaderboard/image-to-video>. They are of
-// the Models as their vendors serve them, some with sound.
+// <https://artificialanalysis.ai/video/leaderboard/image-to-video>, and on
+// 2027-01-01 from <https://artificialanalysis.ai/text-to-speech/leaderboard>.
+// They are of the Models as their vendors serve them, some with sound.
 //
 // No page of fal's says how long a Model typically takes, so no Endpoint here
 // does.
@@ -256,6 +279,9 @@ const CHECKED: Date = Date::new(2026, 12, 24).expect("a day in December");
 /// The day those were read that came with Characters, cameras and Control
 /// Maps, and the ratings of these.
 const CHECKED_M4: Date = Date::new(2026, 12, 31).expect("a day in December");
+
+/// The day those were read that came with speech, and the ratings of these.
+const CHECKED_M5: Date = Date::new(2027, 1, 1).expect("New Year's Day");
 
 /// Z-Image Turbo by Tongyi-MAI.
 ///
@@ -1332,6 +1358,126 @@ fn video_depth_input(request: &JobRequest) -> Result<Value, ProviderError> {
         "side_by_side": false,
         "include_raw_depths": false,
     }))
+}
+
+/// Chatterbox by Resemble AI, which speaks English like whoever is heard in a
+/// recording.
+///
+/// - Price: <https://fal.ai/models/fal-ai/chatterbox/text-to-speech> says
+///   "$0.025 per 1000 characters".
+/// - Limits: its `/api` page has one recording and a text of "maximum 5000
+///   characters". It names no length for the recording. The publisher's code
+///   goes by the first ten seconds of it
+///   (<https://github.com/resemble-ai/chatterbox>), so the minute here is ours:
+///   no more of anybody's voice is to lie open at fal than is of use.
+/// - Use: fal's registry has it as "commercial", and the Model's licence is MIT.
+///   What it makes has the publisher's watermark in it, which can't be heard.
+/// - Seed: "Assuming all other properties didn't change, a fixed seed should
+///   always generate the exact same audio file."
+/// - It says nothing of when a word is spoken.
+///
+/// Read 2027-01-01.
+fn chatterbox() -> EndpointDescriptor {
+    EndpointDescriptor {
+        // Rated 1024.
+        quality: 0.53,
+        // A line of a hundred characters.
+        est_cost_usd: 0.0025,
+        price: Some(Price::new(
+            Usd::from_nanos(25_000_000),
+            PriceUnit::ThousandCharacters,
+            CHECKED_M5,
+        )),
+        limits: Limits {
+            speech: SpeechLimits {
+                references: 1,
+                reference_lengths: ReferenceLengths {
+                    longest: Some(Rational::whole(60)),
+                    ..ReferenceLengths::default()
+                },
+                languages: vec!["en".to_owned()],
+                longest_text: Some(5000),
+                ..SpeechLimits::default()
+            },
+            ..Limits::default()
+        },
+        output_rights: Some(OutputRights::Commercial),
+        usage_terms: Some(UsageTerms::Commercial),
+        media_terms: Some(SOUND_TERMS.to_owned()),
+        takes_seed: true,
+        reproducible: true,
+        ..EndpointDescriptor::new(
+            "fal-ai/chatterbox/text-to-speech",
+            FAL,
+            "chatterbox",
+            // fal names no version, so this is the day it was looked at.
+            "2027-01-01",
+            &[Capability::TextToSpeech],
+        )
+    }
+}
+
+/// Chatterbox Turbo, the smaller and faster one.
+///
+/// - Price: <https://fal.ai/models/fal-ai/chatterbox/text-to-speech/turbo> says
+///   "$0.020 per 1000 characters".
+/// - Limits: its `/api` page says "custom audio file (5-10 seconds)". The
+///   publisher's code refuses one of exactly five seconds: "Audio prompt must be
+///   longer than 5 seconds!" The tenth over that leaves room for a sound that
+///   lost some samples on its way.
+/// - The rest is as with [`chatterbox`]. Its seed is "for reproducible results".
+///
+/// Read 2027-01-01.
+fn chatterbox_turbo() -> EndpointDescriptor {
+    let larger = chatterbox();
+    EndpointDescriptor {
+        id: EndpointId("fal-ai/chatterbox/text-to-speech/turbo".to_owned()),
+        model: ModelId("chatterbox-turbo".to_owned()),
+        // Nobody rates it. The publisher has it speak as well as the larger one
+        // from fewer steps, which isn't to go before one that people rated.
+        quality: 0.5,
+        est_cost_usd: 0.002,
+        price: Some(Price::new(
+            Usd::from_nanos(20_000_000),
+            PriceUnit::ThousandCharacters,
+            CHECKED_M5,
+        )),
+        limits: Limits {
+            speech: SpeechLimits {
+                reference_lengths: ReferenceLengths {
+                    shortest: Rational::new(51, 10).ok(),
+                    longest: Some(Rational::whole(10)),
+                    shortest_together: None,
+                },
+                ..larger.limits.speech
+            },
+            ..Limits::default()
+        },
+        ..larger
+    }
+}
+
+/// <https://fal.ai/models/fal-ai/chatterbox/text-to-speech/api> and
+/// <https://fal.ai/models/fal-ai/chatterbox/text-to-speech/turbo/api>. Without a
+/// recording either speaks in a voice of fal's own, which nobody asked for.
+fn chatterbox_input(request: &JobRequest) -> Result<Value, ProviderError> {
+    let JobRequest::TextToSpeech {
+        text, voice, seed, ..
+    } = request
+    else {
+        return Err(not_offered(request));
+    };
+    if !matches!(voice, VoiceSource::References(sounds) if sounds.len() == 1) {
+        return Err(ProviderError::Unsupported {
+            reason: "it speaks like somebody in one recording".to_owned(),
+        });
+    }
+    // "Set to 0 for random seed", and the publisher's takes 32 bits of it.
+    let seed = match *seed as u32 {
+        0 => u32::MAX,
+        seed => seed,
+    };
+    Ok(json!({ "text": text, "seed": seed }))
 }
 
 /// What the unit costs at `short_side`, in billionths of a dollar.
