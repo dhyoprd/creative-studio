@@ -25,7 +25,7 @@ use crate::sky::{Sky, SkyMaker};
 use crate::uploads::{State, Uploads, Wake};
 use crate::view::{Orbit, View, after};
 use drawing::Drawing;
-pub use pick::{Target, light_place};
+pub use pick::{Target, light_position};
 use place::{bounds, placed};
 
 /// Behind everything, in linear light.

@@ -25,13 +25,13 @@ use studio_core::{
 };
 use studio_render::{DrawState, Eye, Orbit, SetView, View};
 
-use arrange::Arranged;
+use arrange::{Arranged, Pointed};
 pub(crate) use clip::longest_fed;
 use controls::MoveForm;
 use edit::Change;
 pub(crate) use edit::Edit;
 use files::Files;
-use gizmo::{Grip, Handled, Handles, Movable};
+use gizmo::{Grip, Handled, Handles, Movable, Move};
 use list::{Asked, ItemList, Put, Shown};
 pub(crate) use screen::Screen;
 use strip::Strip;
@@ -50,9 +50,10 @@ const STEP: f64 = 1.2;
 const TURN: f64 = 0.01;
 
 /// How to work the view from outside.
-const OUTSIDE: &str = "Click something to select it, and drag its handles. The camera has them when \
-     nothing is selected. Anywhere else, drag to look around, drag with the right button to move, and scroll to come nearer. With the keyboard: \
-     the arrows, with Shift to move, and + and \u{2212}.";
+const OUTSIDE: &str = "Click something to select it, and drag its handles. The camera has them \
+     when nothing is selected. Anywhere else, drag to look around, drag with the right button to \
+     move, and scroll to come nearer. With the keyboard: the arrows, with Shift to move, and + and \
+     \u{2212}.";
 const UNLIT: &str = "Nothing lights this Set, so it is lit evenly";
 const LENS: &str = "What the camera films, in the project's primary Format";
 
@@ -71,12 +72,12 @@ pub(crate) struct SetViewport {
     abandoned: bool,
     strip: Strip,
     form: MoveForm,
-    /// Why what the user tried last on the strip can't be.
+    /// Why what the user tried last can't be.
     notice: Option<String>,
     /// The Shot's camera as a drag has it, shown until the project does.
     draft: Option<(ShotId, CameraPath)>,
-    /// The same of something in its Set.
-    arranged: Option<Arranged>,
+    /// The same of something in its Set, by how far it was dragged.
+    arranged: Option<(SetItemId, Move)>,
     /// Where the pointer was when its menu was opened.
     menu_at: Option<Pos2>,
     pub(crate) files: Files,
@@ -101,6 +102,13 @@ pub(crate) struct Outcome {
     /// A change of what is in the Set.
     pub(crate) arrange: Option<Command>,
     pub(crate) select: Option<Selection>,
+}
+
+impl Outcome {
+    /// Asks for `command` too, if it is one. There is never more than one at a time.
+    fn arranges(&mut self, command: Option<Command>) {
+        self.arrange = command.or(self.arrange.take());
+    }
 }
 
 impl SetViewport {
@@ -238,12 +246,10 @@ impl SetViewport {
         let format = project.primary_format;
         let (eye, view, seen) = self.looks(area, &camera, format);
         // A drag says in each frame anew how far it is here too.
-        self.arranged = self
-            .arranged
-            .take()
-            .filter(|arranged| Some(arranged.item) == item && !settled && !self.handles.are_held());
-        if let Some(arranged) = self.arranged {
-            arranged.show_in(&mut set);
+        self.arranged = (self.arranged)
+            .filter(|(of, _)| Some(*of) == item && !settled && !self.handles.are_held());
+        if let Some((by, kept)) = self.arranged.map(|(_, by)| by).zip(kept) {
+            kept.moved(by).show_in(&mut set);
         }
         let held = part.and_then(|part| set_parts::find(project, shot.id, part));
         let is_open = held.is_some_and(|held| held.is_open(shown.scope));
@@ -254,31 +260,29 @@ impl SetViewport {
         };
         let handled = self.directed(ui, (&response, seen), &view, (item, movable));
         let mut change = None;
-        if let Handled::Dragged(to) | Handled::Dropped(to) = handled {
+        if let Handled::Dragged(by) | Handled::Dropped(by) = handled {
             let is_dropped = matches!(handled, Handled::Dropped(_));
-            if let Movable::Camera(camera) = to {
-                change = filmed(&path, playhead, camera, is_dropped);
-            } else if let Some(kept) = kept {
-                let now = Arranged { to, ..kept };
+            if let Some(kept) = kept {
+                let now = kept.moved(by);
                 now.show_in(&mut set);
-                self.arranged = Some(now);
+                self.arranged = Some((kept.item, by));
                 if is_dropped {
-                    out.arrange = now.command(id, &kept.to);
+                    out.arranges(now.command(id, &kept.to));
                     self.notice = None;
                 }
+            } else if let Movable::Camera(camera) = by.of(Movable::Camera(camera)) {
+                change = filmed(&path, playhead, camera, is_dropped);
             }
         }
-        // The last picture is what the user sees as they do all this.
-        if handled == Handled::No && !self.abandoned && response.clicked() {
-            self.pick(&response, seen, shown, screen, &mut out);
-        }
-        self.take_dropped(ui, seen, shown, screen, &mut out);
+        let on = Pointed {
+            response: &response,
+            picture: seen,
+            shown,
+            screen,
+        };
+        let is_clicked = handled == Handled::No && !self.abandoned && response.clicked();
         let piece = kept.filter(|kept| is_open && matches!(kept.to, Movable::SetPiece(_)));
-        let asked = self.menu(&response, seen, shown, piece.is_some(), screen);
-        self.take(asked, shot.id, &mut out);
-        if let Some(put) = self.put.take() {
-            out.arrange = self.put_at_once(id, piece, put, &camera, screen);
-        }
+        self.arrange(ui, on, is_clicked, (piece, &camera), &mut out);
         let view_of = SetView {
             set: ResolvedSet {
                 camera: change.as_ref().map_or(path, |change| change.path.clone()),
@@ -291,7 +295,7 @@ impl SetViewport {
         };
         picture(ui, (area, seen), &view_of, screen, &self.files);
         if let (Some(held), Some(now), false) = (held, now, is_open) {
-            let asked = arrange::offers(ui, seen, &view, shown, held, now.to.place());
+            let asked = arrange::offers(ui, seen, &view, shown, held, now.to.position());
             self.take(asked, shot.id, &mut out);
         }
         if movable.is_some() {
@@ -370,7 +374,7 @@ impl SetViewport {
             self.set_scope(scope);
         }
         self.put = asked.put.or(self.put);
-        out.arrange = asked.command.or(out.arrange.take());
+        out.arranges(asked.command);
         let select = asked.select.map(|part| Selection::InSet { shot, part });
         out.select = select.or(out.select);
     }
@@ -412,13 +416,16 @@ impl SetViewport {
     ) -> Handled {
         let escaped = self.handles.are_held()
             && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
-        if escaped || movable.is_none() {
+        // It may be gone, or somebody else's now.
+        let is_lost = movable.is_none() || self.handles.of() != item;
+        let given_up = self.handles.are_held() && (escaped || is_lost);
+        if escaped || is_lost {
             self.handles = Handles::default();
         }
-        self.abandoned = (self.abandoned || escaped) && ui.input(|input| input.pointer.any_down());
+        self.abandoned = (self.abandoned || given_up) && ui.input(|input| input.pointer.any_down());
         // Without anything to hold that is in sight there are none.
         let movable =
-            movable.filter(|it| self.handles.are_held() || view.seen(it.place()).is_some());
+            movable.filter(|it| self.handles.are_held() || view.seen(it.position()).is_some());
         let handled = match movable {
             Some(held) => (self.handles).show(ui, (picture, seen), view, (item, &held), self.grip),
             None => Handled::No,

@@ -3,7 +3,7 @@
 //! is where things are added, hidden and removed.
 
 use egui::{
-    Align, Key, Label, Layout, Modifiers, Rect, Response, RichText, Role, Ui, WidgetInfo,
+    Align, Button, Key, Label, Layout, Modifiers, Rect, Response, RichText, Role, Ui, WidgetInfo,
     WidgetText,
 };
 use studio_core::api::Command;
@@ -18,7 +18,7 @@ use crate::naming::Renaming;
 use crate::reach;
 use crate::rows::row;
 use crate::selection::SetPart;
-use crate::set_parts::{self, Held, Thing};
+use crate::set_parts::{self, Held, Thing, kept};
 
 /// What the user wants of the list.
 #[derive(Debug, Default)]
@@ -71,7 +71,7 @@ type Size = [[f64; 3]; 2];
 pub(super) type Stand<'a> = dyn Fn(Size) -> [f64; 3] + 'a;
 
 /// On the ground where the world begins.
-pub(super) fn at_the_begin(size: Size) -> [f64; 3] {
+pub(super) fn at_the_origin(size: Size) -> [f64; 3] {
     [0.0, -size[0][1], 0.0]
 }
 
@@ -96,7 +96,7 @@ pub(super) fn placing(
         asset,
         name: None,
         transform: Transform {
-            position: millionths(stand(size)),
+            position: kept(stand(size)),
             ..Transform::default()
         },
     })
@@ -121,7 +121,7 @@ impl ItemList {
                     SetHolder::Scene(_) => "Add to the Location",
                     SetHolder::Shot(_) => "Add to this Shot",
                 };
-                ui.menu_button(text, |ui| add_menu(ui, shown, &at_the_begin, &mut out));
+                ui.menu_button(text, |ui| add_menu(ui, shown, &at_the_origin, &mut out));
                 if let Some(scene) = scene {
                     heading(ui, format!("In the Location of “{}”", scene.name));
                     let holder = SetHolder::Scene(scene.id);
@@ -250,7 +250,8 @@ impl ItemList {
                 hide(ui, shown, thing, None, out);
             }
             if let (true, Thing::SetPiece(_)) = (is_open, thing) {
-                put_buttons(ui, out);
+                let is_hidden = set_parts::is_hidden(shown.shot, thing.part());
+                put_buttons(ui, !is_hidden, out);
             }
             removes = is_open && ui.small_button("Remove").clicked();
         });
@@ -261,7 +262,7 @@ impl ItemList {
 /// A button, which a screen reader is told is `of` something where that can't be
 /// told from what is around it.
 fn button(ui: &mut Ui, text: &str, of: Option<&str>, is_enabled: bool) -> Response {
-    let button = ui.add_enabled(is_enabled, egui::Button::new(text).small());
+    let button = ui.add_enabled(is_enabled, Button::new(text).small());
     if let Some(of) = of {
         let label = format!("{text}: {of}");
         button.widget_info(|| WidgetInfo::labeled(Role::Button, is_enabled, label.clone()));
@@ -316,8 +317,8 @@ pub(super) fn instead_of_handles(ui: &mut Ui, shown: Shown<'_>, held: Held<'_>, 
     hide(ui, shown, held.thing, of, out);
 }
 
-/// Puts the selected Set Piece somewhere at once.
-pub(super) fn put_buttons(ui: &mut Ui, out: &mut Asked) {
+/// Puts the selected Set Piece somewhere at once, if it is to be seen.
+pub(super) fn put_buttons(ui: &mut Ui, is_seen: bool, out: &mut Asked) {
     for (put, text, about) in [
         (
             Put::OnTheFloor,
@@ -330,7 +331,9 @@ pub(super) fn put_buttons(ui: &mut Ui, out: &mut Asked) {
             "Where the camera is at the playhead, facing where it looks",
         ),
     ] {
-        if ui.small_button(text).on_hover_text(about).clicked() {
+        let button = ui.add_enabled(is_seen, Button::new(text).small());
+        let button = button.on_hover_text(about);
+        if button.on_disabled_hover_text("It is hidden here").clicked() {
             out.put = Some(put);
         }
     }
@@ -384,7 +387,7 @@ pub(super) fn add_menu(ui: &mut Ui, shown: Shown<'_>, stand: &Stand<'_>, out: &m
                     shape,
                     name: None,
                     transform: Transform {
-                        position: millionths(stand(SHAPE)),
+                        position: kept(stand(size_of(shape))),
                         ..Transform::default()
                     },
                 });
@@ -407,8 +410,9 @@ pub(super) fn add_menu(ui: &mut Ui, shown: Shown<'_>, stand: &Stand<'_>, out: &m
         let none = "Import a mesh or a splat first";
         menu.response.on_disabled_hover_text(none);
     });
-    for kind in new_lights(stand([[0.0; 3]; 2])) {
+    for (index, kind) in new_lights([0.0; 3]).into_iter().enumerate() {
         if ui.button(kind.name()).clicked() {
+            let kind = new_lights(stand([[0.0; 3]; 2]))[index];
             out.command = Some(Command::PlaceLight {
                 project,
                 holder,
@@ -424,7 +428,7 @@ pub(super) fn add_menu(ui: &mut Ui, shown: Shown<'_>, stand: &Stand<'_>, out: &m
     let free = scene.filter(|scene| {
         holder == SetHolder::Scene(scene.id) && scene.location.environment.is_none()
     });
-    let environment = ui.add_enabled(free.is_some(), egui::Button::new("Environment"));
+    let environment = ui.add_enabled(free.is_some(), Button::new("Environment"));
     let why_not = match holder {
         SetHolder::Scene(_) => "The Location has one",
         SetHolder::Shot(_) => "Only a Location has one, for all its Shots",
@@ -445,36 +449,35 @@ pub(super) fn add_menu(ui: &mut Ui, shown: Shown<'_>, stand: &Stand<'_>, out: &m
     environment.on_disabled_hover_text(why_not);
 }
 
-/// Within which every simple shape but the floor is. All are made to stand on the
-/// ground.
-const SHAPE: Size = [[-0.5, 0.0, -0.5], [0.5, 1.75, 0.5]];
-
-fn millionths(numbers: [f64; 3]) -> [Millionths; 3] {
-    let most = Millionths::MAX.value();
-    let number = |number: f64| Millionths::new(number.clamp(-most, most));
-    numbers.map(|it| number(it).unwrap_or(Millionths::ZERO))
+/// The box of a simple shape.
+fn size_of(shape: SimpleShape) -> Size {
+    let [across, height, deep] = shape.size();
+    [
+        [-across / 2.0, 0.0, -deep / 2.0],
+        [across / 2.0, height, deep / 2.0],
+    ]
 }
 
 /// Towards where these angles say, or else down.
-fn aimed(angles: [f64; 2]) -> [Millionths; 3] {
-    set_parts::direction(angles).unwrap_or(millionths([0.0, -1.0, 0.0]))
+fn towards(angles: [f64; 2]) -> [Millionths; 3] {
+    set_parts::direction(angles).unwrap_or(kept([0.0, -1.0, 0.0]))
 }
 
 /// Lights as they are at first: before and above who stands `at` somewhere.
 fn new_lights(at: [f64; 3]) -> [LightKind; 3] {
-    let above = |by: [f64; 3]| millionths([0, 1, 2].map(|i| at[i] + by[i]));
+    let above = |by: [f64; 3]| kept([0, 1, 2].map(|i| at[i] + by[i]));
     [
         LightKind::Point {
             position: above([1.0, 2.2, 1.5]),
         },
         LightKind::Spot {
             position: above([1.0, 3.0, 2.0]),
-            direction: aimed([25.0, -45.0]),
+            direction: towards([25.0, -45.0]),
             inner: Millionths::whole(20),
             outer: Millionths::whole(35),
         },
         LightKind::Directional {
-            direction: aimed([30.0, -50.0]),
+            direction: towards([30.0, -50.0]),
         },
     ]
 }

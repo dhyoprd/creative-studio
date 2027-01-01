@@ -221,8 +221,8 @@ pub(crate) fn after(matrix: &Matrix, other: &Matrix) -> Matrix {
     other.map(|column| apply(matrix, column))
 }
 
-/// What takes back where `matrix` takes a point, if that is a place alone: a turn,
-/// a scale and a way. `None` if it makes everything flat.
+/// What takes back where `matrix` takes a point, if that is a transform alone: a
+/// turn, a scale and a way. `None` if it makes everything flat.
 pub(crate) fn inverse(matrix: &Matrix) -> Option<Matrix> {
     let [x, y, z, way] = matrix.map(|[x, y, z, _]| [x, y, z]);
     let size = dot(cross(x, y), z);

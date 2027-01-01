@@ -4,12 +4,12 @@
 
 mod common;
 
-use common::pier::{LAMP, LOCATION, Pier, millionths, open};
-use egui::{Key, Pos2, vec2};
+use common::pier::{CRATE, LAMP, LOCATION, Pier, millionths, open};
+use egui::{Key, Pos2, pos2, vec2};
 use studio_core::api::Command;
 use studio_core::{
     Camera, CameraKey, Color, LightKind, LightSettings, Millionths, Rational, SetHolder, SetPiece,
-    SimpleShape, Transform,
+    SetPieceChange, SimpleShape, Transform,
 };
 use studio_render::{Orbit, View};
 
@@ -18,7 +18,8 @@ const LENS: &str = "What the camera of Arrival films";
 /// On the top of the crate, which is a metre to each side and stands where the world
 /// begins. Nothing is before it in the view from outside, as it is at first.
 const TOP: [f64; 3] = [0.1, 1.0, 0.1];
-const CRATE_IN_VIEW: &str = "Set Piece position x";
+/// What the Inspector has of a Set Piece that is selected.
+const PIECE_SELECTED: &str = "Set Piece position x";
 
 impl Pier {
     /// Where the view from outside, as it is at first, shows `point`.
@@ -95,7 +96,7 @@ impl Pier {
     }
 }
 
-fn is_near(found: [Millionths; 3], wanted: [f64; 3], most: f64) {
+fn assert_near(found: [Millionths; 3], wanted: [f64; 3], most: f64) {
     let pairs = found.iter().zip(wanted);
     let is_near = pairs
         .into_iter()
@@ -107,9 +108,9 @@ fn is_near(found: [Millionths; 3], wanted: [f64; 3], most: f64) {
 fn a_click_selects_the_nearest_and_beside_everything_nothing() {
     let mut pier = open();
     pier.click_on(TOP);
-    assert!(pier.ui.has(CRATE_IN_VIEW));
+    assert!(pier.ui.has(PIECE_SELECTED));
     pier.click_on([1.0, 2.0, 1.0]);
-    assert!(!pier.ui.has(CRATE_IN_VIEW));
+    assert!(!pier.ui.has(PIECE_SELECTED));
     assert!(pier.ui.has("Light brightness"));
 
     let corner = pier.ui.rect(OUTSIDE).right_top() + vec2(-20.0, 20.0);
@@ -129,13 +130,13 @@ fn a_click_selects_the_nearest_and_beside_everything_nothing() {
     // While something else is selected, a click on it does the same.
     pier.click_on(TOP);
     pier.ui.click_at(at);
-    assert!(!pier.ui.has(CRATE_IN_VIEW));
+    assert!(!pier.ui.has(PIECE_SELECTED));
 
     // Through the lens, the crate is in the middle.
     pier.ui.click("Lens");
     let middle = pier.ui.rect(LENS).center();
     pier.ui.click_at(middle);
-    assert!(pier.ui.has(CRATE_IN_VIEW));
+    assert!(pier.ui.has(PIECE_SELECTED));
     // Nothing looked at changes the project.
     assert_eq!(pier.own(), []);
 
@@ -171,7 +172,7 @@ fn a_drag_moves_a_set_piece_in_one_undo_step() {
             ..Transform::default()
         }
     );
-    assert!(pier.ui.has(CRATE_IN_VIEW), "it is still selected");
+    assert!(pier.ui.has(PIECE_SELECTED), "it is still selected");
     pier.undo();
     assert_eq!(pier.crate_at(), millionths([0.0; 3]));
     assert_eq!(pier.set(pier.arrival).items.set_pieces, []);
@@ -208,7 +209,7 @@ fn a_set_piece_is_turned_and_scaled_by_its_handles() {
     pier.hold(from, to);
     pier.let_go(to);
     let scaled = pier.location().items.set_pieces[0].transform;
-    is_near(scaled.scale, [1.5; 3], 0.01);
+    assert_near(scaled.scale, [1.5; 3], 0.01);
     assert_eq!(scaled.rotation, turned.rotation);
     pier.undo();
     pier.undo();
@@ -306,8 +307,8 @@ fn an_asset_stands_where_it_is_let_go() {
     let [on_top] = &pier.own()[..] else {
         panic!("it has {:?}", pier.own());
     };
-    is_near(on_top.transform.position, TOP, 0.02);
-    assert!(pier.ui.is_enabled("Set Piece position x"), "it is selected");
+    assert_near(on_top.transform.position, TOP, 0.02);
+    assert!(pier.ui.is_enabled(PIECE_SELECTED), "it is selected");
 
     // Beside everything it stands on the ground, and for whom the switch says.
     pier.ui.click(LOCATION);
@@ -315,7 +316,7 @@ fn an_asset_stands_where_it_is_let_go() {
     let at = pier.shows(aside);
     pier.ui.drag_between(asset, at);
     let pieces = pier.location().items.set_pieces;
-    is_near(pieces[1].transform.position, aside, 0.05);
+    assert_near(pieces[1].transform.position, aside, 0.05);
     assert_eq!(pieces[1].transform.position[1], Millionths::ZERO);
     assert_eq!(pier.own().len(), 1);
     pier.undo();
@@ -363,13 +364,118 @@ fn a_set_piece_is_dropped_to_the_floor_and_placed_at_the_camera() {
     pier.ui.click("Place at the camera");
     let placed = pier.own()[0].transform;
     assert_eq!(placed.position, camera.position);
-    let [x, y, z, w] = placed.rotation.map(Millionths::value);
-    let front = [
-        2.0 * (x * z + y * w),
-        2.0 * (y * z - x * w),
-        1.0 - 2.0 * (x * x + y * y),
-    ];
-    is_near(millionths(front), [1.0, 0.0, 0.0], 1e-5);
+    let turned = Camera {
+        rotation: placed.rotation,
+        ..Camera::default()
+    };
+    let [_, _, front] = turned.axes();
+    assert_near(millionths(front), [1.0, 0.0, 0.0], 1e-5);
+
+    // What is hidden here isn't there to be put anywhere.
+    pier.ui.click(LOCATION);
+    pier.ui.click(CRATE);
+    assert!(pier.ui.is_enabled("Drop to the floor"));
+    pier.ui.click("Hide here");
+    assert!(!pier.ui.is_enabled("Drop to the floor"));
+}
+
+/// What somebody else does to it meanwhile stays, and if it is gone, so is the drag.
+#[test]
+fn a_drag_changes_only_what_it_drags() {
+    let mut pier = open();
+    pier.click_on(TOP);
+    pier.ui.click("Change for all Shots: Crate");
+    let start = pier.shows([0.0; 3]);
+    let end = start + vec2(50.0, -40.0);
+    pier.hold(start, end);
+    let scale = millionths([2.0, 1.0, 1.0]);
+    let change = SetPieceChange {
+        scale: Some(scale),
+        ..SetPieceChange::default()
+    };
+    let update = Command::UpdateSetPiece {
+        project: pier.project,
+        item: pier.crate_,
+        change,
+    };
+    pier.ui.root.send(update).unwrap();
+    pier.ui.harness.run_ok();
+    pier.let_go(end);
+    let crate_ = pier.location().items.set_pieces[0].transform;
+    assert_eq!(crate_.scale, scale);
+    assert_ne!(crate_.position, millionths([0.0; 3]));
+    pier.undo();
+    assert_eq!(pier.crate_at(), millionths([0.0; 3]));
+
+    pier.hold(start, end);
+    let remove = Command::RemoveSetItem {
+        project: pier.project,
+        item: pier.crate_,
+    };
+    pier.ui.root.send(remove).unwrap();
+    pier.ui.settle();
+    pier.ui.harness.hover_at(start);
+    pier.ui.harness.run_ok();
+    pier.let_go(start);
+    assert!(!pier.ui.is_enabled("Reset view"), "nor was the view turned");
+}
+
+/// A level camera sees the ground up to the middle of its picture. Dragged over the
+/// ground and past that, a Set Piece stays where it was last, still held.
+#[test]
+fn a_drag_past_the_horizon_is_still_one() {
+    let mut pier = open();
+    let key = CameraKey {
+        time: Rational::ZERO,
+        camera: Camera {
+            position: millionths([0.0, 1.0, 4.0]),
+            rotation: millionths([0.0, 0.0, 0.0, 1.0]),
+            ..Camera::default()
+        },
+    };
+    let set = Command::SetCamera {
+        project: pier.project,
+        shot: pier.arrival,
+        keys: Some(vec![key]),
+    };
+    pier.ui.root.apply(set).unwrap();
+    pier.ui.click("Lens");
+    pier.ui.click(CRATE);
+    pier.ui.click("Change for all Shots");
+    let format = pier.now().primary_format;
+    let area = pier.ui.rect(LENS);
+    let height = area
+        .height()
+        .min(area.width() * format.height() as f32 / format.width() as f32);
+    let width = height * format.width() as f32 / format.height() as f32;
+    let [x, y] = View::through(&key.camera, format).seen([0.0; 3]).unwrap();
+    let middle = area.center() + vec2(x as f32 * width, -y as f32 * height) / 2.0;
+    // The square that moves it over the ground is halfway along both arrows, which
+    // are 75 points long where they are seen from aside.
+    let metre = {
+        let [x, _] = View::through(&key.camera, format)
+            .seen([1.0, 0.0, 0.0])
+            .unwrap();
+        x * f64::from(width) / 2.0
+    };
+    let half = 37.5 / metre;
+    let [x, y] = (View::through(&key.camera, format).seen([half, 0.0, half])).unwrap();
+    let square = area.center() + vec2(x as f32 * width, -y as f32 * height) / 2.0;
+    let before = pier.revision();
+    let sky = pos2(middle.x, area.center().y - 40.0);
+    pier.hold(square, square + vec2(10.0, 5.0));
+    pier.ui.harness.hover_at(sky);
+    pier.ui.harness.run_ok();
+    pier.ui.settle();
+    assert_eq!(pier.revision(), before, "it is still held");
+    pier.press(Key::Escape);
+    pier.let_go(sky);
+    assert_eq!(pier.revision(), before);
+
+    pier.hold(square, square + vec2(10.0, 5.0));
+    pier.let_go(square + vec2(10.0, 5.0));
+    let [x, y, z] = pier.crate_at().map(Millionths::value);
+    assert!(x > 0.01 && y == 0.0 && z > 0.01, "{x}, {y}, {z}");
 }
 
 #[test]
@@ -382,7 +488,7 @@ fn the_menu_of_the_view_adds_where_it_was_opened() {
     let [cylinder] = &pier.own()[..] else {
         panic!("it has {:?}", pier.own());
     };
-    is_near(cylinder.transform.position, TOP, 0.02);
+    assert_near(cylinder.transform.position, TOP, 0.02);
 
     pier.ui.click(LOCATION);
     let aside = pier.shows([-2.0, 0.0, 1.0]);
@@ -395,5 +501,5 @@ fn the_menu_of_the_view_adds_where_it_was_opened() {
     let LightKind::Spot { position, .. } = light else {
         panic!("it is {light:?}");
     };
-    is_near(position, [-1.0, 3.0, 3.0], 0.05);
+    assert_near(position, [-1.0, 3.0, 3.0], 0.05);
 }

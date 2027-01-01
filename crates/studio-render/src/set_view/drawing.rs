@@ -4,7 +4,7 @@
 use studio_core::{Camera, CameraKey, CameraPath, Color, Format, Light, LightKind, Rational};
 
 use super::DrawState;
-use super::pick::light_place;
+use super::pick::light_position;
 use crate::view::{Matrix, View, along, apply, cross, unit, values};
 
 /// Colours in linear light.
@@ -243,7 +243,7 @@ impl Drawing {
             true => SELECTED,
             false => of_light(light.settings.color),
         };
-        let position = light_place(&light.settings.kind);
+        let position = light_position(&light.settings.kind);
         match light.settings.kind {
             LightKind::Point { .. } => {
                 self.rays(position, 0.015 * view.distance(position), colour);

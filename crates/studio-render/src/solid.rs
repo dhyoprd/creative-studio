@@ -96,6 +96,15 @@ impl Solid {
         self.bounds
     }
 
+    /// Three for each triangle, among all corners of its surfaces in their order.
+    pub fn indices(&self) -> &[u32] {
+        &self.indices
+    }
+
+    pub fn is_two_sided(&self) -> bool {
+        self.is_two_sided
+    }
+
     pub fn corners(&self) -> impl Iterator<Item = [f64; 3]> {
         self.corners.iter().map(|corner| corner.map(f64::from))
     }
@@ -130,29 +139,24 @@ impl Solid {
     }
 }
 
-/// The highest point of a triangle over the rectangle from `from` to `to`, seen from
-/// above, that is no higher than `most`.
-pub(crate) fn highest(
-    triangle: [[f64; 3]; 3],
-    [from, to]: [[f64; 2]; 2],
-    most: f64,
-) -> Option<f64> {
+/// How low and how high a triangle is over `area`, seen from above: its corners one
+/// after the other, with what is inside always on the same side. `None` if it is
+/// nowhere over it.
+pub(crate) fn heights_over(triangle: [[f64; 3]; 3], area: &[[f64; 2]]) -> Option<[f64; 2]> {
+    /// So that what is as thin as a line still has something over it.
+    const EDGE: f64 = 1e-9;
     let mut corners = triangle.to_vec();
-    for (axis, limit, sign) in [
-        (0, from[0], 1.0),
-        (0, -to[0], -1.0),
-        (2, from[1], 1.0),
-        (2, -to[1], -1.0),
-        (1, -most, -1.0),
-    ] {
-        // How far inside of the limit.
-        let inside = |corner: &[f64; 3]| corner[axis] * sign - limit;
-        if corners.iter().all(|corner| inside(corner) < 0.0) {
-            return None;
-        }
-        if corners.iter().all(|corner| inside(corner) >= 0.0) {
+    for (at, from) in area.iter().enumerate() {
+        let to = area[(at + 1) % area.len()];
+        let along = [to[0] - from[0], to[1] - from[1]];
+        let length = along[0].hypot(along[1]);
+        if length == 0.0 {
             continue;
         }
+        // How far inside of this side.
+        let inside = |[x, _, z]: &[f64; 3]| {
+            (along[0] * (z - from[1]) - along[1] * (x - from[0])) / length + EDGE
+        };
         let mut kept = Vec::with_capacity(corners.len() + 1);
         for (at, corner) in corners.iter().enumerate() {
             let next = &corners[(at + 1) % corners.len()];
@@ -167,7 +171,34 @@ pub(crate) fn highest(
         }
         corners = kept;
     }
-    corners.into_iter().map(|corner| corner[1]).reduce(f64::max)
+    let heights = || corners.iter().map(|corner| corner[1]);
+    Some([heights().reduce(f64::min)?, heights().reduce(f64::max)?])
+}
+
+/// What `points` are all within, seen from above, as [`heights_over`] takes it.
+pub(crate) fn outline(mut points: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+    points.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    points.dedup();
+    let turns = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| {
+        (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    };
+    let half = |points: &mut dyn Iterator<Item = [f64; 2]>| {
+        let mut side: Vec<[f64; 2]> = Vec::new();
+        for point in points {
+            while let [.., a, b] = side[..]
+                && turns(a, b, point) <= 0.0
+            {
+                side.pop();
+            }
+            side.push(point);
+        }
+        // The other half begins with it.
+        side.pop();
+        side
+    };
+    let mut around = half(&mut points.iter().copied());
+    around.extend(half(&mut points.iter().rev().copied()));
+    around
 }
 
 #[cfg(test)]
@@ -210,18 +241,37 @@ mod tests {
     }
 
     #[test]
-    fn the_highest_point_is_that_within_the_rectangle() {
+    fn heights_are_those_over_the_area() {
         // It rises from 0 at x = 0 to 4 at x = 4.
         let slope = [[0.0, 0.0, -9.0], [0.0, 0.0, 9.0], [4.0, 4.0, 0.0]];
-        let above = |from, to, most| highest(slope, [[from, -0.5], [to, 0.5]], most);
-        let is = |found: Option<f64>, wanted: f64| {
-            assert!((found.unwrap() - wanted).abs() < 1e-9, "{found:?}");
+        let over = |from: f64, to: f64| {
+            let corners = [[from, -0.5], [to, -0.5], [to, 0.5], [from, 0.5]];
+            heights_over(slope, &outline(corners.to_vec()))
         };
-        is(above(1.0, 2.0, 9.0), 2.0);
-        is(above(1.0, 2.0, 1.5), 1.5);
-        assert_eq!(above(1.0, 2.0, 0.5), None);
-        assert_eq!(above(-2.0, -1.0, 9.0), None);
-        // It lies all around the rectangle, without a corner in it.
-        assert_eq!(highest(FLAT, [[0.5, 0.5], [0.6, 0.6]], 9.0), Some(1.0));
+        let [low, high] = over(1.0, 2.0).unwrap();
+        assert!((low - 1.0).abs() < 1e-6 && (high - 2.0).abs() < 1e-6);
+        assert_eq!(over(-2.0, -1.0), None);
+        // It lies all around the area, without a corner in it.
+        let small = [[0.5, 0.5], [0.6, 0.5], [0.6, 0.6]];
+        assert_eq!(heights_over(FLAT, &small), Some([1.0, 1.0]));
+        // Something flat that stands upright is as thin as a line from above.
+        let line = outline(vec![[0.5, 0.5], [1.0, 1.0], [0.7, 0.7]]);
+        assert_eq!(line.len(), 2);
+        assert_eq!(heights_over(FLAT, &line), Some([1.0, 1.0]));
+    }
+
+    #[test]
+    fn an_outline_has_the_outer_corners_alone() {
+        let points = [
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [2.0, 0.0],
+            [1.0, 0.5],
+            [2.0, 2.0],
+            [0.0, 2.0],
+            [0.0, 0.0],
+        ];
+        let around = outline(points.to_vec());
+        assert_eq!(around, [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]]);
     }
 }

@@ -168,22 +168,15 @@ impl MeshUploader {
         let size = count(|surface| surface.vertices.len()) * VERTEX;
         let vertices = buffer(size, wgpu::BufferUsages::VERTEX)?;
         strips.fill(&vertices, all.map(vertex_bytes));
-        let mut first = 0;
-        let moved = surfaces.iter().flat_map(|surface| {
-            let before = first;
-            first += surface.vertices.len() as u32;
-            surface
-                .indices
-                .iter()
-                .map(move |index| (before + index).to_le_bytes())
-        });
+        let solid = Solid::new(surfaces, look.is_two_sided);
         let indices = buffer(corners * 4, wgpu::BufferUsages::INDEX)?;
-        strips.fill(&indices, moved);
+        let of_solid = solid.indices().iter().map(|index| index.to_le_bytes());
+        strips.fill(&indices, of_solid);
         Ok(Part {
             vertices,
             indices,
             corners: corners as u32,
-            solid: Solid::new(surfaces, look.is_two_sided),
+            solid,
             look,
         })
     }

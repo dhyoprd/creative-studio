@@ -11,7 +11,7 @@
 
 use egui::{Mesh, Pos2, Rect, Response, Ui, epaint::Vertex};
 use studio_core::{Camera, CameraAngles, LightKind, Millionths, SetItemId};
-use studio_render::{View, light_place};
+use studio_render::{View, light_position};
 use transform_gizmo::math::Transform;
 use transform_gizmo::{
     EnumSet, Gizmo, GizmoConfig, GizmoInteraction, GizmoMode, GizmoOrientation, GizmoResult,
@@ -28,6 +28,13 @@ pub(super) enum Movable {
     Light(LightKind),
 }
 
+/// How far a drag has taken something.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Move {
+    from: Movable,
+    to: Movable,
+}
+
 /// What the handles of a Set Piece do to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum Grip {
@@ -35,6 +42,9 @@ pub(super) enum Grip {
     Move,
     Scale,
 }
+
+/// The least that a side is scaled to by a handle.
+const LEAST_SCALE: f64 = 1e-3;
 
 /// What the pointer does with the handles.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -44,9 +54,9 @@ pub(super) enum Handled {
     /// It is over one.
     Over,
     /// It has taken what they hold here, and holds on.
-    Dragged(Movable),
+    Dragged(Move),
     /// It has let go of it here.
-    Dropped(Movable),
+    Dropped(Move),
 }
 
 /// The handles, and the drag of one.
@@ -64,12 +74,17 @@ pub(super) struct Handles {
 struct Drag {
     /// Where it is, as finely as the pointer says.
     now: Transform,
-    held: Movable,
+    by: Move,
     /// Whether the pointer has moved since it took hold.
     moved: bool,
 }
 
 impl Handles {
+    /// Whose they are, if not the camera's.
+    pub(super) fn of(&self) -> Option<SetItemId> {
+        self.of
+    }
+
     /// Follows the pointer over `area` of `picture`, which shows `view`, at the
     /// handles of `held`, which is the item `of` or else the camera.
     pub(super) fn show(
@@ -118,21 +133,26 @@ impl Handles {
             (Some(how), drag) => {
                 let mut drag = drag.unwrap_or(Drag {
                     now,
-                    held: *held,
+                    by: Move {
+                        from: *held,
+                        to: *held,
+                    },
                     moved: false,
                 });
                 drag.now = now;
                 drag.moved |= delta != egui::Vec2::ZERO && !pressed;
                 if drag.moved {
-                    drag.held = drag.held.put(how, &now);
+                    drag.by.to = drag.by.to.put(how, &now);
                 }
                 self.drag = Some(drag);
-                Handled::Dragged(drag.held)
+                Handled::Dragged(drag.by)
             }
+            // Where the pointer is now says nothing of where it is to be.
+            (None, Some(drag)) if is_held => Handled::Dragged(drag.by),
             (None, Some(drag)) => {
                 self.drag = None;
                 match drag.moved {
-                    true => Handled::Dropped(drag.held),
+                    true => Handled::Dropped(drag.by),
                     false => Handled::Over,
                 }
             }
@@ -194,13 +214,46 @@ fn config(
     }
 }
 
+impl Move {
+    /// `now` with what the drag has changed, and everything else as it is now:
+    /// somebody else may have changed that meanwhile.
+    pub(super) fn of(&self, now: Movable) -> Movable {
+        match (self.from, self.to, now) {
+            (Movable::SetPiece(from), Movable::SetPiece(to), Movable::SetPiece(mut now)) => {
+                changed(&mut now.position, from.position, to.position);
+                changed(&mut now.rotation, from.rotation, to.rotation);
+                changed(&mut now.scale, from.scale, to.scale);
+                Movable::SetPiece(now)
+            }
+            (Movable::Light(from), Movable::Light(to), Movable::Light(mut now)) => {
+                let positions = from.position().zip(to.position());
+                if let Some((position, (from, to))) = now.position_mut().zip(positions) {
+                    changed(position, from, to);
+                }
+                let directions = from.direction().zip(to.direction());
+                if let Some((direction, (from, to))) = now.direction_mut().zip(directions) {
+                    changed(direction, from, to);
+                }
+                Movable::Light(now)
+            }
+            _ => self.to,
+        }
+    }
+}
+
+fn changed<T: PartialEq>(now: &mut T, from: T, to: T) {
+    if from != to {
+        *now = to;
+    }
+}
+
 impl Movable {
     /// Where its handles are.
-    pub(super) fn place(&self) -> [f64; 3] {
+    pub(super) fn position(&self) -> [f64; 3] {
         match self {
             Movable::Camera(camera) => camera.position.map(Millionths::value),
             Movable::SetPiece(transform) => transform.position.map(Millionths::value),
-            Movable::Light(kind) => light_place(kind),
+            Movable::Light(kind) => light_position(kind),
         }
     }
 
@@ -227,10 +280,10 @@ impl Movable {
             Movable::SetPiece(transform) => {
                 (transform.scale.map(Millionths::value), transform.rotation)
             }
-            Movable::Light(kind) => ([1.0; 3], aimed(kind)),
+            Movable::Light(kind) => ([1.0; 3], rotation_of(kind)),
         };
         let rotation = rotation.map(Millionths::value);
-        Transform::from_scale_rotation_translation(scale, rotation, self.place())
+        Transform::from_scale_rotation_translation(scale, rotation, self.position())
     }
 
     /// The same where `how` has taken it, with everything else as it was: moved,
@@ -248,15 +301,9 @@ impl Movable {
             ),
             Movable::Light(kind) => {
                 if let GizmoResult::Rotation { .. } = how {
-                    aim(kind, to.rotation.into());
+                    shine_along(kind, to.rotation.into());
                 }
-                let position = match kind {
-                    LightKind::Point { position } | LightKind::Spot { position, .. } => {
-                        Some(position)
-                    }
-                    LightKind::Directional { .. } => None,
-                };
-                (position, None, None)
+                (kind.position_mut(), None, None)
             }
         };
         match how {
@@ -265,13 +312,17 @@ impl Movable {
                 set(rotation, to.rotation.into());
             }
             GizmoResult::Scale { .. } => {
-                // Scaled to nothing it could never be scaled back.
-                let least = Millionths::from_millionths(1_000).map_or(1e-3, Millionths::value);
                 let sides: [f64; 3] = to.scale.into();
-                set(
-                    scale,
-                    sides.map(|side| side.abs().max(least).copysign(side)),
-                );
+                let sides = scale.as_ref().map(|now| {
+                    [0, 1, 2].map(|i| match now[i].value() {
+                        now if (now - sides[i]).abs() < 1e-9 => now,
+                        // Scaled to nothing it could never be scaled back.
+                        _ => sides[i].abs().max(LEAST_SCALE).copysign(sides[i]),
+                    })
+                });
+                if let Some(sides) = sides {
+                    set(scale, sides);
+                }
             }
         }
         self
@@ -279,20 +330,14 @@ impl Movable {
 }
 
 fn set<const N: usize>(numbers: Option<&mut [Millionths; N]>, to: [f64; N]) {
-    let most = Millionths::MAX.value();
-    for (is, to) in numbers.into_iter().flatten().zip(to) {
-        *is = Millionths::new(to.clamp(-most, most)).unwrap_or(*is);
+    if let Some(numbers) = numbers {
+        *numbers = set_parts::kept(to);
     }
 }
 
 /// How a camera is turned that looks where a light shines.
-fn aimed(kind: &LightKind) -> [Millionths; 4] {
-    let [turn, tilt] = match kind {
-        LightKind::Point { .. } => [0.0; 2],
-        LightKind::Spot { direction, .. } | LightKind::Directional { direction } => {
-            set_parts::aim(*direction)
-        }
-    };
+fn rotation_of(kind: &LightKind) -> [Millionths; 4] {
+    let [turn, tilt] = kind.direction().map_or([0.0; 2], set_parts::aim);
     CameraAngles {
         pan: -turn,
         tilt,
@@ -302,15 +347,11 @@ fn aimed(kind: &LightKind) -> [Millionths; 4] {
 }
 
 /// Lets a light shine where a camera looks that is turned so.
-fn aim(kind: &mut LightKind, [x, y, z, w]: [f64; 4]) {
-    let back = [
-        2.0 * (x * z + y * w),
-        2.0 * (y * z - x * w),
-        1.0 - 2.0 * (x * x + y * y),
-    ];
-    let direction = match kind {
-        LightKind::Point { .. } => None,
-        LightKind::Spot { direction, .. } | LightKind::Directional { direction } => Some(direction),
+fn shine_along(kind: &mut LightKind, rotation: [f64; 4]) {
+    let camera = Camera {
+        rotation: set_parts::kept(rotation),
+        ..Camera::default()
     };
-    set(direction, back.map(|part| -part));
+    let [_, _, back] = camera.axes();
+    set(kind.direction_mut(), back.map(|part| -part));
 }

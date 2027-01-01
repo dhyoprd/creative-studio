@@ -16,6 +16,6 @@ mod view;
 pub use compositor::Compositor;
 pub use preview::{Ring, TextureRegistry};
 pub use renderer::{RenderError, Renderer, SharedDevice, shared_device, shared_device_for};
-pub use set_view::{DrawState, Eye, SetRenderer, SetView, Target, light_place};
+pub use set_view::{DrawState, Eye, SetRenderer, SetView, Target, light_position};
 pub use three_d::{Gaussian, Mesh, Splat, Surface, ThreeD, Vertex};
 pub use view::{Matrix, Orbit, View};
