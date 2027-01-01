@@ -26,3 +26,6 @@ crates/studio-3d/tests/fixtures/make.py text eol=lf diff merge
 # A project knows a shape that it has by the hash of its bytes.
 crates/studio-3d/shapes/*.glb binary
 crates/studio-3d/shapes/make.py text eol=lf diff merge
+
+# A project as M5 left it, whose blobs are named by the hash of their bytes.
+crates/studio-app/tests/fixtures/m5_project/** binary

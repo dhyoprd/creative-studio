@@ -13,6 +13,7 @@ use crate::cloning::VoiceClone;
 use crate::cue::{Cue, CueId};
 use crate::error::Error;
 use crate::routing::RoutingPolicy;
+use crate::sets::{SetItemId, SetItems};
 use crate::storyboard::{SceneId, ShotId, Storyboard};
 use crate::take::TakeId;
 use crate::timeline::{ClipId, Timeline, TrackId};
@@ -286,6 +287,7 @@ pub(crate) struct NextIds {
     pub(crate) clip: ClipId,
     pub(crate) character: CharacterId,
     pub(crate) voice: VoiceId,
+    pub(crate) set_item: SetItemId,
 }
 
 impl NextIds {
@@ -300,7 +302,15 @@ impl NextIds {
         clip: ClipId(1),
         character: CharacterId(1),
         voice: VoiceId(1),
+        set_item: SetItemId(1),
     };
+
+    /// Hands out the next id of what a Location or a Set holds.
+    pub(crate) fn set_item(&mut self) -> SetItemId {
+        let id = self.set_item;
+        self.set_item = SetItemId(id.0 + 1);
+        id
+    }
 
     /// Hands out the next Scene id.
     pub(crate) fn scene(&mut self) -> SceneId {
@@ -396,7 +406,15 @@ impl NextIds {
             .map(|c| c.id.0)
             .fold(self.character.0, past);
         let voices = project.voices.iter().map(|voice| voice.id.0);
+        let locations = storyboard.scenes.iter().map(|scene| &scene.location.items);
+        let held = locations.chain(storyboard.shots().map(|shot| &shot.set.items));
+        // One that is only hidden was there once.
+        let hidden = storyboard
+            .shots()
+            .flat_map(|shot| shot.set.hidden.iter().copied());
+        let set_items = held.flat_map(SetItems::ids).chain(hidden);
         NextIds {
+            set_item: SetItemId(set_items.map(|item| item.0).fold(self.set_item.0, past)),
             scene: SceneId(scene),
             shot: ShotId(shot),
             cue: CueId(cue),
@@ -452,6 +470,7 @@ mod tests {
             Shot::new(ShotId(1), "a".into()),
             Shot::new(ShotId(2), "b".into()),
         ];
+        scene.shots[1].set.hidden.insert(SetItemId(11));
         let mut narration = Cue::new(CueId(4), "Narration".into());
         narration.takes = vec![Take {
             id: TakeId(8),
@@ -524,6 +543,7 @@ mod tests {
             track: TrackId(9),
             clip: ClipId(2),
             character: CharacterId(5),
+            set_item: SetItemId(13),
         };
 
         assert_eq!(
@@ -538,6 +558,7 @@ mod tests {
                 track: TrackId(5),
                 clip: ClipId(7),
                 character: CharacterId(4),
+                set_item: SetItemId(12),
             }
         );
         assert_eq!(

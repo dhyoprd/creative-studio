@@ -32,6 +32,7 @@ use crate::owner::Owner;
 use crate::pricing::Estimate;
 use crate::providers::{EndpointId, ProviderId};
 use crate::routing::RoutingPolicy;
+use crate::sets::SetItemId;
 use crate::storyboard::{Scene, SceneId, Shot, ShotId, Storyboard};
 use crate::take::{Take, TakeId, TakeOutput};
 use crate::time::Rational;
@@ -339,6 +340,10 @@ const MIGRATIONS: &[&str] = &[
     // 29: what makes 3D media upright and as large as it is, in its serde form.
     // NULL for what needs nothing.
     "ALTER TABLE asset ADD COLUMN correction TEXT;",
+    // 30: what each Scene's Location holds, in its serde form, which was
+    // nothing. The ids in it and in the Sets of Shots are of one kind.
+    "ALTER TABLE scene ADD COLUMN location TEXT NOT NULL DEFAULT '{}';
+     ALTER TABLE project ADD COLUMN next_set_item INTEGER NOT NULL DEFAULT 1;",
 ];
 
 /// The columns [`Bundle::job_record`] reads, in its order.
@@ -514,13 +519,14 @@ impl Bundle {
             next_cue,
             next_voice,
             clones,
+            next_set_item,
         ) = self
             .conn
             .query_row(
                 "SELECT name, script, edit_rate_num, edit_rate_den,
                         format_width, format_height, revision, next_scene, next_shot,
                         next_asset, next_take, next_track, next_clip, routing_policy, next_character,
-                        next_cue, next_voice, clones
+                        next_cue, next_voice, clones, next_set_item
                  FROM project WHERE id = 1",
                 [],
                 |row| {
@@ -543,6 +549,7 @@ impl Bundle {
                         unsigned(row, 15)?,
                         unsigned(row, 16)?,
                         row.get::<_, String>(17)?,
+                        unsigned(row, 18)?,
                     ))
                 },
             )
@@ -571,6 +578,8 @@ impl Bundle {
             routing_policy: serde_json::from_str(&routing_policy)
                 .map_err(|error| self.damaged(format!("its Routing Policy is damaged: {error}")))?,
         };
+        (project.check_sets())
+            .map_err(|error| self.damaged(format!("one of its Sets is damaged: {error}")))?;
         self.load_takes(&mut project)?;
         project.timeline = self.load_timeline(&project)?;
         let stored_ids = NextIds {
@@ -583,6 +592,7 @@ impl Bundle {
             clip: ClipId(next_clip),
             character: CharacterId(next_character),
             voice: VoiceId(next_voice),
+            set_item: SetItemId(next_set_item),
         };
         // Never trust a counter behind the ids already in use.
         let next_ids = stored_ids.past(&project);
@@ -595,17 +605,22 @@ impl Bundle {
         let mut storyboard = Storyboard::default();
         let mut scenes = self
             .conn
-            .prepare("SELECT id, name FROM scene ORDER BY position")
+            .prepare("SELECT id, name, location FROM scene ORDER BY position")
             .map_err(Error::storage)?;
         let rows = scenes
             .query_map([], |row| {
-                Ok(Scene::new(SceneId(unsigned(row, 0)?), row.get(1)?))
+                let scene = Scene::new(SceneId(unsigned(row, 0)?), row.get(1)?);
+                Ok((scene, row.get::<_, String>(2)?))
             })
             .map_err(Error::storage)?;
-        for scene in rows {
-            storyboard
-                .scenes
-                .push(scene.map_err(|error| self.reading("damaged Scene rows", error))?);
+        for row in rows {
+            let (mut scene, location) =
+                row.map_err(|error| self.reading("damaged Scene rows", error))?;
+            scene.location = serde_json::from_str(&location).map_err(|error| {
+                let id = scene.id;
+                self.damaged(format!("the Location of Scene {id} is damaged: {error}"))
+            })?;
+            storyboard.scenes.push(scene);
         }
         let mut shots = self
             .conn
@@ -1419,7 +1434,7 @@ impl Bundle {
                                 next_asset = ?5, next_take = ?6, next_track = ?7,
                                 next_clip = ?8, routing_policy = ?9,
                                 next_character = ?10, next_cue = ?11, next_voice = ?12,
-                                clones = ?13
+                                clones = ?13, next_set_item = ?14
              WHERE id = 1",
             params![
                 project.script,
@@ -1435,6 +1450,7 @@ impl Bundle {
                 stored(state.next_ids.cue.0)?,
                 stored(state.next_ids.voice.0)?,
                 json(&project.clones)?,
+                stored(state.next_ids.set_item.0)?,
             ],
         )
         .map_err(Error::storage)?;
@@ -1486,7 +1502,7 @@ impl Bundle {
         }
         {
             let mut scene_row = tx
-                .prepare("INSERT INTO scene (id, position, name) VALUES (?1, ?2, ?3)")
+                .prepare("INSERT INTO scene (id, position, name, location) VALUES (?1, ?2, ?3, ?4)")
                 .map_err(Error::storage)?;
             let mut shot_row = tx
                 .prepare(
@@ -1524,7 +1540,8 @@ impl Bundle {
                     .execute(params![
                         stored(scene.id.0)?,
                         stored(position as u64)?,
-                        scene.name
+                        scene.name,
+                        json(&scene.location)?,
                     ])
                     .map_err(Error::storage)?;
                 insert_shots(Some(scene.id), &scene.shots)?;

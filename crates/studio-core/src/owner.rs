@@ -8,12 +8,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::asset::Asset;
-use crate::camera::Set;
 use crate::cue::{self, CueId};
 use crate::error::Error;
 use crate::graph::NodeGraph;
 use crate::model::Project;
 use crate::run::NewTake;
+use crate::sets::Set;
 use crate::storyboard::ShotId;
 use crate::take::{Take, TakeId};
 

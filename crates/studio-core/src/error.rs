@@ -27,6 +27,7 @@ use crate::pricing::Estimate;
 use crate::providers::{Capability, EndpointId, ProviderId};
 use crate::routing::Rejection;
 use crate::run::RunId;
+use crate::sets::{SetItemId, TransformProblem};
 use crate::storyboard::{SceneId, ShotId};
 use crate::take::TakeId;
 use crate::timeline::{ClipId, TrackId};
@@ -119,6 +120,26 @@ pub enum Error {
     /// No virtual camera can be as asked.
     #[error("the camera can't be that: {problem}")]
     CameraRefused { problem: CameraProblem },
+
+    /// No Location and no Shot's Set holds anything with this id.
+    #[error("there is no Set Item {item} in any Location or Set")]
+    SetItemNotFound { item: SetItemId },
+
+    /// What was to be hidden or changed in one Shot isn't of its Scene's
+    /// Location, such as because it is the Shot's own.
+    #[error(
+        "Shot {shot} doesn't inherit Set Item {item}, which isn't in the Location of its Scene"
+    )]
+    SetItemNotInherited { shot: ShotId, item: SetItemId },
+
+    /// What was to be changed in one Shot isn't there: the Shot hides it, such
+    /// as because it has a changed copy already.
+    #[error("Shot {shot} hides Set Item {item}: show it first, or change the Shot's own copy")]
+    SetItemIsHidden { shot: ShotId, item: SetItemId },
+
+    /// Nothing can stand as asked.
+    #[error("it can't stand so: {problem}")]
+    TransformRefused { problem: TransformProblem },
 
     /// The project has no Character with this id.
     #[error("Character {character} does not exist")]
@@ -331,6 +352,10 @@ pub enum Error {
     /// itself, where a picture or a sound is needed: on a Track, for one.
     #[error("Asset {asset} is 3D: it is seen in a Set, and can't be played or go on the Timeline")]
     AssetIsThreeD { asset: AssetId },
+
+    /// The Asset is no mesh or splat, where one is needed: in a Set, for one.
+    #[error("Asset {asset} isn't 3D: only a mesh or a splat can stand in a Set")]
+    AssetIsNotThreeD { asset: AssetId },
 
     /// The Take's media is all audio, which has no picture, where one is
     /// needed: on a video Track, for one.
@@ -554,6 +579,10 @@ impl Error {
             Error::CloneRefused { .. } => 1408,
             Error::CloningNotRunning { .. } => 1410,
             Error::CloneNotFound { .. } => 1409,
+            Error::SetItemNotFound { .. } => 1411,
+            Error::SetItemNotInherited { .. } => 1412,
+            Error::TransformRefused { .. } => 1413,
+            Error::SetItemIsHidden { .. } => 1414,
             Error::NodeNotFound { .. } => 1500,
             Error::ConnectionNotFound { .. } => 1501,
             Error::InputAlreadyConnected { .. } => 1502,
@@ -595,6 +624,7 @@ impl Error {
             Error::OutputNotFound { .. } => 2023,
             Error::OutputIsNotMedia { .. } => 2024,
             Error::NoResultToKeep { .. } => 2025,
+            Error::AssetIsNotThreeD { .. } => 2026,
             Error::ExportNotRunning { .. } => 2100,
             Error::PlaybackNotRunning { .. } => 2200,
             Error::PlaybackFailed { .. } => 2201,
@@ -626,6 +656,12 @@ impl Error {
 impl From<CameraProblem> for Error {
     fn from(problem: CameraProblem) -> Error {
         Error::CameraRefused { problem }
+    }
+}
+
+impl From<TransformProblem> for Error {
+    fn from(problem: TransformProblem) -> Error {
+        Error::TransformRefused { problem }
     }
 }
 
@@ -785,6 +821,34 @@ mod tests {
                 },
                 1402,
                 "camera_refused",
+            ),
+            (
+                Error::SetItemNotFound { item: SetItemId(1) },
+                1411,
+                "set_item_not_found",
+            ),
+            (
+                Error::SetItemNotInherited {
+                    shot: ShotId(1),
+                    item: SetItemId(2),
+                },
+                1412,
+                "set_item_not_inherited",
+            ),
+            (
+                Error::TransformRefused {
+                    problem: TransformProblem::NoScale,
+                },
+                1413,
+                "transform_refused",
+            ),
+            (
+                Error::SetItemIsHidden {
+                    shot: ShotId(1),
+                    item: SetItemId(2),
+                },
+                1414,
+                "set_item_is_hidden",
             ),
             (
                 Error::CharacterNotFound {
@@ -1069,6 +1133,11 @@ mod tests {
                 },
                 2025,
                 "no_result_to_keep",
+            ),
+            (
+                Error::AssetIsNotThreeD { asset: AssetId(1) },
+                2026,
+                "asset_is_not_three_d",
             ),
             (
                 Error::ExportNotRunning {

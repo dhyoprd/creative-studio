@@ -570,26 +570,6 @@ pub struct CameraSample {
     pub framing: Framing,
 }
 
-/// The 3D spatial content one Shot is staged in. So far that is only its
-/// virtual camera.
-///
-/// Its serde form is hashed into cache keys, so whatever joins it is left out
-/// while there is none of it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct Set {
-    #[serde(default)]
-    pub camera: CameraPath,
-}
-
-impl Set {
-    /// One with the same virtual camera and nothing else.
-    pub(crate) fn camera_only(&self) -> Set {
-        Set {
-            camera: self.camera.clone(),
-        }
-    }
-}
-
 /// `time` in seconds, for arithmetic that isn't exact anyway.
 pub(crate) fn seconds(time: Rational) -> f64 {
     time.num() as f64 / f64::from(time.den())
@@ -606,7 +586,7 @@ const ROUNDING: f64 = 2e-6;
 /// `rotation` at length 1 and with a positive `w`. One that is as near to that
 /// as millionths allow stays as it is, so that doing it again changes
 /// nothing. `None` if it is no rotation.
-fn normalised(rotation: [Millionths; 4]) -> Option<[Millionths; 4]> {
+pub(crate) fn normalised(rotation: [Millionths; 4]) -> Option<[Millionths; 4]> {
     let values = rotation.map(Millionths::value);
     let size = length(values);
     if size == 0.0 {

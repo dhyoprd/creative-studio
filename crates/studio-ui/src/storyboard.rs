@@ -505,6 +505,7 @@ mod tests {
             .map(|(shots, id)| Scene {
                 id: SceneId(id),
                 name: format!("Scene {id}"),
+                location: studio_core::Location::default(),
                 shots,
             })
             .collect();

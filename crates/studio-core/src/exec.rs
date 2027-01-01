@@ -10,7 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::blobs::BlobHash;
-use crate::camera::{CameraPath, Set};
+use crate::camera::CameraPath;
 use crate::character_lock::DagReference;
 use crate::compile::{DURATION_PARAM, DagNode, FRAME_SIZE_PARAM};
 use crate::control::{ControlKind, ControlMap, is_short};
@@ -30,6 +30,7 @@ use crate::pricing::Estimate;
 use crate::providers::EndpointId;
 use crate::routing::RejectionReason;
 use crate::run::{NodeEnv, RunId};
+use crate::sets::ResolvedSet;
 use crate::sound_fill::{outlasts, outlasts_message};
 use crate::speech::insists_on_words;
 use crate::time::Rational;
@@ -282,8 +283,8 @@ impl ExecCtx<'_> {
         self.node.assets.get(name)
     }
 
-    /// The Set of the Node's Shot, as of compile, if its type reads it.
-    pub fn set(&self) -> Option<&Set> {
+    /// The resolved Set of the Node's Shot, as of compile, if its type reads it.
+    pub fn set(&self) -> Option<&ResolvedSet> {
         self.node.set.as_ref()
     }
 

@@ -1818,6 +1818,13 @@ fn action_name(command: &Command) -> &'static str {
         Command::ListJobs { .. } => "Listing the Jobs",
         Command::ImportMedia { .. } => "Importing the media",
         Command::AddSimpleShape { .. } => "Adding the shape",
+        Command::PlaceSetPiece { .. } => "Placing the Set Piece",
+        Command::UpdateSetPiece { .. } | Command::UpdateSetPieceInShot { .. } => {
+            "Changing the Set Piece"
+        }
+        Command::RemoveSetItem { .. } => "Removing the Set Item",
+        Command::HideSetItem { .. } => "Hiding the Set Item in the Shot",
+        Command::ShowSetItem { .. } => "Showing the Set Item in the Shot",
         Command::KeepAsAsset { .. } => "Keeping the result as an Asset",
         Command::Undo { .. } => "Undo",
         Command::Redo { .. } => "Redo",

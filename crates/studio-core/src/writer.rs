@@ -55,6 +55,8 @@ pub(crate) enum ProjectOp {
         shot: ShotId,
         times: CameraTimes,
     },
+    /// Gives a Shot's resolved Set.
+    ResolveSet(ShotId),
     /// Reads a Shot's camera as Camera Moves.
     ReadCameraMoves(ShotId),
     /// Says how a Cue fits its Shots.
@@ -884,6 +886,9 @@ impl Writer {
                     samples: camera.sample(&times, format)?,
                 })
             }
+            ProjectOp::ResolveSet(shot) => Ok(Reply::ResolvedSet {
+                set: self.state.project.resolved_set(shot)?,
+            }),
             ProjectOp::ReadCameraMoves(shot) => Ok(Reply::CameraMoves {
                 reading: self.shot(shot)?.set.camera.as_moves(),
             }),
@@ -913,6 +918,7 @@ impl Writer {
             None => Reply::Applied { revision },
             Some(Report::Scene(scene)) => Reply::SceneCreated { revision, scene },
             Some(Report::Shot(shot)) => Reply::ShotCreated { revision, shot },
+            Some(Report::SetItem(item)) => Reply::SetItemPlaced { revision, item },
             Some(Report::Cue(cue)) => Reply::CueCreated { revision, cue },
             Some(Report::Character(character)) => Reply::CharacterCreated {
                 revision,

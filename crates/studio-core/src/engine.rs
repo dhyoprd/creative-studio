@@ -590,6 +590,48 @@ impl Engine {
             Command::ImportMedia { project, path } => {
                 self.to_writer(project, expect, ProjectOp::ImportMedia(path))
             }
+            Command::PlaceSetPiece {
+                project,
+                holder,
+                asset,
+                name,
+                transform,
+            } => {
+                let place = Change::PlaceSetPiece {
+                    holder,
+                    asset,
+                    name,
+                    transform,
+                };
+                self.change(project, expect, place)
+            }
+            Command::UpdateSetPiece {
+                project,
+                item,
+                change,
+            } => self.change(project, expect, Change::UpdateSetPiece { item, change }),
+            Command::UpdateSetPieceInShot {
+                project,
+                shot,
+                item,
+                change,
+            } => {
+                let change = Change::UpdateSetPieceInShot { shot, item, change };
+                self.change(project, expect, change)
+            }
+            Command::RemoveSetItem { project, item } => {
+                self.change(project, expect, Change::RemoveSetItem { item })
+            }
+            Command::HideSetItem {
+                project,
+                shot,
+                item,
+            } => self.change(project, expect, Change::HideSetItem { shot, item }),
+            Command::ShowSetItem {
+                project,
+                shot,
+                item,
+            } => self.change(project, expect, Change::ShowSetItem { shot, item }),
             Command::AddSimpleShape { project, shape } => {
                 self.to_writer(project, expect, ProjectOp::AddSimpleShape(shape))
             }
@@ -705,6 +747,9 @@ impl Engine {
                 owner,
                 take,
             } => self.change(project, expect, Change::SelectTake { owner, take }),
+            Command::ResolveSet { project, shot } => {
+                self.to_writer(project, expect, ProjectOp::ResolveSet(shot))
+            }
             Command::SampleCamera {
                 project,
                 shot,
