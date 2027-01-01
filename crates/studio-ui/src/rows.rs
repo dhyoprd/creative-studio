@@ -85,6 +85,8 @@ pub(crate) fn dropped<Payload: Any + Copy + Send + Sync, Wanted>(
     let ctx = ui.ctx();
     let wanted = pick(*DragAndDrop::payload::<Payload>(ctx)?)?;
     let (released, at) = ctx.input(|i| (i.pointer.any_released(), i.pointer.latest_pos()));
+    // What is scrolled out of sight is where another panel is.
+    let area = area.intersect(ui.clip_rect());
     if !at.is_some_and(|at| area.contains(at)) {
         return None;
     }

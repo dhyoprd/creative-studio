@@ -19,6 +19,7 @@ use studio_core::{
     Resolution, ResolutionChoice, Share, Strength, TakeId, VoiceChoice,
 };
 
+use crate::characters::Target;
 use crate::compiled::Compiled;
 use crate::drafts::{Drafts, Entry};
 use crate::drift::{self, Scores};
@@ -127,7 +128,7 @@ pub(crate) struct Outcome {
     /// The user wants the project's settings, where its Routing Policy is.
     pub(crate) project_settings: bool,
     /// The user wants to see to the project's Characters.
-    pub(crate) characters: bool,
+    pub(crate) characters: Option<Target>,
     /// The Take to play.
     pub(crate) play: Option<TakeId>,
     /// What they want after looking at the scores of the Takes.
@@ -395,14 +396,15 @@ impl InspectorPanel {
             ParamValue::Characters(cast) => {
                 let routed = shown.compiled.and_then(|c| c.node(node.id));
                 let asked = cast::show(ui, project, cast, routed);
-                out.characters |= asked.panel;
+                out.characters = asked.panel.or(out.characters);
                 let cast = asked.set.map(ParamValue::Characters);
                 change = cast.map(Some).or(change);
             }
             ParamValue::Voice(choice) => {
-                let routed = shown.compiled.and_then(|c| c.node(node.id));
-                let picked = voice::show(ui, project, node.id, &label, *choice, routed);
-                let picked = picked.map(|choice| ParamValue::Voice(Some(choice)));
+                let compiled = shown.compiled;
+                let asked = voice::show(ui, project, node.id, &label, *choice, compiled);
+                out.characters = asked.panel.or(out.characters);
+                let picked = asked.picked.map(|choice| ParamValue::Voice(Some(choice)));
                 change = picked.map(Some).or(change);
             }
             ParamValue::Text(text) => {

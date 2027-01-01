@@ -1,6 +1,8 @@
 //! The engine's words, as the panels print them, and what they call things.
 
-use studio_core::{Owner, PlaybackSource, Project, Take, TakeId};
+use studio_core::{Owner, PlaybackSource, Project, Rational, Take, TakeId, TimeRange};
+
+use crate::snap;
 
 /// What the user knows by which name, of all that plays.
 pub(crate) fn media_name(project: &Project, source: PlaybackSource) -> String {
@@ -53,6 +55,27 @@ pub(crate) fn how_many_takes(takes: &[Take], selected: Option<TakeId>) -> String
 pub(crate) fn ended(text: &str) -> String {
     let stop = if text.ends_with('.') { "" } else { "." };
     format!("{text}{stop}")
+}
+
+/// `number` as briefly as it is exact to a thousandth.
+pub(crate) fn thousandths(number: f64) -> String {
+    let rounded = (number * 1_000.0).round() / 1_000.0;
+    // Not "-0".
+    (rounded + 0.0).to_string()
+}
+
+/// `time` in seconds, as [`thousandths`] has it: a sound has no Frames to count.
+pub(crate) fn seconds(time: Rational) -> String {
+    thousandths(snap::seconds(time))
+}
+
+/// Which part of a sound `range` is.
+pub(crate) fn part(range: TimeRange) -> String {
+    format!(
+        "from {} s to {} s",
+        seconds(range.start),
+        seconds(range.end)
+    )
 }
 
 /// `text` with a capital and a full stop.

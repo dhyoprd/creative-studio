@@ -1,15 +1,20 @@
 //! The Characters panel: the project's cast, each with the images that show
-//! it. It draws a [`Project`] and hands back what the user asked for; it sends
+//! it, and the Voices that it speaks in. It draws a [`Project`] and hands back what the user asked for; it sends
 //! nothing itself.
 
+mod adding;
+mod card;
 mod crop;
 mod edit;
 mod picture;
 mod suggestion;
 mod uses;
+mod voices;
 
-use egui::{Align, Label, Layout, Rect, RichText, Role, TextEdit, Ui, WidgetInfo};
-use studio_core::{Asset, AssetId, Character, CharacterId, CharacterReference, MediaKind, Project};
+use egui::{Align, Label, Layout, Rect, RichText, Role, Ui, WidgetInfo};
+use studio_core::{
+    Asset, AssetId, Character, CharacterId, CharacterReference, MediaKind, Project, VoiceId,
+};
 
 use crate::Panel;
 use crate::assets;
@@ -20,23 +25,47 @@ use crate::reach;
 use crate::rows::{action, draw_landing, landing, row};
 use crate::selection::Selection;
 use crate::viewport::Viewport;
-use crate::words::{full_name, sentence};
+use crate::words::full_name;
 
+use self::adding::Adding;
 use self::crop::{Cropped, Drawing};
 pub(crate) use self::edit::Edit;
 pub(crate) use self::picture::Picture;
 pub(crate) use self::suggestion::Suggestions;
+use self::uses::Somebody;
+use self::voices::{VoiceEdit, Voices};
 
 /// What one frame of the panel asks for.
 #[derive(Debug, Default)]
 pub(crate) struct Outcome {
-    pub(crate) edit: Option<Edit>,
+    /// What was typed into a box that let go, and what was clicked to have it let
+    /// go, in that order.
+    voices: Vec<VoiceEdit>,
+    edit: Option<Edit>,
     /// Why something the user tried can't be.
     pub(crate) refused: Option<String>,
     /// The user wants to see to the Models.
     pub(crate) models: bool,
     /// Where the user wants to go.
     pub(crate) select: Option<Selection>,
+}
+
+impl Outcome {
+    /// All that is changed, in order, which is one gesture.
+    pub(crate) fn edits(&mut self) -> Vec<Edit> {
+        let voices = std::mem::take(&mut self.voices);
+        let voices = voices.into_iter().map(Edit::Voice);
+        voices.chain(self.edit.take()).collect()
+    }
+}
+
+/// What of the panel another one leads to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Target {
+    Cast,
+    Character(CharacterId),
+    Voices,
+    Voice(VoiceId),
 }
 
 /// A reference, by its place among those of its Character.
@@ -49,10 +78,8 @@ struct Dragged(Place);
 /// The panel's own state: what it is in the middle of, never project data.
 #[derive(Debug, Default)]
 pub(crate) struct CharactersPanel {
-    /// The name of the Character about to be added.
-    new: String,
-    /// The user tried to add one with this name, which says why it can't be.
-    tried: bool,
+    /// The Character about to be added.
+    new: Adding,
     renaming: Renaming<CharacterId>,
     /// The reference whose picture is shown.
     selected: Option<Place>,
@@ -62,9 +89,17 @@ pub(crate) struct CharactersPanel {
     deleting: Option<CharacterId>,
     pub(crate) picture: Picture,
     pub(crate) suggestions: Suggestions,
+    voices: Voices,
+    /// What to scroll to when next drawn.
+    target: Option<Target>,
 }
 
 impl CharactersPanel {
+    /// Has the panel show `target` when next drawn.
+    pub(crate) fn lead_to(&mut self, target: Target) {
+        self.target = Some(target);
+    }
+
     /// Draws the panel for `project`, with pictures from `viewport`.
     pub(crate) fn show(
         &mut self,
@@ -74,33 +109,43 @@ impl CharactersPanel {
     ) -> Outcome {
         let mut out = Outcome::default();
         ui.style_mut().interaction.selectable_labels = false;
-        self.adding(ui, project, &mut out);
-        ui.separator();
-        if project.characters.is_empty() {
-            ui.centered_and_justified(|ui| ui.heading(Panel::Characters.empty_heading()));
-            return out;
+        let check = |name: &str| project.character_name(None, name);
+        if let Some(name) = self.new.show(ui, "Character", check) {
+            out.edit = Some(Edit::Create { name });
         }
+        ui.separator();
         egui::ScrollArea::vertical()
             .auto_shrink(false)
             .show(ui, |ui| {
+                if project.characters.is_empty() {
+                    ui.vertical_centered(|ui| ui.heading(Panel::Characters.empty_heading()));
+                }
                 for character in &project.characters {
                     let frame = egui::Frame::group(ui.style()).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         self.header(ui, project, character, &mut out);
+                        voices::menu(ui, project, character, &mut out);
                         self.references(ui, project, character, viewport, &mut out);
-                        let to = uses::show(ui, project, character.id, &character.name);
+                        let somebody = Somebody::Character(character.id);
+                        let to = uses::show(ui, project, &[somebody], &character.name);
                         out.select = to.or(out.select);
                         if !character.references.is_empty() {
                             self.suggestion(ui, project, character, &mut out);
                         }
                     });
+                    if self.target == Some(Target::Character(character.id)) {
+                        frame.response.scroll_to_me(Some(Align::Min));
+                    }
                     if let Some(asset) = assets::drop_target(ui, frame.response.rect) {
                         add(project, character, asset, &mut out);
                     }
                     ui.add_space(4.0);
                 }
+                ui.separator();
+                self.voices.show(ui, project, self.target, &mut out);
                 reach::follow(ui);
             });
+        self.target = None;
         self.drafts.settle(ui);
         // A reference that changed its place is still the one to look at.
         if let Some(Edit::SetReferences {
@@ -113,67 +158,28 @@ impl CharactersPanel {
         out
     }
 
-    /// The box for the name of a new Character, and what is wrong with it.
-    fn adding(&mut self, ui: &mut Ui, project: &Project, out: &mut Outcome) {
-        let name = project.character_name(None, &self.new);
-        ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let mut added = ui.button("Add Character").clicked();
-                let edit = TextEdit::singleline(&mut self.new)
-                    .hint_text("Name")
-                    .desired_width(f32::INFINITY);
-                let response = ui.add(edit);
-                response
-                    .widget_info(|| WidgetInfo::labeled(Role::TextInput, true, "Character name"));
-                self.tried &= !response.changed();
-                let entered = ui.input(|input| input.key_pressed(egui::Key::Enter));
-                added |= response.lost_focus() && entered;
-                if !added {
-                    return;
-                }
-                match &name {
-                    Ok(name) => {
-                        out.edit = Some(Edit::Create { name: name.clone() });
-                        self.new.clear();
-                    }
-                    Err(_) => self.tried = true,
-                }
-                response.request_focus();
-            });
-        });
-        let is_typed = !self.new.trim().is_empty();
-        if let Err(problem) = name
-            && (is_typed || self.tried)
-        {
-            let why = sentence(&problem.to_string());
-            ui.colored_label(legible::error(ui.visuals()), why);
-        }
-    }
-
     fn header(&mut self, ui: &mut Ui, project: &Project, character: &Character, out: &mut Outcome) {
         let id = character.id;
         // A click on Rename is over before its text box takes focus.
         let renaming = self.renaming.is_of(&id);
-        ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let title = format!("“{}”", character.name);
-                if action(ui, "Delete", &format!("Delete Character {title}")).clicked() {
-                    match uses::of(project, id).next() {
-                        Some(_) => self.deleting = Some(id),
-                        None => out.edit = Some(Edit::Delete(id)),
-                    }
-                }
-                if action(ui, "Rename", &format!("Rename Character {title}")).clicked() {
-                    self.renaming.start(id, &character.name);
-                }
-                add_menu(ui, project, character, out);
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    if !renaming {
-                        ui.add(Label::new(RichText::new(&character.name).strong()).truncate());
-                    }
-                });
-            });
+        let named = ("Character", &*character.name);
+        let clicked = card::header(ui, named, renaming, |ui| {
+            let label = format!("Add an image to “{}”", character.name);
+            let none = "The project has no images yet";
+            let image = card::add_menu(ui, project, MediaKind::Image, &label, none);
+            if let Some(image) = image {
+                add(project, character, image, out);
+            }
         });
+        if clicked.delete {
+            match uses::of(project, &[Somebody::Character(id)]).next() {
+                Some(_) => self.deleting = Some(id),
+                None => out.edit = Some(Edit::Delete(id)),
+            }
+        }
+        if clicked.rename {
+            self.renaming.start(id, &character.name);
+        }
         if self.deleting == Some(id) {
             self.ask_to_delete(ui, project, character, out);
         }
@@ -200,26 +206,20 @@ impl CharactersPanel {
         character: &Character,
         out: &mut Outcome,
     ) {
-        let users: Vec<_> = uses::of(project, character.id)
+        let users: Vec<_> = uses::of(project, &[Somebody::Character(character.id)])
             .filter_map(|(owned, _)| full_name(project, owned.owner))
             .collect();
-        ui.label(format!(
+        let question = format!(
             "Delete {}? Used in {}, which then won't run until it is taken out there.",
             character.name,
             users.join(", ")
-        ));
-        ui.horizontal(|ui| {
-            let title = format!("“{}”", character.name);
-            let delete = action(ui, "Delete", &format!("Delete {title} all the same"));
-            let keep = action(ui, "Keep", &format!("Keep {title}"));
-            if delete.clicked() {
+        );
+        if let Some(delete) = card::before_deleting(ui, &question, &character.name) {
+            self.deleting = None;
+            if delete {
                 out.edit = Some(Edit::Delete(character.id));
             }
-            let escaped = ui.input(|input| input.key_pressed(egui::Key::Escape));
-            if delete.clicked() || keep.clicked() || escaped {
-                self.deleting = None;
-            }
-        });
+        }
     }
 
     /// The references of `character` in order, and the selected one in full.
@@ -408,28 +408,6 @@ impl CharactersPanel {
     }
 }
 
-/// Every image of the project, to be added without dragging it.
-fn add_menu(ui: &mut Ui, project: &Project, character: &Character, out: &mut Outcome) {
-    let images = || {
-        let assets = project.assets.iter();
-        assets.filter(|asset| asset.kind() == MediaKind::Image)
-    };
-    let menu = ui.menu_button(RichText::new("Add").small(), |ui| {
-        if images().next().is_none() {
-            ui.weak("The project has no images yet");
-        }
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for asset in images() {
-                if ui.button(&asset.name).clicked() {
-                    add(project, character, asset.id, out);
-                }
-            }
-        });
-    });
-    let label = format!("Add an image to “{}”", character.name);
-    (menu.response).widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
-}
-
 /// Adds an Asset after the references of `character`, if it is an image.
 fn add(project: &Project, character: &Character, asset: AssetId, out: &mut Outcome) {
     let Some(asset) = project.assets.iter().find(|a| a.id == asset) else {
@@ -475,7 +453,9 @@ fn dropped(ui: &Ui, character: CharacterId, rows: &[Rect], area: Rect) -> Option
 mod tests {
     use std::sync::Arc;
 
-    use studio_core::{BlobHash, Crop, ImageSpec, MediaSpec};
+    use studio_core::{
+        AudioSpec, BlobHash, Crop, ImageSpec, MediaSpec, Rational, TimeRange, Voice, VoiceReference,
+    };
     use studio_render::TextureRegistry;
 
     use super::*;
@@ -500,7 +480,38 @@ mod tests {
     fn every_text_is_legible() {
         let empty = project();
         let mut full = project();
-        full.assets = vec![image(1), image(2)];
+        let recording = Asset {
+            id: AssetId(3),
+            name: "mara.wav".to_owned(),
+            spec: MediaSpec::Audio(AudioSpec {
+                codec: "pcm_s16le".to_owned(),
+                channels: 1,
+                sample_rate: 48_000,
+                duration: Rational::whole(6),
+            }),
+            ..image(3)
+        };
+        full.assets = vec![image(1), image(2), recording];
+        let voices = [
+            ("Mara", Some("Low and slow"), true),
+            ("Narrator", None, false),
+        ];
+        full.voices = (1..)
+            .zip(voices)
+            .map(|(id, (name, description, is_heard))| Voice {
+                id: VoiceId(id),
+                name: name.to_owned(),
+                description: description.map(str::to_owned),
+                references: Vec::from_iter(is_heard.then_some(VoiceReference {
+                    asset: AssetId(3),
+                    range: Some(TimeRange {
+                        start: Rational::ZERO,
+                        end: Rational::whole(2),
+                    }),
+                })),
+                bindings: Vec::new(),
+            })
+            .collect();
         let crop = Some(Crop {
             x: 0,
             y: 0,
@@ -515,7 +526,7 @@ mod tests {
         full.characters = (1..)
             .zip(cast)
             .map(|(id, (name, references))| Character {
-                voice: None,
+                voice: (id == 1).then_some(VoiceId(1)),
                 id: CharacterId(id),
                 name: name.to_owned(),
                 references,
@@ -532,8 +543,9 @@ mod tests {
                 let registry = Arc::new(TextureRegistry::new());
                 let mut viewport = Viewport::new(registry, None, ui.ctx());
                 let mut panel = CharactersPanel {
-                    new: name.to_owned(),
+                    new: Adding::of(name),
                     selected,
+                    voices: Voices::asking(name, selected.map(|_| &project.voices[0])),
                     ..CharactersPanel::default()
                 };
                 panel.show(ui, project, &mut viewport);

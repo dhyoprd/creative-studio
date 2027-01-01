@@ -10,7 +10,7 @@ use studio_core::{
     NodeId, NodePin, Owner, ParamValue, Project, RejectionReason, Resolution, ResolutionChoice,
 };
 
-use super::{Edit, Outcome};
+use super::{Edit, Outcome, voice};
 use crate::compiled::{Compiled, NewCost, estimated};
 use crate::legible::{self, aside};
 use crate::node_graph::warning;
@@ -118,7 +118,8 @@ pub(super) fn show(
         // Problems of other Nodes keep this one from being routed.
         ui.label("No Endpoint is chosen until the graph compiles.");
     }
-    for error in &errors {
+    // Said where the Voice is.
+    for error in errors.iter().filter(|error| !voice::is_said(error)) {
         ui.colored_label(legible::error(ui.visuals()), sentence(&error.in_short()));
     }
     other_models(ui, node, out);

@@ -12,7 +12,7 @@ use crate::drafts::{Drafts, Entry};
 use crate::legible::{self, aside};
 use crate::set_viewport::Edit;
 use crate::timecode;
-use crate::words::sentence;
+use crate::words::{sentence, thousandths};
 
 /// One number of a camera.
 struct Field {
@@ -147,13 +147,6 @@ const SENSORS: [(&str, i64, i64); 5] = [
 /// What the box shows of a camera without an f-stop.
 const NO_F_STOP: &str = "none";
 
-/// `number` as briefly as it is exact to a thousandth.
-fn written(number: f64) -> String {
-    let rounded = (number * 1_000.0).round() / 1_000.0;
-    // Not "-0".
-    (rounded + 0.0).to_string()
-}
-
 /// The number written in `text`. `None` for none.
 fn read(text: &str) -> Result<Option<f64>, String> {
     let text = text.trim();
@@ -187,7 +180,7 @@ pub(super) fn numbers(
     );
     let mut change = None;
     for field in &FIELDS {
-        let shown = (field.get)(&camera).map_or_else(|| NO_F_STOP.to_owned(), written);
+        let shown = (field.get)(&camera).map_or_else(|| NO_F_STOP.to_owned(), thousandths);
         ui.horizontal(|ui| {
             ui.label(match field.unit {
                 "" => field.name.to_owned(),
@@ -234,7 +227,7 @@ fn put(
 fn sensor_menu(ui: &mut Ui, path: &CameraPath) -> Option<Sensor> {
     let size = |sensor: Sensor| {
         let (width, height) = (sensor.width.value(), sensor.height.value());
-        format!("{}×{} mm", written(width), written(height))
+        format!("{}×{} mm", thousandths(width), thousandths(height))
     };
     let known = SENSORS.iter().filter_map(|&(name, width, height)| {
         let side = Millionths::from_millionths;
@@ -296,9 +289,9 @@ mod tests {
 
     #[test]
     fn a_number_is_shown_to_a_thousandth_and_none_is_none() {
-        assert_eq!(written(35.0), "35");
-        assert_eq!(written(-0.000_4), "0");
-        assert_eq!(written(24.891), "24.891");
+        assert_eq!(thousandths(35.0), "35");
+        assert_eq!(thousandths(-0.000_4), "0");
+        assert_eq!(thousandths(24.891), "24.891");
         assert_eq!(read(" 2.8 "), Ok(Some(2.8)));
         assert_eq!(read(""), Ok(None));
         assert_eq!(read("None"), Ok(None));
