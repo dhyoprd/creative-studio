@@ -1822,9 +1822,9 @@ fn action_name(command: &Command) -> &'static str {
         Command::UpdateSetPiece { .. } | Command::UpdateSetPieceInShot { .. } => {
             "Changing the Set Piece"
         }
-        Command::RemoveSetItem { .. } => "Removing it from the Set",
-        Command::HideSetItem { .. } => "Hiding it in the Shot",
-        Command::ShowSetItem { .. } => "Showing it in the Shot",
+        Command::RemoveSetItem { .. } => "Removing the Set Item",
+        Command::HideSetItem { .. } => "Hiding the Set Item in the Shot",
+        Command::ShowSetItem { .. } => "Showing the Set Item in the Shot",
         Command::KeepAsAsset { .. } => "Keeping the result as an Asset",
         Command::Undo { .. } => "Undo",
         Command::Redo { .. } => "Redo",

@@ -283,7 +283,7 @@ impl ExecCtx<'_> {
         self.node.assets.get(name)
     }
 
-    /// What there is in the Node's Shot, as of compile, if its type reads it.
+    /// The resolved Set of the Node's Shot, as of compile, if its type reads it.
     pub fn set(&self) -> Option<&ResolvedSet> {
         self.node.set.as_ref()
     }

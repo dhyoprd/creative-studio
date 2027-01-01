@@ -578,6 +578,8 @@ impl Bundle {
             routing_policy: serde_json::from_str(&routing_policy)
                 .map_err(|error| self.damaged(format!("its Routing Policy is damaged: {error}")))?,
         };
+        (project.check_sets())
+            .map_err(|error| self.damaged(format!("one of its Sets is damaged: {error}")))?;
         self.load_takes(&mut project)?;
         project.timeline = self.load_timeline(&project)?;
         let stored_ids = NextIds {

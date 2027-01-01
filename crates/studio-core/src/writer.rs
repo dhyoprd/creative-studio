@@ -55,7 +55,7 @@ pub(crate) enum ProjectOp {
         shot: ShotId,
         times: CameraTimes,
     },
-    /// Says what there is in a Shot.
+    /// Gives a Shot's resolved Set.
     ResolveSet(ShotId),
     /// Reads a Shot's camera as Camera Moves.
     ReadCameraMoves(ShotId),

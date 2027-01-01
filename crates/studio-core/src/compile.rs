@@ -230,7 +230,7 @@ pub struct DagNode {
     /// The media of each Asset param, by param name, as of compile.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub assets: BTreeMap<String, MediaRef>,
-    /// What there is in the Shot as of compile, for a Node whose type reads it.
+    /// The Shot's resolved Set as of compile, for a Node whose type reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set: Option<ResolvedSet>,
     /// The Node's seed.
@@ -1184,7 +1184,7 @@ struct Compiler<'a> {
     project: &'a Project,
     owner: Owner,
     graph: &'a NodeGraph,
-    /// What there is in the Shot, for the Nodes that read it. A Cue has no Set.
+    /// The Shot's resolved Set, for the Nodes that read it. A Cue has no Set.
     set: Option<ResolvedSet>,
     /// The Shot's virtual camera.
     camera: Option<&'a CameraPath>,

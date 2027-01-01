@@ -3456,7 +3456,7 @@
               "type": "null"
             }
           ],
-          "description": "What there is in the Shot as of compile, for a Node whose type reads it."
+          "description": "The Shot's resolved Set as of compile, for a Node whose type reads it."
         },
         "sound_length": {
           "anyOf": [
@@ -4434,6 +4434,27 @@
           "properties": {
             "error": {
               "const": "set_item_not_inherited",
+              "type": "string"
+            },
+            "item": {
+              "$ref": "#/$defs/SetItemId"
+            },
+            "shot": {
+              "$ref": "#/$defs/ShotId"
+            }
+          },
+          "required": [
+            "error",
+            "shot",
+            "item"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "What was to be changed in one Shot isn't there: the Shot hides it, such\nas because it has a changed copy already.",
+          "properties": {
+            "error": {
+              "const": "set_item_is_hidden",
               "type": "string"
             },
             "item": {
@@ -13281,7 +13302,7 @@
               "type": "string"
             },
             "params": {
-              "description": "Who holds a Set item: a Scene in its Location, for all its Shots, or one\nShot in its Set. On the wire it is a `scene` or a `shot` beside whatever is\nsaid about it.",
+              "description": "Who holds a Set Item: a Scene in its Location, for all its Shots, or one\nShot in its Set. On the wire it is a `scene` or a `shot` beside whatever is\nsaid about it.",
               "oneOf": [
                 {
                   "properties": {
@@ -17750,7 +17771,7 @@
       "type": "object"
     },
     "SetItemId": {
-      "description": "The id within its project of something that a Location or a Set holds, such\nas a Set Piece. Never reused.",
+      "description": "The id of a Set Item: something that a Location or a Set holds, such as a Set\nPiece. It is unique within its project, and never reused.",
       "format": "uint64",
       "minimum": 0,
       "type": "integer"

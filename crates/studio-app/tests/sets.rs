@@ -10,7 +10,7 @@ use common::film::Film;
 use common::sounds::{in_process, over_json_rpc};
 use common::studio::{InProcess, Studio};
 use common::{TestRoot, copy_folder};
-use studio_core::api::{Command, Reply, RunOutcome};
+use studio_core::api::{Command, Reply, Request, RunOutcome};
 use studio_core::{
     AssetId, CacheKey, CameraMove, Error, Millionths, MoveDirection, NodeId, ParamValue, Rational,
     ResolvedSet, SceneId, SetHolder, SetItemId, SetPieceChange, ShotId, SimpleShape, Transform,
@@ -190,13 +190,32 @@ fn shots_inherit_hide_and_change_what_stands_in_a_location(
     film.send(show);
     assert_eq!(film.snapshot(), before);
 
-    // Changed here alone, as one step.
+    // What changes nothing isn't a step.
+    film.send(Command::UpdateSetPiece {
+        project,
+        item: barrel,
+        change: moved(1.5),
+    });
+    assert_eq!(film.snapshot(), before);
+
+    // Changed here alone, as one step, and no more than once.
     let copy = placed(film.in_one_step(Command::UpdateSetPieceInShot {
         project,
         shot: boat,
         item: bollard,
         change: moved(9.0),
     }));
+    let again = Command::UpdateSetPieceInShot {
+        project,
+        shot: boat,
+        item: bollard,
+        change: moved(8.0),
+    };
+    let hidden = Error::SetItemIsHidden {
+        shot: boat,
+        item: bollard,
+    };
+    assert_eq!(film.refusal(again), hidden);
     let here = [("Barrel", 1.5), ("Rope", 3.0), ("Bollard", 9.0)];
     let here = here.map(|(name, x)| (name.to_owned(), x));
     assert_eq!(standing(film, boat), here);
@@ -365,15 +384,34 @@ fn what_cannot_stand_is_refused(studio: &mut dyn Studio, bundles: &Path) {
                 project,
                 shot: quay,
                 item: lamp,
-                change: none(),
+                change: moved(1.0),
             },
             not_inherited(quay, lamp),
+        ),
+        (
+            Command::ShowSetItem {
+                project,
+                shot: unplaced,
+                item: barrel,
+            },
+            not_inherited(unplaced, barrel),
         ),
     ] {
         assert_eq!(film.refusal(command.clone()), expected, "{command:?}");
     }
+    let no_change_here = Command::UpdateSetPieceInShot {
+        project,
+        shot: quay,
+        item: barrel,
+        change: none(),
+    };
     let blank = placing(film, shared, cube, " ", 0.0);
-    assert!(matches!(film.refusal(blank), Error::InvalidArgument { .. }));
+    for command in [blank, change(none()), no_change_here] {
+        assert!(matches!(
+            film.refusal(command),
+            Error::InvalidArgument { .. }
+        ));
+    }
     assert_eq!(film.snapshot(), before);
 }
 
@@ -506,6 +544,34 @@ fn a_project_keeps_its_sets() {
     assert_eq!(names(film, boat), ["Barrel"]);
     let next = placing(film, SetHolder::Shot(quay), cube, "Lamp", 0.0);
     assert!(placed(film.send(next)) > last);
+}
+
+#[test]
+fn a_set_damaged_outside_the_app_is_not_opened_as_another() {
+    let root = TestRoot::new();
+    let mut studio = InProcess::new(&root.engine);
+    let film = &mut Film::new(&mut studio, root.bundles(), 24, (128, 96));
+    let Harbour { scene, cube, .. } = Harbour::new(film);
+    let project = film.project;
+    film.send(placing(film, SetHolder::Scene(scene), cube, "Barrel", 1.0));
+    film.send(Command::CloseProject { project });
+    let bundle = root.bundles().join("Lighthouse.studio");
+    let changed = rusqlite::Connection::open(bundle.join("project.sqlite"))
+        .unwrap()
+        .execute(
+            "UPDATE scene SET location = json_set(location, '$.set_pieces[0].scale', json('[0,0,0]'))",
+            [],
+        );
+    assert_eq!(changed, Ok(1));
+
+    let refused = studio.request(Request::new(Command::OpenProject { path: bundle }));
+
+    match refused {
+        Err(Error::NotAProject { reason, .. }) => {
+            assert!(reason.contains("scaled to nothing"), "{reason}");
+        }
+        other => panic!("expected a damaged project, got {other:?}"),
+    }
 }
 
 /// `fixtures/m5_project` is a project and the cache beside it, as M5's engine

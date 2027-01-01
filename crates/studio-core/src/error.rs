@@ -122,13 +122,20 @@ pub enum Error {
     CameraRefused { problem: CameraProblem },
 
     /// No Location and no Shot's Set holds anything with this id.
-    #[error("there is no Set Piece {item} in any Location or Set")]
+    #[error("there is no Set Item {item} in any Location or Set")]
     SetItemNotFound { item: SetItemId },
 
     /// What was to be hidden or changed in one Shot isn't of its Scene's
     /// Location, such as because it is the Shot's own.
-    #[error("Shot {shot} doesn't inherit {item}: it isn't in the Location of the Shot's Scene")]
+    #[error(
+        "Shot {shot} doesn't inherit Set Item {item}, which isn't in the Location of its Scene"
+    )]
     SetItemNotInherited { shot: ShotId, item: SetItemId },
+
+    /// What was to be changed in one Shot isn't there: the Shot hides it, such
+    /// as because it has a changed copy already.
+    #[error("Shot {shot} hides Set Item {item}: show it first, or change the Shot's own copy")]
+    SetItemIsHidden { shot: ShotId, item: SetItemId },
 
     /// Nothing can stand as asked.
     #[error("it can't stand so: {problem}")]
@@ -575,6 +582,7 @@ impl Error {
             Error::SetItemNotFound { .. } => 1411,
             Error::SetItemNotInherited { .. } => 1412,
             Error::TransformRefused { .. } => 1413,
+            Error::SetItemIsHidden { .. } => 1414,
             Error::NodeNotFound { .. } => 1500,
             Error::ConnectionNotFound { .. } => 1501,
             Error::InputAlreadyConnected { .. } => 1502,
@@ -833,6 +841,14 @@ mod tests {
                 },
                 1413,
                 "transform_refused",
+            ),
+            (
+                Error::SetItemIsHidden {
+                    shot: ShotId(1),
+                    item: SetItemId(2),
+                },
+                1414,
+                "set_item_is_hidden",
             ),
             (
                 Error::CharacterNotFound {

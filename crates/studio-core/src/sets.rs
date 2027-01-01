@@ -16,10 +16,10 @@ use crate::exec::MediaRef;
 use crate::media::Correction;
 use crate::model::Project;
 use crate::ordered::check_name;
-use crate::storyboard::{SceneId, ShotId};
+use crate::storyboard::{SceneId, ShotId, Storyboard};
 
-/// The id within its project of something that a Location or a Set holds, such
-/// as a Set Piece. Never reused.
+/// The id of a Set Item: something that a Location or a Set holds, such as a Set
+/// Piece. It is unique within its project, and never reused.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -129,6 +129,15 @@ impl SetItems {
         self.set_pieces.iter().map(|piece| piece.id)
     }
 
+    /// With `piece` in place of the one with its id, or else after the last.
+    pub(crate) fn with(mut self, piece: SetPiece) -> SetItems {
+        match self.set_pieces.iter_mut().find(|old| old.id == piece.id) {
+            Some(old) => *old = piece,
+            None => self.set_pieces.push(piece),
+        }
+        self
+    }
+
     /// Without `item`.
     pub(crate) fn without(&self, item: SetItemId) -> SetItems {
         let pieces = self.set_pieces.iter().filter(|piece| piece.id != item);
@@ -143,6 +152,12 @@ impl SetItems {
 pub struct Location {
     #[serde(flatten)]
     pub items: SetItems,
+}
+
+impl SetPieceChange {
+    pub(crate) fn is_empty(&self) -> bool {
+        *self == SetPieceChange::default()
+    }
 }
 
 impl Location {
@@ -166,7 +181,7 @@ pub struct Set {
     pub hidden: BTreeSet<SetItemId>,
 }
 
-/// Who holds a Set item: a Scene in its Location, for all its Shots, or one
+/// Who holds a Set Item: a Scene in its Location, for all its Shots, or one
 /// Shot in its Set. On the wire it is a `scene` or a `shot` beside whatever is
 /// said about it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, JsonSchema)]
@@ -197,16 +212,6 @@ impl<'de> Deserialize<'de> for SetHolder {
                 shot: Some(shot), ..
             } => Ok(SetHolder::Shot(shot)),
             _ => refused("missing field `scene` or `shot`"),
-        }
-    }
-}
-
-/// `the Location of Scene 3` or `the Set of Shot 4`.
-impl fmt::Display for SetHolder {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            SetHolder::Scene(scene) => write!(f, "the Location of Scene {scene}"),
-            SetHolder::Shot(shot) => write!(f, "the Set of Shot {shot}"),
         }
     }
 }
@@ -276,11 +281,66 @@ impl ResolvedSet {
     }
 }
 
+impl Storyboard {
+    /// What `holder` holds.
+    pub(crate) fn set_items(&self, holder: SetHolder) -> Result<&SetItems, Error> {
+        match holder {
+            SetHolder::Scene(scene) => match self.scene(scene) {
+                Some(scene) => Ok(&scene.location.items),
+                None => Err(Error::SceneNotFound { scene }),
+            },
+            SetHolder::Shot(shot) => Ok(&self.set(shot)?.items),
+        }
+    }
+
+    /// What `shot` has of its own.
+    pub(crate) fn set(&self, shot: ShotId) -> Result<&Set, Error> {
+        let found = self.shot(shot);
+        Ok(&found.ok_or(Error::ShotNotFound { shot })?.set)
+    }
+
+    /// What each Location and each Shot's own Set holds.
+    fn all_set_items(&self) -> impl Iterator<Item = (SetHolder, &SetItems)> {
+        let scenes = self.scenes.iter();
+        let shared = scenes.map(|scene| (SetHolder::Scene(scene.id), &scene.location.items));
+        let shots = self.shots();
+        shared.chain(shots.map(|shot| (SetHolder::Shot(shot.id), &shot.set.items)))
+    }
+
+    /// Who holds `item`, and all that they hold.
+    pub(crate) fn holder_of(&self, item: SetItemId) -> Result<(SetHolder, &SetItems), Error> {
+        let mut all = self.all_set_items();
+        let found = all.find(|(_, items)| items.ids().any(|id| id == item));
+        found.ok_or(Error::SetItemNotFound { item })
+    }
+
+    /// The Set Piece `item`, who holds it, and all that they hold.
+    pub(crate) fn set_piece(
+        &self,
+        item: SetItemId,
+    ) -> Result<(SetHolder, &SetItems, &SetPiece), Error> {
+        let (holder, items) = self.holder_of(item)?;
+        let piece = items.set_pieces.iter().find(|piece| piece.id == item);
+        Ok((holder, items, piece.ok_or(Error::SetItemNotFound { item })?))
+    }
+
+    /// Refuses `item` unless `shot` inherits it, or would if it didn't hide it.
+    pub(crate) fn check_inherited(&self, shot: ShotId, item: SetItemId) -> Result<(), Error> {
+        // That either doesn't exist says more than that it isn't inherited.
+        self.set(shot)?;
+        self.holder_of(item)?;
+        let location = self.location_of(shot);
+        match location.is_some_and(|location| location.items.ids().any(|id| id == item)) {
+            true => Ok(()),
+            false => Err(Error::SetItemNotInherited { shot, item }),
+        }
+    }
+}
+
 impl Project {
-    /// What there is in `shot`. Fails if it, or an Asset in it, doesn't exist.
+    /// The resolved Set of `shot`. Fails if it, or an Asset in it, doesn't exist.
     pub fn resolved_set(&self, shot: ShotId) -> Result<ResolvedSet, Error> {
-        let found = self.storyboard.shot(shot);
-        let set = &found.ok_or(Error::ShotNotFound { shot })?.set;
+        let set = self.storyboard.set(shot)?;
         let shared = self.storyboard.location_of(shot);
         let shared = shared.map_or(&[][..], |location| &location.items.set_pieces);
         let shown = shared.iter().filter(|item| !set.hidden.contains(&item.id));
@@ -301,55 +361,15 @@ impl Project {
         })
     }
 
-    /// What `holder` holds.
-    pub(crate) fn set_items(&self, holder: SetHolder) -> Result<&SetItems, Error> {
-        let storyboard = &self.storyboard;
-        match holder {
-            SetHolder::Scene(scene) => match storyboard.scene(scene) {
-                Some(scene) => Ok(&scene.location.items),
-                None => Err(Error::SceneNotFound { scene }),
-            },
-            SetHolder::Shot(shot) => match storyboard.shot(shot) {
-                Some(shot) => Ok(&shot.set.items),
-                None => Err(Error::ShotNotFound { shot }),
-            },
+    /// Refuses a project in which something stands as no command would place it,
+    /// so that damage isn't taken for what was wanted.
+    pub(crate) fn check_sets(&self) -> Result<(), Error> {
+        for (_, items) in self.storyboard.all_set_items() {
+            for piece in &items.set_pieces {
+                self.checked_set_piece(piece.clone())?;
+            }
         }
-    }
-
-    /// What `shot` hides of its Location.
-    pub(crate) fn hidden_in(&self, shot: ShotId) -> Result<&BTreeSet<SetItemId>, Error> {
-        let found = self.storyboard.shot(shot);
-        Ok(&found.ok_or(Error::ShotNotFound { shot })?.set.hidden)
-    }
-
-    /// Who holds `item`.
-    pub(crate) fn holder_of(&self, item: SetItemId) -> Result<SetHolder, Error> {
-        let scenes = self.storyboard.scenes.iter();
-        let shared = scenes.map(|scene| (SetHolder::Scene(scene.id), &scene.location.items));
-        let shots = self.storyboard.shots();
-        let own = shots.map(|shot| (SetHolder::Shot(shot.id), &shot.set.items));
-        let mut all = shared.chain(own);
-        let found = all.find(|(_, items)| items.ids().any(|id| id == item));
-        Ok(found.ok_or(Error::SetItemNotFound { item })?.0)
-    }
-
-    /// The Set Piece `item`, and who holds it.
-    pub(crate) fn set_piece(&self, item: SetItemId) -> Result<(SetHolder, &SetPiece), Error> {
-        let holder = self.holder_of(item)?;
-        let mut pieces = self.set_items(holder)?.set_pieces.iter();
-        let piece = pieces.find(|piece| piece.id == item);
-        Ok((holder, piece.ok_or(Error::SetItemNotFound { item })?))
-    }
-
-    /// Refuses `item` unless `shot` inherits it, or would if it didn't hide it.
-    pub(crate) fn check_inherited(&self, shot: ShotId, item: SetItemId) -> Result<(), Error> {
-        self.set_items(SetHolder::Shot(shot))?;
-        self.holder_of(item)?;
-        let location = self.storyboard.location_of(shot);
-        match location.is_some_and(|location| location.items.ids().any(|id| id == item)) {
-            true => Ok(()),
-            false => Err(Error::SetItemNotInherited { shot, item }),
-        }
+        Ok(())
     }
 
     /// The Asset `asset`, if it is one that can stand in a Set.
@@ -422,6 +442,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::media::{BoundingBox, MediaSpec, MeshSpec};
 
     /// A Set source's key was this in M4, and is as long as nothing stands there.
     #[test]
@@ -429,6 +450,69 @@ mod tests {
         let set = ResolvedSet::default();
         let keyed = serde_json::to_value(set.keyed()).unwrap();
         assert_eq!(keyed, json!({ "camera": set.camera }));
+    }
+
+    /// A crate whose mesh is the one byte `blob`.
+    fn crate_of(blob: u8) -> ResolvedSetPiece {
+        ResolvedSetPiece {
+            piece: SetPiece {
+                id: SetItemId(4),
+                name: "Crate".to_owned(),
+                asset: AssetId(1),
+                transform: Transform::default(),
+            },
+            media: MediaRef {
+                blob: BlobHash::of(&[blob]),
+                spec: MediaSpec::Mesh(MeshSpec {
+                    triangles: 12,
+                    materials: 1,
+                    bounds: BoundingBox {
+                        from: [Millionths::ZERO; 3],
+                        to: [Millionths::ONE; 3],
+                    },
+                    animated: false,
+                }),
+            },
+            correction: Correction::NONE,
+        }
+    }
+
+    #[test]
+    fn a_set_piece_is_keyed_by_all_that_is_seen_of_it() {
+        let keyed = |change: &dyn Fn(&mut ResolvedSetPiece)| {
+            let mut piece = crate_of(1);
+            change(&mut piece);
+            let set = ResolvedSet {
+                set_pieces: vec![piece],
+                ..ResolvedSet::default()
+            };
+            serde_json::to_string(&set.keyed()).unwrap()
+        };
+        let two = Millionths::whole(2);
+        let turned = [
+            Millionths::ONE,
+            Millionths::ZERO,
+            Millionths::ZERO,
+            Millionths::ZERO,
+        ];
+        let seen = [
+            keyed(&|_| ()),
+            keyed(&|piece| piece.media.blob = crate_of(2).media.blob),
+            keyed(&|piece| piece.correction.scale = two),
+            keyed(&|piece| piece.correction.rotation = turned),
+            keyed(&|piece| piece.piece.id = SetItemId(5)),
+            keyed(&|piece| piece.piece.transform.position[1] = two),
+            keyed(&|piece| piece.piece.transform.rotation = turned),
+            keyed(&|piece| piece.piece.transform.scale[2] = two),
+        ];
+        let different: BTreeSet<_> = seen.iter().collect();
+        assert_eq!(different.len(), seen.len());
+        for unseen in [
+            keyed(&|piece| piece.piece.name = "Box".to_owned()),
+            keyed(&|piece| piece.piece.asset = AssetId(2)),
+        ] {
+            assert_eq!(unseen, seen[0]);
+        }
     }
 
     #[test]

@@ -464,54 +464,62 @@ impl Change {
                 transform,
             } => {
                 let project = &state.project;
-                let mut items = project.set_items(holder)?.clone();
+                let items = project.storyboard.set_items(holder)?;
                 let item = state.next_ids.set_item();
                 let piece = project.new_set_piece(item, asset, name, transform)?;
-                items.set_pieces.push(piece);
-                (
-                    Edit::SetItems { holder, items },
-                    Some(Report::SetItem(item)),
-                )
+                let items = items.clone().with(piece);
+                let edit = Edit::SetItems { holder, items };
+                (edit, Some(Report::SetItem(item)))
             }
             Change::UpdateSetPiece { item, change } => {
-                let project = &state.project;
-                let (holder, piece) = project.set_piece(item)?;
-                let changed = project.changed_set_piece(piece, change)?;
-                let mut items = project.set_items(holder)?.clone();
-                let mut pieces = items.set_pieces.iter_mut();
-                if let Some(piece) = pieces.find(|piece| piece.id == item) {
-                    *piece = changed;
+                if change.is_empty() {
+                    return Err(names_nothing("update_set_piece"));
                 }
+                let project = &state.project;
+                let (holder, items, piece) = project.storyboard.set_piece(item)?;
+                let changed = project.changed_set_piece(piece, change)?;
+                if changed == *piece {
+                    return Ok((Edit::All(Vec::new()), None));
+                }
+                let items = items.clone().with(changed);
                 (Edit::SetItems { holder, items }, None)
             }
             Change::UpdateSetPieceInShot { shot, item, change } => {
+                if change.is_empty() {
+                    return Err(names_nothing("update_set_piece_in_shot"));
+                }
                 let project = &state.project;
-                project.check_inherited(shot, item)?;
-                let (_, piece) = project.set_piece(item)?;
+                let storyboard = &project.storyboard;
+                storyboard.check_inherited(shot, item)?;
+                let set = storyboard.set(shot)?;
+                let mut hidden = set.hidden.clone();
+                if !hidden.insert(item) {
+                    return Err(Error::SetItemIsHidden { shot, item });
+                }
+                let (_, _, piece) = storyboard.set_piece(item)?;
                 let copy = SetPiece {
                     id: state.next_ids.set_item(),
                     ..project.changed_set_piece(piece, change)?
                 };
                 let report = Report::SetItem(copy.id);
-                let holder = SetHolder::Shot(shot);
-                let mut items = project.set_items(holder)?.clone();
-                items.set_pieces.push(copy);
-                let mut hidden = project.hidden_in(shot)?.clone();
-                hidden.insert(item);
                 let edits = vec![
                     Edit::SetHidden { shot, hidden },
-                    Edit::SetItems { holder, items },
+                    Edit::SetItems {
+                        holder: SetHolder::Shot(shot),
+                        items: set.items.clone().with(copy),
+                    },
                 ];
                 (Edit::All(edits), Some(report))
             }
             Change::RemoveSetItem { item } => {
-                let holder = state.project.holder_of(item)?;
-                let items = state.project.set_items(holder)?.without(item);
+                let (holder, items) = state.project.storyboard.holder_of(item)?;
+                let items = items.without(item);
                 (Edit::SetItems { holder, items }, None)
             }
             Change::HideSetItem { shot, item } => {
-                state.project.check_inherited(shot, item)?;
-                let mut hidden = state.project.hidden_in(shot)?.clone();
+                let storyboard = &state.project.storyboard;
+                storyboard.check_inherited(shot, item)?;
+                let mut hidden = storyboard.set(shot)?.hidden.clone();
                 let edit = match hidden.insert(item) {
                     true => Edit::SetHidden { shot, hidden },
                     false => Edit::All(Vec::new()),
@@ -519,12 +527,13 @@ impl Change {
                 (edit, None)
             }
             Change::ShowSetItem { shot, item } => {
-                let mut hidden = state.project.hidden_in(shot)?.clone();
+                let storyboard = &state.project.storyboard;
+                let mut hidden = storyboard.set(shot)?.hidden.clone();
                 if hidden.remove(&item) {
                     return Ok((Edit::SetHidden { shot, hidden }, None));
                 }
-                // It is there already, if it is at all.
-                state.project.holder_of(item)?;
+                // It is there already, if the Shot inherits it at all.
+                storyboard.check_inherited(shot, item)?;
                 (Edit::All(Vec::new()), None)
             }
             Change::CreateCharacter { name } => {
