@@ -274,6 +274,21 @@ impl Packet {
         Packet(packet)
     }
 
+    /// A packet of a copy of `bytes`, or `None` if they are more than one holds.
+    pub(super) fn of(bytes: &[u8]) -> Option<Packet> {
+        let size = i32::try_from(bytes.len()).ok()?;
+        let packet = Packet::new();
+        // SAFETY: the packet is ours and empty. On success it has room for
+        // `size` bytes, which can't overlap with `bytes`.
+        unsafe {
+            if sys::av_new_packet(packet.0, size) < 0 {
+                return None;
+            }
+            ptr::copy_nonoverlapping(bytes.as_ptr(), (*packet.0).data, bytes.len());
+        }
+        Some(packet)
+    }
+
     fn get(&self) -> &sys::AVPacket {
         // SAFETY: allocated in `new` and freed only on drop.
         unsafe { &*self.0 }

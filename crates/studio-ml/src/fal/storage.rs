@@ -19,9 +19,7 @@ use reqwest::Method;
 use reqwest::header::{CONTENT_TYPE, HeaderName, HeaderValue, RANGE};
 use serde::Deserialize;
 use serde_json::json;
-use studio_core::{
-    FailureKind, JobFailure, JobInput, JobPhase, JobWorkspace, MediaRef, MediaSpec, ProviderError,
-};
+use studio_core::{FailureKind, JobFailure, JobPhase, JobWorkspace, MediaRef, ProviderError};
 use tempfile::TempPath;
 use tokio::sync::Mutex as Gate;
 
@@ -80,8 +78,8 @@ pub(super) const SOUND_TERMS: &str = "fal gets the recording, or an uncompressed
 
 /// [`MEDIA_TERMS`] for an Endpoint that makes a video by a sound, from a picture,
 /// another video or neither.
-pub(super) const SPOKEN_TERMS: &str = "fal gets the sound, and the image as it is or a copy of \
-     the video without its own sound, and is asked to delete every uploaded file after 24 hours. \
+pub(super) const SPOKEN_TERMS: &str = "fal gets the sound, and the image or a copy of the video \
+     without its own sound, and is asked to delete every uploaded file after 24 hours. \
      Until then anyone with its link can open it. By default, fal keeps the request, with the \
      prompt and those links, for 90 days, and what it makes for at least 7 days, open to anyone \
      with the link to it";
@@ -119,32 +117,6 @@ pub(super) struct Upload {
     pub length: u64,
     /// Removes the file afterwards, if it was made for this.
     pub _made: Option<TempPath>,
-}
-
-impl Upload {
-    /// `input`, a picture of `largest` bytes at most, as it is.
-    pub async fn picture(input: &JobInput, largest: u64) -> Result<Upload, ProviderError> {
-        let content_type = content_type(input)?;
-        let length = tokio::fs::metadata(&input.file).await;
-        let length = length
-            .map_err(|error| {
-                let reason = format!("the picture can't be read: {error}");
-                ProviderError::Failed(JobFailure::new(FailureKind::InvalidRequest, reason))
-            })?
-            .len();
-        if length > largest {
-            return Err(unsupported(format!(
-                "its picture has {length} bytes, and the Model takes {largest} at most"
-            )));
-        }
-        Ok(Upload {
-            what: "picture",
-            content_type,
-            file: input.file.clone(),
-            length,
-            _made: None,
-        })
-    }
 }
 
 impl Storage {
@@ -208,22 +180,6 @@ impl Storage {
         let gate = Arc::new(Gate::default());
         under_way.insert(media.clone(), Arc::downgrade(&gate));
         gate
-    }
-}
-
-/// What kind of picture `input` is, for the ones fal's Models read.
-fn content_type(input: &JobInput) -> Result<&'static str, ProviderError> {
-    let codec = match &input.media.spec {
-        MediaSpec::Image(image) => &*image.codec,
-        _ => return Err(unsupported("it takes a picture".to_owned())),
-    };
-    match codec {
-        "png" => Ok("image/png"),
-        "jpeg" => Ok("image/jpeg"),
-        "webp" => Ok("image/webp"),
-        other => Err(unsupported(format!(
-            "its picture is a {other}, and fal takes PNG, JPEG and WebP"
-        ))),
     }
 }
 
@@ -305,8 +261,4 @@ fn not_uploaded(what: &str, error: HttpError) -> ProviderError {
         kind,
         reason: words,
     })
-}
-
-fn unsupported(reason: String) -> ProviderError {
-    ProviderError::Unsupported { reason }
 }

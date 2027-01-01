@@ -9,6 +9,7 @@ use studio_core::{ColorMeta, ColorRange, FrameRequest, MediaError, PixelFormat, 
 
 use super::decode::{Decoder, RawFrame};
 use super::error_text;
+use crate::size::fit;
 
 /// A converted picture: tightly packed rows in the requested layout.
 pub(crate) struct Picture {
@@ -124,27 +125,6 @@ pub(super) fn sws_matrix(matrix: YuvMatrix) -> c_int {
     }
 }
 
-/// The largest size within `max` that keeps `width`:`height`, never larger
-/// than the source.
-fn fit(width: c_int, height: c_int, max: Option<(u32, u32)>) -> (c_int, c_int) {
-    let Some((max_w, max_h)) = max else {
-        return (width, height);
-    };
-    let (w, h) = (i64::from(width), i64::from(height));
-    let (mw, mh) = (i64::from(max_w).max(1), i64::from(max_h).max(1));
-    if w <= mw && h <= mh {
-        return (width, height);
-    }
-    // Width-limited when w/h >= mw/mh; round the other side to nearest.
-    let (out_w, out_h) = if w * mh >= h * mw {
-        (mw, ((h * mw * 2 + w) / (w * 2)).max(1))
-    } else {
-        (((w * mh * 2 + h) / (h * 2)).max(1), mh)
-    };
-    // Both are at most the source's size, which fits a c_int.
-    (out_w as c_int, out_h as c_int)
-}
-
 struct Scaler {
     source: Source,
     format: PixelFormat,
@@ -159,7 +139,9 @@ unsafe impl Send for Scaler {}
 
 impl Scaler {
     fn new(source: Source, request: FrameRequest) -> Result<Scaler, MediaError> {
-        let (width, height) = fit(source.width, source.height, request.max_size);
+        let (width, height) = fit(source.width as u32, source.height as u32, request.max_size);
+        // No larger than the source's, which fit.
+        let (width, height) = (width as c_int, height as c_int);
         let target = match request.format {
             PixelFormat::Rgba8 => sys::AVPixelFormat::AV_PIX_FMT_RGBA,
             PixelFormat::Rgb8 => sys::AVPixelFormat::AV_PIX_FMT_RGB24,
@@ -167,6 +149,11 @@ impl Scaler {
             PixelFormat::P010 => {
                 return Err(MediaError::Unsupported {
                     reason: "10-bit P010 frames cannot be decoded yet".to_owned(),
+                });
+            }
+            PixelFormat::RgbaF32 => {
+                return Err(MediaError::Unsupported {
+                    reason: "only pictures are read in linear light, not video".to_owned(),
                 });
             }
         };
@@ -272,7 +259,9 @@ impl Scaler {
         match format {
             PixelFormat::Rgba8 => pack(0, width * 4, height),
             PixelFormat::Rgb8 => pack(0, width * 3, height),
-            PixelFormat::P010 => unreachable!("a Scaler is never made for P010"),
+            PixelFormat::P010 | PixelFormat::RgbaF32 => {
+                unreachable!("a Scaler is never made for these")
+            }
             PixelFormat::Nv12 => {
                 pack(0, width, height);
                 pack(1, 2 * width.div_ceil(2), height.div_ceil(2));
@@ -280,7 +269,7 @@ impl Scaler {
         }
         let range = match format {
             PixelFormat::Nv12 | PixelFormat::P010 => ColorRange::Limited,
-            PixelFormat::Rgba8 | PixelFormat::Rgb8 => ColorRange::Full,
+            PixelFormat::Rgba8 | PixelFormat::Rgb8 | PixelFormat::RgbaF32 => ColorRange::Full,
         };
         Ok(Picture {
             width: width as u32,
@@ -301,20 +290,5 @@ impl Drop for Scaler {
             sys::sws_freeContext(self.ctx);
             sys::av_frame_free(&mut self.out);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::fit;
-
-    #[test]
-    fn a_picture_fits_inside_the_maximum_keeping_its_aspect_ratio() {
-        assert_eq!(fit(64, 48, None), (64, 48));
-        assert_eq!(fit(64, 48, Some((100, 100))), (64, 48));
-        assert_eq!(fit(64, 48, Some((32, 32))), (32, 24));
-        assert_eq!(fit(1920, 1080, Some((1280, 1280))), (1280, 720));
-        assert_eq!(fit(1080, 1920, Some((1280, 1280))), (720, 1280));
-        assert_eq!(fit(1000, 1, Some((10, 10))), (10, 1));
     }
 }

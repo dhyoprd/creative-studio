@@ -8,6 +8,7 @@ mod decode;
 mod demux;
 mod encode;
 mod mjpeg;
+mod picture;
 mod resample;
 mod scale;
 mod sound;
@@ -23,8 +24,9 @@ pub(crate) use decode::{Decoder, RawFrame, Received, Speaker};
 pub(crate) use demux::{Input, Packet};
 pub(crate) use encode::Encoder;
 pub(crate) use mjpeg::MjpegEncoder;
+pub(crate) use picture::{MAX_PICTURE_PIXELS, PictureCodec, decode_picture};
 pub(crate) use resample::{Resampler, ToFloat};
-pub(crate) use scale::Converter;
+pub(crate) use scale::{Converter, Picture};
 pub(crate) use sound::{SoundCodec, SoundFile};
 
 use crate::License;
@@ -189,6 +191,8 @@ mod smoke {
             "webp",
             "tiff",
             "bmp",
+            "exr",
+            "hdr",
             "gif",
             "aac",
             "mp3float",

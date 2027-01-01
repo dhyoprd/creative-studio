@@ -23,6 +23,7 @@ that ship with the binaries. M13 publishes these with each release.
 The build contains only what the engine needs:
 
 - demuxers, parsers and decoders for common image, video and audio imports
+- the decoders of OpenEXR and Radiance HDR pictures, which get a whole file at once
 - the Matroska, WebM and WAV muxers
 - FFV1, MJPEG, 16-bit and 32-bit float PCM, swscale and swresample
 - SVT-AV1 for AV1 encoding, dav1d for AV1 decoding, and libvpx for VP9 encoding and decoding

@@ -24,7 +24,7 @@
 --disable-avdevice
 --disable-avfilter
 
-# External libraries. zlib backs the PNG and TIFF decoders.
+# External libraries. zlib backs the PNG, TIFF and OpenEXR decoders.
 --enable-zlib
 --enable-libdav1d
 --enable-libopus
@@ -36,7 +36,7 @@
 # Import: demuxers, parsers and decoders for common image, video and audio files.
 --enable-demuxer=matroska,mov,avi,mpegts,image2,image_png_pipe,image_jpeg_pipe,image_webp_pipe,image_tiff_pipe,image_bmp_pipe,gif,wav,aiff,mp3,flac,ogg,aac
 --enable-parser=h264,hevc,vp8,vp9,av1,mpeg4video,mpegvideo,mjpeg,dnxhd,prores,png,webp,gif,bmp,aac,ac3,mpegaudio,opus,vorbis,flac
---enable-decoder=h264,hevc,vp8,vp9,libvpx_vp9,libdav1d,prores,mpeg2video,mpeg4,mjpeg,dnxhd,ffv1,png,webp,tiff,bmp,gif,rawvideo
+--enable-decoder=h264,hevc,vp8,vp9,libvpx_vp9,libdav1d,prores,mpeg2video,mpeg4,mjpeg,dnxhd,ffv1,png,webp,tiff,bmp,exr,hdr,gif,rawvideo
 --enable-decoder=aac,ac3,eac3,mp3float,opus,vorbis,flac,alac
 --enable-decoder=pcm_u8,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le,pcm_f64le,pcm_s16be,pcm_s24be,pcm_s32be,pcm_f32be,pcm_alaw,pcm_mulaw
 

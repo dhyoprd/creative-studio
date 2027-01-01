@@ -25,7 +25,7 @@ fn color(format: PixelFormat) -> ColorMeta {
             matrix: YuvMatrix::Bt709,
             range: ColorRange::Limited,
         },
-        PixelFormat::Rgba8 | PixelFormat::Rgb8 => ColorMeta {
+        PixelFormat::Rgba8 | PixelFormat::Rgb8 | PixelFormat::RgbaF32 => ColorMeta {
             matrix: YuvMatrix::Bt709,
             range: ColorRange::Full,
         },
@@ -69,7 +69,7 @@ fn sized(format: PixelFormat, index: u64, (width, height): (u32, u32)) -> Frame 
             let byte = (state >> 32) as u8;
             match format {
                 PixelFormat::Nv12 | PixelFormat::P010 => 16 + byte % 220,
-                PixelFormat::Rgba8 | PixelFormat::Rgb8 => byte,
+                PixelFormat::Rgba8 | PixelFormat::Rgb8 | PixelFormat::RgbaF32 => byte,
             }
         })
         .collect();
@@ -330,13 +330,14 @@ fn a_zero_size_or_rate_is_refused() {
 }
 
 #[test]
-fn ten_bit_p010_frames_are_unsupported_until_media_encodes_them() {
-    let (_dir, file) = temp("p010.mkv");
-    let p010 = encoding(VideoCodec::Ffv1, PixelFormat::P010);
-    assert!(matches!(
-        Writer::new().create(&file, &p010),
-        Err(MediaError::Unsupported { .. })
-    ));
+fn frames_of_ten_bits_or_in_linear_light_are_not_encoded() {
+    let (_dir, file) = temp("refused.mkv");
+    for format in [PixelFormat::P010, PixelFormat::RgbaF32] {
+        assert!(matches!(
+            Writer::new().create(&file, &encoding(VideoCodec::Ffv1, format)),
+            Err(MediaError::Unsupported { .. })
+        ));
+    }
 }
 
 #[test]
@@ -391,9 +392,9 @@ fn the_same_still_writes_byte_identical_files_whatever_was_there() {
 fn a_still_it_cannot_keep_exactly_is_refused_and_leaves_no_file() {
     let (dir, file) = temp("refused.png");
     let writer = Writer::new();
-    for yuv in [PixelFormat::Nv12, PixelFormat::P010] {
+    for other in [PixelFormat::Nv12, PixelFormat::P010, PixelFormat::RgbaF32] {
         assert!(matches!(
-            writer.write_still(&file, &frame(yuv, 0)),
+            writer.write_still(&file, &frame(other, 0)),
             Err(MediaError::Unsupported { .. })
         ));
     }

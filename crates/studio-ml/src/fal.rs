@@ -12,6 +12,7 @@ mod client;
 mod depth;
 mod links;
 mod models;
+mod picture;
 mod queue;
 mod sound;
 mod steady;
@@ -161,7 +162,7 @@ impl Fal {
                 && let MediaSpec::Image(_) = media.spec
             {
                 // So that none is sent if another can't be.
-                Upload::picture(given, largest.picture.unwrap_or(u64::MAX)).await?;
+                Upload::picture(given, largest.picture, workspace).await?;
             }
         }
         for media in request.inputs() {
@@ -173,9 +174,10 @@ impl Fal {
                     });
                 }
                 Takes::Picture { field, largest } => {
-                    let picture = Upload::picture(given, largest.unwrap_or(u64::MAX)).await?;
+                    let picture = Upload::picture(given, largest, workspace).await?;
                     let picture = std::future::ready(Ok(picture));
-                    let link = self.storage.link(&client, media, "", picture, workspace);
+                    let how = picture::how(media);
+                    let link = self.storage.link(&client, media, how, picture, workspace);
                     (field, unless_cancelled(workspace, link).await?)
                 }
                 Takes::Several { largest, .. } => {
@@ -198,9 +200,9 @@ impl Fal {
                             unless_cancelled(workspace, link).await?
                         }
                         MediaSpec::Image(_) => {
-                            let largest = largest.picture.unwrap_or(u64::MAX);
-                            let picture = Upload::picture(given, largest);
-                            let link = self.storage.link(&client, media, "", picture, workspace);
+                            let picture = Upload::picture(given, largest.picture, workspace);
+                            let how = picture::how(media);
+                            let link = self.storage.link(&client, media, how, picture, workspace);
                             unless_cancelled(workspace, link).await?
                         }
                         MediaSpec::Mesh(_) | MediaSpec::Splat(_) => {

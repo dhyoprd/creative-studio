@@ -260,6 +260,11 @@ pub enum PixelFormat {
     /// the 10-bit value in the high bits. What hardware decoders give for
     /// 10-bit video; `studio-media` does not read or write it yet.
     P010,
+    /// R, G, B, A per pixel as little-endian 32-bit floating-point numbers, in
+    /// linear light: 1 is white, and what shines is above it. R, G and B are
+    /// those of BT.709 and aren't multiplied by A. Pictures are read in it,
+    /// and nothing is written in it.
+    RgbaF32,
 }
 
 /// The YUV matrix that relates a frame's luma and chroma to RGB.
@@ -300,6 +305,7 @@ impl PixelFormat {
             PixelFormat::Rgba8 => w * h * 4,
             PixelFormat::Rgb8 => w * h * 3,
             PixelFormat::Nv12 => w * h + 2 * w.div_ceil(2) * h.div_ceil(2),
+            PixelFormat::RgbaF32 => w * h * 16,
             PixelFormat::P010 => 2 * (w * h + 2 * w.div_ceil(2) * h.div_ceil(2)),
         }
     }
@@ -677,9 +683,10 @@ pub trait MediaWriter: Send + Sync {
 
     /// Writes `frame` to `file` as a still, replacing anything there. It is
     /// lossless: a reader gives every sample back as it was, alpha too.
-    /// Takes the RGB layouts and fails with [`MediaError::Unsupported`] for
-    /// the YUV ones, which no still format keeps exactly. The time the Frame
-    /// starts at is not kept. Leaves no file if it fails.
+    /// Takes the RGB layouts of 8 bits and fails with
+    /// [`MediaError::Unsupported`] for the others, which it wouldn't keep
+    /// exactly. The time the Frame starts at is not kept. Leaves no file if it
+    /// fails.
     fn write_still(&self, file: &Path, frame: &Frame) -> Result<(), MediaError>;
 
     /// Starts writing `file` as sound alone, replacing anything there. It is

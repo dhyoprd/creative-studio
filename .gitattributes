@@ -4,6 +4,7 @@ crates/studio-core/schema/*.json text eol=lf
 # Media fixtures are hashed and decoded byte for byte: never convert them.
 crates/studio-media/tests/fixtures/* binary
 crates/studio-media/tests/fixtures/*.sh text eol=lf
+crates/studio-media/tests/fixtures/*.py text eol=lf diff merge
 
 # fetch.sh runs in Git Bash on Windows, which needs LF endings.
 third_party/onnxruntime/fetch.sh text eol=lf

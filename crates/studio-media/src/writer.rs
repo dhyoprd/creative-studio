@@ -44,9 +44,14 @@ fn check(encoding: &VideoEncoding) -> Result<Rational, MediaError> {
             encoding.width, encoding.height
         )));
     }
-    if encoding.format == PixelFormat::P010 {
+    let unsupported = match encoding.format {
+        PixelFormat::P010 => Some("10-bit frames cannot be encoded yet"),
+        PixelFormat::RgbaF32 => Some("frames in linear light cannot be encoded"),
+        PixelFormat::Nv12 | PixelFormat::Rgb8 | PixelFormat::Rgba8 => None,
+    };
+    if let Some(reason) = unsupported {
         return Err(MediaError::Unsupported {
-            reason: "10-bit P010 frames cannot be encoded yet".to_owned(),
+            reason: reason.to_owned(),
         });
     }
     (encoding.frame_rate > Rational::ZERO)

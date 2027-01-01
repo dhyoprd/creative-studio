@@ -110,6 +110,18 @@ fn it_lists_a_video_with_the_length_sample_rate_and_channels_of_its_sound() {
 }
 
 #[test]
+fn it_lists_a_picture_brighter_than_a_screen_like_any_other() {
+    let mut ui = UiHarness::open();
+    open_project(&mut ui, |root, project| {
+        import(root, project, "bright.hdr");
+    });
+
+    for text in ["bright.hdr", "Image", "64 × 48"] {
+        assert!(ui.has(text), "{text}");
+    }
+}
+
+#[test]
 fn it_lists_a_still_with_its_kind_and_size_but_no_duration_or_frame_rate() {
     let mut ui = UiHarness::open();
     open_project(&mut ui, |root, project| {

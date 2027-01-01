@@ -7,6 +7,7 @@ use studio_core::MediaError;
 
 use super::demux::{Input, Packet};
 use super::error_text;
+use super::picture::{PictureCodec, marked_buffer};
 use crate::Decoding;
 
 /// A decoder for one video or audio stream.
@@ -41,10 +42,8 @@ impl Decoder {
                 input.codec_name()
             )));
         }
-        // SAFETY: `codec` is a registered decoder.
-        let ctx = unsafe { sys::avcodec_alloc_context3(codec) };
-        assert!(!ctx.is_null(), "out of memory allocating a decoder");
-        let decoder = Decoder { ctx };
+        let decoder = Decoder::of(codec);
+        let ctx = decoder.ctx;
         // SAFETY: `ctx` is freshly allocated and `codecpar` valid.
         let copied = unsafe { sys::avcodec_parameters_to_context(ctx, stream.codecpar) };
         if copied < 0 {
@@ -58,12 +57,66 @@ impl Decoder {
                 Decoding::Software => (*ctx).thread_count = 0,
             }
         }
-        // SAFETY: `ctx` was allocated for `codec`; no options are passed.
-        let opened = unsafe { sys::avcodec_open2(ctx, codec, ptr::null_mut()) };
-        if opened < 0 {
-            return Err(unsupported(error_text(opened)));
+        decoder.opened(codec)
+    }
+
+    /// A decoder for one picture of at most `most` pixels, whose bytes come in
+    /// one packet. What it can't read of the picture it leaves marked, see
+    /// [`marked_buffer`].
+    pub(super) fn of_picture(
+        picture: &PictureCodec,
+        name: &str,
+        most: u64,
+    ) -> Result<Decoder, MediaError> {
+        // SAFETY: looks the id up in a static table.
+        let codec = unsafe { sys::avcodec_find_decoder(picture.id()) };
+        if codec.is_null() {
+            return Err(MediaError::Unsupported {
+                reason: format!("this engine has no {name} decoder"),
+            });
         }
-        Ok(decoder)
+        let decoder = Decoder::of(codec);
+        // SAFETY: the context is ours and not yet opened.
+        unsafe {
+            (*decoder.ctx).thread_count = 0;
+            // One picture has no others to be decoded beside.
+            (*decoder.ctx).thread_type = sys::FF_THREAD_SLICE;
+            (*decoder.ctx).max_pixels = most as i64;
+            (*decoder.ctx).get_buffer2 = Some(marked_buffer);
+        }
+        for (option, value) in picture.options() {
+            // SAFETY: the decoder's own options are where its context points to,
+            // and it copies both strings.
+            let set = unsafe {
+                sys::av_opt_set((*decoder.ctx).priv_data, option.as_ptr(), value.as_ptr(), 0)
+            };
+            if set < 0 {
+                return Err(MediaError::Unsupported {
+                    reason: error_text(set),
+                });
+            }
+        }
+        decoder.opened(codec)
+    }
+
+    /// A context for `codec`, a registered decoder, which isn't opened yet.
+    fn of(codec: *const sys::AVCodec) -> Decoder {
+        // SAFETY: `codec` is a registered decoder.
+        let ctx = unsafe { sys::avcodec_alloc_context3(codec) };
+        assert!(!ctx.is_null(), "out of memory allocating a decoder");
+        Decoder { ctx }
+    }
+
+    /// The same, opened for the `codec` that it was made for.
+    fn opened(self, codec: *const sys::AVCodec) -> Result<Decoder, MediaError> {
+        // SAFETY: the context was allocated for `codec`; no options are passed.
+        let opened = unsafe { sys::avcodec_open2(self.ctx, codec, ptr::null_mut()) };
+        if opened < 0 {
+            return Err(MediaError::Unsupported {
+                reason: error_text(opened),
+            });
+        }
+        Ok(self)
     }
 
     /// Sends a packet, or `None` to drain the decoder at the end of input.

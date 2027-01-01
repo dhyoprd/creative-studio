@@ -530,6 +530,31 @@ fn playback_never_bumps_the_revision_or_disturbs_undo() {
     assert!(snapshot.project.assets.iter().any(|a| a.id == asset));
 }
 
+/// As far as a screen goes, which is white where there is a lamp.
+#[test]
+fn a_picture_brighter_than_a_screen_shows_like_any_other() {
+    let root = TestRoot::new();
+    let (project, _, _) = create_project(&root, "Pilot");
+    for name in ["bright.exr", "bright.hdr"] {
+        let asset = root.import(project, fixture(name));
+        let source = PlaybackSource::Asset { asset };
+
+        let stream = start_playback(&root, project, source, Rational::ZERO, true);
+
+        let shown = wait_frame(&root, stream, Rational::ZERO);
+        let quarters = [(1, 1), (3, 1), (1, 3), (3, 3)];
+        let colors = quarters.map(|(x, y)| {
+            let at = (y * shown.height / 4 * shown.width + x * shown.width / 4) as usize * 4;
+            [0, 1, 2].map(|channel| shown.data[at + channel])
+        });
+        let expected = [[188, 0, 0], [0, 255, 0], [0, 0, 137], [255; 3]];
+        for (color, expected) in colors.as_flattened().iter().zip(expected.as_flattened()) {
+            assert!(color.abs_diff(*expected) <= 8, "{name}: {colors:?}");
+        }
+        stop_playback(&root, project, stream);
+    }
+}
+
 #[test]
 fn closing_the_project_stops_its_playbacks_with_project_closed() {
     let root = TestRoot::new();

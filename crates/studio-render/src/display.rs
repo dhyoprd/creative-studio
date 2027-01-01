@@ -91,6 +91,11 @@ impl Display {
                     .collect();
                 Ok(self.rgba8(gpu, &rgba, width, height))
             }
+            PixelFormat::RgbaF32 => {
+                let numbers = frame.data.as_chunks::<4>().0.iter();
+                let numbers: Vec<f32> = numbers.map(|bytes| f32::from_le_bytes(*bytes)).collect();
+                self.linear(gpu, width, height, numbers.as_chunks().0)
+            }
         }
     }
 
