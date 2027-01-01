@@ -173,10 +173,10 @@ pub enum Error {
     #[error("cannot import {}: {reason}", path.display())]
     MediaUnreadable { path: PathBuf, reason: String },
 
-    /// `import_media` read the file, but it is not an image, video or audio
+    /// `import_media` read the file, but it is not an image, video, audio or 3D
     /// file this engine decodes. Nothing was imported.
     #[error(
-        "cannot import {}: it is not a supported image, video or audio file: {reason}",
+        "cannot import {}: it is not a supported image, video, audio or 3D file: {reason}",
         path.display()
     )]
     MediaUnsupported { path: PathBuf, reason: String },

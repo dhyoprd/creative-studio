@@ -10,7 +10,7 @@ use std::time::Duration;
 use tempfile::TempDir;
 
 use crate::analysis::JobAnalysis;
-use crate::asset;
+use crate::asset::{self, Readers};
 use crate::blobs::BlobStore;
 use crate::cache::{NodeCache, identify_a_person};
 use crate::cloning::JobCloning;
@@ -25,7 +25,7 @@ use crate::jobs::{
 };
 use crate::ledger::{JobChange, JobEnd, JobRecordId};
 use crate::live_jobs::{LiveJob, LiveJobs};
-use crate::media::{Frame, MediaReader, MediaWriter};
+use crate::media::{Frame, MediaWriter};
 use crate::model::ProjectId;
 use crate::models::WeightNews;
 use crate::money::Usd;
@@ -109,7 +109,7 @@ impl LedgerEntry {
 /// What every Job's workspace offers its Provider.
 #[derive(Clone)]
 pub(crate) struct Desk {
-    pub(crate) media_reader: Arc<dyn MediaReader>,
+    pub(crate) readers: Readers,
     pub(crate) media_writer: Arc<dyn MediaWriter>,
     pub(crate) previews: Arc<dyn PreviewSink>,
     pub(crate) weights: WeightNews,
@@ -143,7 +143,7 @@ impl Workspace {
         let given = JobWorkspace {
             dir: dir.path().to_owned(),
             inputs,
-            media_reader: desk.media_reader.clone(),
+            media_reader: desk.readers.media.clone(),
             media_writer: desk.media_writer.clone(),
             previews: reports.clone(),
             phases: reports,
@@ -449,12 +449,12 @@ impl Watch {
         }
         let (home, ports, key) = (self.home.clone(), self.ports.clone(), self.live.key);
         let order = self.live.order.clone();
-        let reader = self.desk.media_reader.clone();
+        let readers = self.desk.readers.clone();
         let passed_on = self.passed_on.clone();
         let workspace = self.workspace.as_ref().expect("it was polled with one");
         let dir = workspace.given.dir.clone();
         let kept = blocking(move || {
-            let values = match collect(outputs, passed_on, &ports, &dir, &home.blobs, &*reader) {
+            let values = match collect(outputs, passed_on, &ports, &dir, &home.blobs, &readers) {
                 Ok(values) => values,
                 Err(kept) => return kept,
             };
@@ -578,7 +578,7 @@ fn collect(
     ports: &[PortDecl],
     dir: &Path,
     blobs: &BlobStore,
-    reader: &dyn MediaReader,
+    readers: &Readers,
 ) -> Result<Values, Kept> {
     let mut values = Values::new();
     // How long the last sound is.
@@ -603,7 +603,7 @@ fn collect(
     for (port, output) in ports.iter().zip(outputs) {
         let value = match output {
             JobOutput::File(file) => {
-                let media = ingest(&file, dir, blobs, reader)?;
+                let media = ingest(&file, dir, blobs, readers)?;
                 heard = length(&media).or(heard);
                 Value::Media(media)
             }
@@ -644,19 +644,14 @@ fn collect(
 }
 
 /// Ingests the output `file`, which must be in `dir`.
-fn ingest(
-    file: &Path,
-    dir: &Path,
-    blobs: &BlobStore,
-    reader: &dyn MediaReader,
-) -> Result<MediaRef, Kept> {
+fn ingest(file: &Path, dir: &Path, blobs: &BlobStore, readers: &Readers) -> Result<MediaRef, Kept> {
     if !file.starts_with(dir) {
         return Err(Kept::Refused(format!(
             "the Job reported an output outside its workspace: {}",
             file.display()
         )));
     }
-    let ingested = asset::ingest(blobs, reader, file).map_err(|error| {
+    let ingested = asset::ingest_any(blobs, readers, file).map_err(|error| {
         let reason = format!("cannot ingest the Job's output: {error}");
         match error {
             // Such as a full disk, which says nothing about the output.

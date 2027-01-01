@@ -250,6 +250,7 @@ mod tests {
     /// Asset 1, an image of 40 by 30 pixels.
     fn image() -> Vec<Asset> {
         vec![Asset {
+            correction: Default::default(),
             id: AssetId(1),
             name: "ana.png".to_owned(),
             blob: BlobHash::of(b"png"),

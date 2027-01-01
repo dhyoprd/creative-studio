@@ -1,0 +1,239 @@
+{
+ "asset": {
+  "version": "2.0",
+  "generator": "make.py"
+ },
+ "bufferViews": [
+  {
+   "buffer": 0,
+   "byteOffset": 0,
+   "byteLength": 73
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 76,
+   "byteLength": 288
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 364,
+   "byteLength": 288
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 652,
+   "byteLength": 192
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 844,
+   "byteLength": 72
+  },
+  {
+   "buffer": 1,
+   "byteOffset": 0,
+   "byteLength": 288
+  },
+  {
+   "buffer": 1,
+   "byteOffset": 288,
+   "byteLength": 288
+  },
+  {
+   "buffer": 1,
+   "byteOffset": 576,
+   "byteLength": 192
+  },
+  {
+   "buffer": 1,
+   "byteOffset": 768,
+   "byteLength": 72
+  }
+ ],
+ "images": [
+  {
+   "uri": "wood%20grain.png"
+  }
+ ],
+ "textures": [
+  {
+   "source": 0
+  }
+ ],
+ "materials": [
+  {
+   "pbrMetallicRoughness": {
+    "baseColorTexture": {
+     "index": 0
+    },
+    "metallicFactor": 0.0
+   }
+  },
+  {
+   "pbrMetallicRoughness": {
+    "baseColorFactor": [
+     0.1,
+     0.2,
+     0.8,
+     1.0
+    ]
+   }
+  }
+ ],
+ "accessors": [
+  {
+   "bufferView": 1,
+   "componentType": 5126,
+   "count": 24,
+   "type": "VEC3",
+   "min": [
+    -0.25,
+    0.0,
+    -0.25
+   ],
+   "max": [
+    0.25,
+    0.5,
+    0.25
+   ]
+  },
+  {
+   "bufferView": 2,
+   "componentType": 5126,
+   "count": 24,
+   "type": "VEC3",
+   "min": [
+    -1.0,
+    -1.0,
+    -1.0
+   ],
+   "max": [
+    1.0,
+    1.0,
+    1.0
+   ]
+  },
+  {
+   "bufferView": 3,
+   "componentType": 5126,
+   "count": 24,
+   "type": "VEC2"
+  },
+  {
+   "bufferView": 4,
+   "componentType": 5123,
+   "count": 36,
+   "type": "SCALAR"
+  },
+  {
+   "bufferView": 5,
+   "componentType": 5126,
+   "count": 24,
+   "type": "VEC3",
+   "min": [
+    -0.25,
+    0.5,
+    -0.25
+   ],
+   "max": [
+    0.25,
+    1.0,
+    -0.15
+   ]
+  },
+  {
+   "bufferView": 6,
+   "componentType": 5126,
+   "count": 24,
+   "type": "VEC3",
+   "min": [
+    -1.0,
+    -1.0,
+    -1.0
+   ],
+   "max": [
+    1.0,
+    1.0,
+    1.0
+   ]
+  },
+  {
+   "bufferView": 7,
+   "componentType": 5126,
+   "count": 24,
+   "type": "VEC2"
+  },
+  {
+   "bufferView": 8,
+   "componentType": 5123,
+   "count": 36,
+   "type": "SCALAR"
+  }
+ ],
+ "meshes": [
+  {
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 0,
+      "NORMAL": 1,
+      "TEXCOORD_0": 2
+     },
+     "indices": 3,
+     "material": 0
+    },
+    {
+     "attributes": {
+      "POSITION": 4,
+      "NORMAL": 5,
+      "TEXCOORD_0": 6
+     },
+     "indices": 7,
+     "material": 1
+    }
+   ],
+   "name": "chair"
+  }
+ ],
+ "nodes": [
+  {
+   "mesh": 0
+  },
+  {
+   "mesh": 0,
+   "scale": [
+    0.5,
+    0.5,
+    0.5
+   ],
+   "translation": [
+    1.0,
+    0.0,
+    0.0
+   ]
+  }
+ ],
+ "scenes": [
+  {
+   "nodes": [
+    0,
+    1
+   ]
+  }
+ ],
+ "scene": 0,
+ "buffers": [
+  {
+   "uri": "parts/seat.bin",
+   "byteLength": 916
+  },
+  {
+   "uri": "./parts/back.bin",
+   "byteLength": 840
+  }
+ ],
+ "extras": {
+  "note": "kept",
+  "exact": 0.1
+ }
+}

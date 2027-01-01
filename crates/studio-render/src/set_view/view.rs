@@ -184,7 +184,7 @@ fn apply(matrix: &Matrix, point: [f64; 4]) -> [f64; 4] {
 }
 
 /// `matrix` times `other`.
-pub(super) fn after(matrix: &Matrix, other: &Matrix) -> Matrix {
+pub(crate) fn after(matrix: &Matrix, other: &Matrix) -> Matrix {
     other.map(|column| apply(matrix, column))
 }
 

@@ -16,6 +16,7 @@ use crate::error::Error;
 use crate::fades;
 use crate::graph::{Connection, Detached, Node, NodeEditor, NodeId, NodePin, ParamValue};
 use crate::links::{self, HasSound, WithSound};
+use crate::media::Correction;
 use crate::mixing::{ClipSound, ClipSoundChange, Gain, Pan, TrackSound};
 use crate::model::{NextIds, Project, State};
 use crate::node_types::NodeTypeId;
@@ -895,7 +896,12 @@ impl Change {
                 };
                 (Edit::All(edits), Some(report))
             }
-            Change::ImportMedia(Ingested { name, blob, spec }) => {
+            Change::ImportMedia(Ingested {
+                name,
+                blob,
+                spec,
+                correction,
+            }) => {
                 let id = state.next_ids.asset();
                 let asset = Asset {
                     id,
@@ -904,6 +910,7 @@ impl Change {
                     spec,
                     user_media: true,
                     made_with: Vec::new(),
+                    correction,
                 };
                 (Edit::InsertAsset { asset }, Some(Report::Asset(id)))
             }
@@ -941,6 +948,7 @@ impl Change {
                         spec: media.spec,
                         user_media,
                         made_with,
+                        correction: Correction::NONE,
                     });
                     outputs.push(TakeOutput {
                         node,

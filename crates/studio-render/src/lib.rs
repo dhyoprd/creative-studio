@@ -5,8 +5,10 @@ mod display;
 mod preview;
 mod renderer;
 mod set_view;
+mod three_d;
 
 pub use compositor::Compositor;
 pub use preview::{Ring, TextureRegistry};
 pub use renderer::{RenderError, Renderer, SharedDevice, shared_device, shared_device_for};
 pub use set_view::{Eye, Matrix, Orbit, SetRenderer, SetView, View};
+pub use three_d::{Gltf, Mesh, Surface, Vertex};

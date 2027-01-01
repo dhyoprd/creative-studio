@@ -471,6 +471,7 @@ mod tests {
 
     fn asset(id: u64) -> Asset {
         Asset {
+            correction: Default::default(),
             id: AssetId(id),
             name: "song.opus".to_owned(),
             user_media: false,

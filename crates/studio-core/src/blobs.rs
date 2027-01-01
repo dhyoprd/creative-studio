@@ -143,7 +143,11 @@ impl BlobStore {
     /// way. Nothing is a blob until [`Staged::place`]; dropping the staged
     /// bytes deletes them.
     pub(crate) fn stage(&self, source: &Path) -> Result<Staged<'_>, StageError> {
-        let mut input = File::open(source).map_err(StageError::Source)?;
+        self.stage_from(File::open(source).map_err(StageError::Source)?)
+    }
+
+    /// [`BlobStore::stage`] of what `input` gives.
+    pub(crate) fn stage_from(&self, mut input: impl Read) -> Result<Staged<'_>, StageError> {
         let staging = self.root.join(STAGING);
         std::fs::create_dir_all(&staging).map_err(StageError::Store)?;
         let mut file = tempfile::NamedTempFile::new_in(&staging).map_err(StageError::Store)?;

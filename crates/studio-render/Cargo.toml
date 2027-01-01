@@ -12,11 +12,36 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+# Bytes that a glTF holds in its JSON.
+base64 = "0.23.1"
+draco-core = { version = "2.8.1", default-features = false, features = [
+    "decoder",
+    "edgebreaker_valence_decode",
+    "legacy_bitstream_decode",
+] }
+# Without `import`, which would read files and pictures by itself.
+gltf = { version = "1.4.1", default-features = false, features = [
+    "extensions",
+    "names",
+    "KHR_lights_punctual",
+    "KHR_materials_emissive_strength",
+    "KHR_materials_ior",
+    "KHR_materials_pbrSpecularGlossiness",
+    "KHR_materials_specular",
+    "KHR_materials_transmission",
+    "KHR_materials_unlit",
+    "KHR_materials_variants",
+    "KHR_materials_volume",
+    "KHR_texture_transform",
+] }
+meshopt = "0.7.0"
+percent-encoding = "2.3.2"
 pollster = "1.0.3"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["raw_value"] }
 studio-core.workspace = true
 thiserror = "2.0.21"
 wgpu.workspace = true
 
 [dev-dependencies]
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.157"
+tempfile = "3.27.0"

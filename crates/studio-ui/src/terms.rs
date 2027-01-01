@@ -181,6 +181,7 @@ mod tests {
         let mut project = project();
         let asset = AssetId(1);
         project.assets = vec![Asset {
+            correction: Default::default(),
             id: asset,
             name: "Take 1".to_owned(),
             blob: BlobHash::of(b"a sound"),

@@ -2,14 +2,15 @@
 
 use std::fmt;
 use std::path::Path;
+use std::sync::Arc;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::blobs::{BlobHash, BlobStore, StageError};
+use crate::blobs::{BlobHash, BlobStore, StageError, Staged};
 use crate::error::Error;
 use crate::made_with::MadeWith;
-use crate::media::{MediaError, MediaKind, MediaReader, MediaSpec};
+use crate::media::{Correction, MediaError, MediaKind, MediaReader, MediaSpec, ThreeDReader};
 
 /// An Asset's id within its project. Like Scene and Shot ids, never reused.
 #[derive(
@@ -50,6 +51,10 @@ pub struct Asset {
     /// imported media.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub made_with: Vec<MadeWith>,
+    /// What makes 3D media upright and as large as it is. It changes nothing
+    /// for any other.
+    #[serde(default, skip_serializing_if = "Correction::is_none")]
+    pub correction: Correction,
 }
 
 fn of_the_user() -> bool {
@@ -69,6 +74,39 @@ pub(crate) struct Ingested {
     pub(crate) name: String,
     pub(crate) blob: BlobHash,
     pub(crate) spec: MediaSpec,
+    pub(crate) correction: Correction,
+}
+
+/// What reads the media that comes from outside, which may be of any kind.
+#[derive(Clone)]
+pub(crate) struct Readers {
+    pub(crate) media: Arc<dyn MediaReader>,
+    pub(crate) three_d: Arc<dyn ThreeDReader>,
+}
+
+/// [`ingest`] of a file that may hold 3D media too. What lies in several files
+/// is packed into one, and that is kept.
+pub(crate) fn ingest_any(
+    blobs: &BlobStore,
+    readers: &Readers,
+    path: &Path,
+) -> Result<Ingested, Error> {
+    let staged = match path.is_dir() {
+        true => None,
+        false => (readers.three_d.packed(path)).map_err(|error| match error {
+            MediaError::Unreadable { reason } => unreadable(path, reason),
+            error => refused(path, error),
+        })?,
+    };
+    let staged = match staged {
+        Some(packed) => blobs.stage_from(&packed[..]).map_err(not_staged(path))?,
+        None => stage(blobs, path)?,
+    };
+    let found = (readers.three_d.inspect(staged.path())).map_err(|error| refused(path, error))?;
+    match found {
+        Some(found) => keep(staged, path, found.spec, found.correction),
+        None => probe(staged, &*readers.media, path),
+    }
 }
 
 /// Copies the file at `path` byte-exact into `blobs` and probes the copy, so
@@ -80,20 +118,60 @@ pub(crate) fn ingest(
     reader: &dyn MediaReader,
     path: &Path,
 ) -> Result<Ingested, Error> {
-    let unreadable = |reason: String| Error::MediaUnreadable {
+    probe(stage(blobs, path)?, reader, path)
+}
+
+fn stage<'a>(blobs: &'a BlobStore, path: &Path) -> Result<Staged<'a>, Error> {
+    if path.is_dir() {
+        return Err(unreadable(path, "it is a folder".to_owned()));
+    }
+    blobs.stage(path).map_err(not_staged(path))
+}
+
+/// Keeps what was `staged` from `path` as what `reader` says it is.
+fn probe(staged: Staged<'_>, reader: &dyn MediaReader, path: &Path) -> Result<Ingested, Error> {
+    let spec = reader.probe(staged.path());
+    let spec = spec.map_err(|error| refused(path, error))?;
+    keep(staged, path, spec, Correction::NONE)
+}
+
+fn keep(
+    staged: Staged<'_>,
+    path: &Path,
+    spec: MediaSpec,
+    correction: Correction,
+) -> Result<Ingested, Error> {
+    let blob = staged.place().map_err(Error::storage)?;
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| blob.to_hex());
+    Ok(Ingested {
+        name,
+        blob,
+        spec,
+        correction,
+    })
+}
+
+fn unreadable(path: &Path, reason: String) -> Error {
+    Error::MediaUnreadable {
         path: path.to_owned(),
         reason,
-    };
-    if path.is_dir() {
-        return Err(unreadable("it is a folder".to_owned()));
     }
-    let staged = blobs.stage(path).map_err(|error| match error {
-        StageError::Source(error) => unreadable(error.to_string()),
+}
+
+fn not_staged(path: &Path) -> impl Fn(StageError) -> Error {
+    move |error| match error {
+        StageError::Source(error) => unreadable(path, error.to_string()),
         StageError::Store(error) => Error::storage(error),
-    })?;
-    // The probe reads the staged copy: failing to read it is the bundle's
-    // storage failing, not the source.
-    let spec = reader.probe(staged.path()).map_err(|error| match error {
+    }
+}
+
+/// Why the staged copy of the file at `path` isn't kept. Failing to read that
+/// is the bundle's storage failing, not the source.
+fn refused(path: &Path, error: MediaError) -> Error {
+    match error {
         MediaError::Unreadable { reason } => Error::Storage {
             message: format!(
                 "cannot read the staged copy of {}: {reason}",
@@ -115,13 +193,7 @@ pub(crate) fn ingest(
         MediaError::Encode { reason } => Error::Internal {
             message: format!("a probe reported an encoding failure: {reason}"),
         },
-    })?;
-    let blob = staged.place().map_err(Error::storage)?;
-    let name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| blob.to_hex());
-    Ok(Ingested { name, blob, spec })
+    }
 }
 
 #[cfg(test)]

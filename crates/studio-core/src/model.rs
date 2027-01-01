@@ -485,6 +485,7 @@ mod tests {
             },
             cues: vec![narration],
             assets: vec![Asset {
+                correction: Default::default(),
                 id: AssetId(5),
                 name: "still.png".into(),
                 blob: BlobHash::of(b"png"),

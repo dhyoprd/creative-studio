@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use studio_core::{CameraPath, ColorMeta, ColorRange, Format, Frame, PixelFormat, Rational};
 
+pub(crate) use view::after;
 pub use view::{Matrix, Orbit, View};
 
 use crate::compositor::{CANVAS, check_size, extent};
