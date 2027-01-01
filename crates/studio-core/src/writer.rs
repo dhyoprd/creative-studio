@@ -100,10 +100,16 @@ enum Work {
     /// cancelled.
     IsCloning(VoiceId),
     /// Notes that the Provider lets this clone be used. Not recorded for undo.
-    VerifyClone(ProviderVoice),
+    VerifyClone {
+        clone: ProviderVoice,
+        verified: bool,
+    },
     /// Forgets this clone, which its Provider has removed, and every binding to
     /// it. Not recorded for undo.
     ForgetClone(ProviderVoice),
+    /// Forgets this clone, which somebody deleted at its Provider. What is bound
+    /// to it stays so, and says that it is gone. Not recorded for undo.
+    LoseClone(ProviderVoice),
     /// Compiles a Shot's or a Cue's Node Graph as of the current revision, in the
     /// surroundings that were current when the request was made.
     Compile {
@@ -426,9 +432,22 @@ impl WriterClient {
         }
     }
 
-    /// Notes that `clone` is verified.
-    pub(crate) fn clone_is_verified(&self, clone: ProviderVoice) -> Result<(), Error> {
-        match self.send(None, Work::VerifyClone(clone))? {
+    /// Notes whether `clone` is `verified`.
+    pub(crate) fn clone_is_verified(
+        &self,
+        clone: ProviderVoice,
+        verified: bool,
+    ) -> Result<(), Error> {
+        match self.send(None, Work::VerifyClone { clone, verified })? {
+            Done::Recorded => Ok(()),
+            _ => Err(unexpected()),
+        }
+    }
+
+    /// Notes that `clone` is no longer at its Provider, where nobody here had it
+    /// removed.
+    pub(crate) fn clone_is_gone(&self, clone: ProviderVoice) -> Result<(), Error> {
+        match self.send(None, Work::LoseClone(clone))? {
             Done::Recorded => Ok(()),
             _ => Err(unexpected()),
         }
@@ -538,8 +557,12 @@ impl Writer {
                 let is_cloning = going.iter().any(|job| is_it(&job.record));
                 Ok(Done::IsCloning(is_cloning))
             }
-            Work::VerifyClone(clone) => {
-                self.verify_clone(&clone)?;
+            Work::VerifyClone { clone, verified } => {
+                self.verify_clone(&clone, verified)?;
+                Ok(Done::Recorded)
+            }
+            Work::LoseClone(clone) => {
+                self.lose_clone(&clone)?;
                 Ok(Done::Recorded)
             }
             Work::ForgetClone(clone) => self.forget_clone(clone).map(Box::new).map(Done::Reply),
@@ -726,13 +749,24 @@ impl Writer {
         Ok(())
     }
 
-    fn verify_clone(&mut self, voice: &ProviderVoice) -> Result<(), Error> {
+    fn verify_clone(&mut self, voice: &ProviderVoice, verified: bool) -> Result<(), Error> {
         let mut next = self.state.clone();
         let mut clones = next.project.clones.iter_mut();
-        let found = clones.find(|clone| clone.voice == *voice && !clone.verified);
+        let found = clones.find(|clone| clone.voice == *voice && clone.verified != verified);
         if let Some(clone) = found {
-            clone.verified = true;
+            clone.verified = verified;
             self.commit(next, Edit::All(Vec::new()), Mutation::VerifyClone)?;
+        }
+        Ok(())
+    }
+
+    fn lose_clone(&mut self, voice: &ProviderVoice) -> Result<(), Error> {
+        let mut next = self.state.clone();
+        let clones = &mut next.project.clones;
+        let before = clones.len();
+        clones.retain(|known| known.voice != *voice);
+        if clones.len() != before {
+            self.commit(next, Edit::All(Vec::new()), Mutation::LoseClone)?;
         }
         Ok(())
     }
@@ -740,12 +774,13 @@ impl Writer {
     fn forget_clone(&mut self, clone: ProviderVoice) -> Result<Reply, Error> {
         let mut next = self.state.clone();
         let project = &mut next.project;
-        let before = project.clones.len();
         project.clones.retain(|known| known.voice != clone);
-        if project.clones.len() != before {
-            for voice in &mut project.voices {
-                voice.bindings.retain(|binding| binding.voice != clone);
-            }
+        for voice in &mut project.voices {
+            voice.bindings.retain(|binding| binding.voice != clone);
+        }
+        // It may have turned out to be gone before, which leaves the bindings.
+        let now = &self.state.project;
+        if next.project.clones != now.clones || next.project.voices != now.voices {
             self.commit(next, Edit::All(Vec::new()), Mutation::RemoveClone)?;
         }
         Ok(Reply::CloneRemoved {

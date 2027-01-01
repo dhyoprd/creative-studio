@@ -1,0 +1,130 @@
+{
+  "source": {
+    "kind": "documentation",
+    "pages": [
+      "https://elevenlabs.io/docs/api-reference/voices/ivc/create",
+      "https://elevenlabs.io/docs/api-reference/voices/get",
+      "https://elevenlabs.io/docs/api-reference/voices/delete",
+      "https://elevenlabs.io/docs/api-reference/user/get",
+      "https://elevenlabs.io/docs/eleven-api/resources/errors"
+    ],
+    "read_on": "2027-01-01"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.elevenlabs.io/v1/user",
+        "key_header": "xi-api-key"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "user_id": "scrubbed",
+            "workspace_id": "scrubbed",
+            "subscription": {
+              "tier": "starter",
+              "status": "active"
+            },
+            "seat_type": "workspace_admin",
+            "email": "scrubbed"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.elevenlabs.io/v1/voices/add",
+        "key_header": "xi-api-key",
+        "body": {
+          "form": [
+            {
+              "name": "name",
+              "body": {
+                "text": "Ada"
+              }
+            },
+            {
+              "name": "files",
+              "file_name": "recording-1.wav",
+              "body": {
+                "encoded": "a sound"
+              }
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "voice_id": "voice_clone_1",
+            "requires_verification": true
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.elevenlabs.io/v1/voices/voice_clone_1",
+        "key_header": "xi-api-key"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "voice_id": "voice_clone_1",
+            "name": "Ada",
+            "category": "cloned",
+            "is_owner": true,
+            "voice_verification": {
+              "requires_verification": true,
+              "is_verified": false,
+              "verification_failures": [],
+              "verification_attempts_count": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.elevenlabs.io/v1/voices/voice_clone_1",
+        "key_header": "xi-api-key"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "voice_id": "voice_clone_1",
+            "name": "Ada",
+            "category": "cloned",
+            "is_owner": true,
+            "voice_verification": {
+              "requires_verification": true,
+              "is_verified": true,
+              "verification_failures": [],
+              "verification_attempts_count": 0
+            }
+          }
+        }
+      }
+    }
+  ]
+}

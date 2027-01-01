@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 use studio_core::{
-    AccountError, AccountHash, FailureKind, JobFailure, JobId, JobOutput, KeyReader, MadeClone,
-    ProviderFuture, ProviderId, ProviderVoice, VoiceCloner,
+    AccountError, AccountHash, CloneState, FailureKind, JobFailure, JobId, JobOutput, KeyReader,
+    MadeClone, ProviderFuture, ProviderId, ProviderVoice, VoiceCloner,
 };
 
 use super::PROVIDER;
@@ -94,6 +94,19 @@ impl Clones {
         })
     }
 
+    /// [`Clones::holder`], if the key is for `account`.
+    async fn holder_of(&self, account: AccountHash) -> Result<Holder, JobFailure> {
+        let holder = self.holder().await;
+        let holder = holder.map_err(|why| JobFailure::other(why.to_string()))?;
+        match holder.account == account {
+            true => Ok(holder),
+            false => Err(JobFailure::new(
+                FailureKind::BadKey,
+                "the key is for another account",
+            )),
+        }
+    }
+
     /// Whether `voice_id` is a clone that was removed.
     pub(super) fn is_removed(&self, voice_id: &str) -> bool {
         lock(&self.removed).contains(voice_id)
@@ -112,17 +125,22 @@ impl VoiceCloner for Clones {
         Box::pin(async move { Ok(self.holder().await?.account) })
     }
 
-    fn is_verified<'a>(
+    fn state<'a>(
         &'a self,
         voice: &'a ProviderVoice,
-    ) -> ProviderFuture<'a, Result<bool, JobFailure>> {
+        account: AccountHash,
+    ) -> ProviderFuture<'a, Result<CloneState, AccountError>> {
         Box::pin(async move {
-            let holder = self
-                .holder()
-                .await
-                .map_err(|why| JobFailure::other(why.to_string()))?;
+            let holder = self.holder_of(account).await;
+            let holder = holder.map_err(|why| AccountError::Unanswered { reason: why.reason })?;
+            if self.is_removed(&voice.voice_id) {
+                return Ok(CloneState::Gone);
+            }
             let is_new = lock(&self.asked_about).insert(voice.voice_id.clone());
-            Ok(!holder.needs_proof || !is_new)
+            Ok(match holder.needs_proof && is_new {
+                true => CloneState::Unverified,
+                false => CloneState::Ready,
+            })
         })
     }
 
@@ -132,14 +150,7 @@ impl VoiceCloner for Clones {
         account: AccountHash,
     ) -> ProviderFuture<'a, Result<(), JobFailure>> {
         Box::pin(async move {
-            let holder = self
-                .holder()
-                .await
-                .map_err(|why| JobFailure::other(why.to_string()))?;
-            if holder.account != account {
-                let reason = "the key is for another account";
-                return Err(JobFailure::new(FailureKind::BadKey, reason));
-            }
+            self.holder_of(account).await?;
             lock(&self.removed).insert(voice.voice_id.clone());
             Ok(())
         })

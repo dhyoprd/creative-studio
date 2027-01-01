@@ -83,8 +83,6 @@ const OUTPUT_MARGIN: u64 = 24 * HOUR;
 
 /// How long one upload may take, beside what its bytes do.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(5 * 60);
-/// The slowest that bytes may go, in each second: a megabit.
-const SLOWEST: u64 = 125_000;
 /// How long trying a link may take.
 const TRY_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -264,8 +262,8 @@ async fn upload(client: &Client<'_>, file: &Upload) -> Result<String, ProviderEr
     };
     let put = put
         .header(CONTENT_TYPE, HeaderValue::from_static(kind))
-        .timeout(UPLOAD_TIMEOUT + Duration::from_secs(file.length / SLOWEST))
-        .file(file.file.clone(), file.length);
+        .file(file.file.clone(), file.length)
+        .timeout_beside_upload(UPLOAD_TIMEOUT);
     let sent = client.http.send(&put).await;
     sent.map_err(|error| not_uploaded(file.what, error))?;
     Ok(file_url)

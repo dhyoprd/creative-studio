@@ -12,6 +12,7 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use studio_core::ProviderKey;
 use tokio::runtime::Runtime;
 
+use super::form::Field;
 use super::lock;
 use super::recording::{Asked, Body, Exchange, Recording, Reply, Source};
 use super::secrets::{Scrubber, find_secrets};
@@ -127,13 +128,18 @@ fn pass_on(runtime: &Runtime, http: &Http, received: Received, passed: &Mutex<Pa
         .filter(|(name, _)| !HOP.contains(&name.as_str()))
         .filter_map(|(name, value)| Some((name.to_string(), value.to_str().ok()?.to_owned())))
         .collect();
+    let form = received.form();
+    let form = form.map(|sent| sent.into_iter().map(Field::of).collect());
     lock(passed).exchanges.push(Exchange {
         request: Asked {
             method: received.method.clone(),
             url: received.url.to_string(),
             key_header: received.key_header().map(str::to_owned),
             headers: received.headers.into_iter().collect(),
-            body: Body::of(&received.body),
+            body: match form {
+                Some(fields) => Some(Body::Form(fields)),
+                None => Body::of(&received.body),
+            },
         },
         response: Reply {
             status,

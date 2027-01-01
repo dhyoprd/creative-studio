@@ -10,9 +10,9 @@ use reqwest::header::{CONTENT_TYPE, HeaderName, HeaderValue};
 use serde_json::{Value, json};
 use studio_core::ProviderKey;
 use studio_ml::ProvidersConfig;
-use studio_ml::http::{Call, Http, KeyHeader};
+use studio_ml::http::{Call, Form, Http, KeyHeader};
 use studio_ml::loopback::{
-    Asked, Body, Exchange, Fault, Loopback, RecordError, Recorder, Recording, Reply, Source,
+    Asked, Body, Exchange, Fault, Field, Loopback, RecordError, Recorder, Recording, Reply, Source,
     find_secrets, scan_recordings,
 };
 
@@ -53,6 +53,14 @@ fn secrets() -> Vec<(&'static str, String)> {
     ]
 }
 
+fn form(name: &str, file_name: Option<&str>, text: &str) -> Body {
+    Body::Form(vec![Field {
+        name: name.to_owned(),
+        file_name: file_name.map(str::to_owned),
+        body: Body::Text(text.to_owned()),
+    }])
+}
+
 fn planted_in(place: &str, secret: &str) -> Recording {
     let mut recording = Recording::load("fal/key_works");
     let exchange = &mut recording.exchanges[0];
@@ -73,6 +81,9 @@ fn planted_in(place: &str, secret: &str) -> Recording {
             exchange.response.body = Some(Body::Json(json!({ secret: true })));
         }
         "text" => exchange.response.body = Some(Body::Text(format!("so: {secret}."))),
+        "a form's text" => exchange.request.body = Some(form("name", None, secret)),
+        "a form's field" => exchange.request.body = Some(form(secret, None, "Ada")),
+        "a form's file" => exchange.request.body = Some(form("files", Some(secret), "a sound")),
         other => panic!("no such place: {other}"),
     }
     recording
@@ -88,6 +99,9 @@ fn a_secret_checked_in_anywhere_in_a_recording_is_found_and_not_quoted() {
             "JSON",
             "a JSON name",
             "text",
+            "a form's text",
+            "a form's field",
+            "a form's file",
         ] {
             let folder = tempfile::tempdir().unwrap();
             let recording = planted_in(place, &secret);
@@ -180,9 +194,34 @@ fn careless_vendor() -> Loopback {
             }))),
         },
     };
+    let upload = Exchange {
+        request: Asked {
+            method: "POST".to_owned(),
+            url: "https://queue.vendor.example/files".to_owned(),
+            key_header: Some("authorization".to_owned()),
+            headers: BTreeMap::new(),
+            body: Some(Body::Form(vec![
+                Field {
+                    name: "name".to_owned(),
+                    file_name: None,
+                    body: Body::Text(format!("Ada for {FAL_KEY}")),
+                },
+                Field {
+                    name: "files".to_owned(),
+                    file_name: Some(format!("{JOB}.wav")),
+                    body: Body::Encoded("a sound".to_owned()),
+                },
+            ])),
+        },
+        response: Reply {
+            status: 200,
+            headers: BTreeMap::new(),
+            body: Some(Body::Json(json!({ "stored": true }))),
+        },
+    };
     Loopback::replay([Recording {
         source: Source::Recorded,
-        exchanges: vec![submit, poll],
+        exchanges: vec![submit, poll, upload],
     }])
 }
 
@@ -217,10 +256,18 @@ fn talk_through(recorder: &Recorder) {
     let poll = Call::get(&format!("https://queue.vendor.example/jobs/{JOB}"))
         .unwrap()
         .key(header, key());
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("sound");
+    std::fs::write(&file, ACCOUNT).unwrap();
+    let form = Form::default().text("name", &format!("Ada for {FAL_KEY}"));
+    let form = form.file("files", &format!("{JOB}.wav"), file, ACCOUNT.len() as u64);
+    let upload = Call::new(Method::POST, "https://queue.vendor.example/files");
+    let upload = upload.unwrap().key(header, key()).form(form);
     runtime.block_on(async {
         let http = Http::new(&config);
         let _ = http.send(&submit).await;
         let _ = http.send(&poll).await;
+        let _ = http.send(&upload).await;
     });
 }
 
@@ -259,9 +306,14 @@ fn the_recorder_leaves_out_every_secret_and_keeps_what_a_replay_needs() {
         assert!(!written.contains(gone), "{gone} in {written}");
     }
     assert_eq!(recording.source, Source::Recorded);
-    let [submit, poll] = &recording.exchanges[..] else {
-        panic!("two exchanges: {written}");
+    let [submit, poll, upload] = &recording.exchanges[..] else {
+        panic!("three exchanges: {written}");
     };
+    let Some(Body::Form(fields)) = &upload.request.body else {
+        panic!("a form: {written}");
+    };
+    let names = fields.iter().map(|field| &*field.name);
+    assert_eq!(Vec::from_iter(names), ["name", "files"]);
     assert_eq!(submit.request.key_header.as_deref(), Some("authorization"));
     let Some(Body::Json(answer)) = &submit.response.body else {
         panic!("a JSON answer: {written}");

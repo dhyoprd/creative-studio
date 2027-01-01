@@ -28,16 +28,90 @@ struct TimedChar {
     end: f64,
 }
 
+/// `text` without what the Model reads as an instruction, which nobody says.
+pub(super) fn without_tags(text: &str) -> String {
+    let chars = Vec::from_iter(text.chars());
+    let (mut said, mut at) = (String::new(), 0);
+    while let Some(&next) = chars.get(at) {
+        let tag = tag_length(chars[at..].iter().copied());
+        // What is on both sides of a tag isn't one word.
+        said.push(if tag.is_some() { ' ' } else { next });
+        at += tag.unwrap_or(1);
+    }
+    said.trim().to_owned()
+}
+
+/// The words of `text`, by the times `found` for what is left of it
+/// [`without_tags`]. If those turn out to be of another text, the words are of
+/// that one.
+pub(super) fn words_along(found: &CharAlignment, text: &str) -> Vec<Word> {
+    let found = timed(found);
+    let along = matched(&found, text).map(fill_gaps);
+    words_of(&along.unwrap_or(found))
+}
+
+/// The characters of `text`, each with its time if it was `found`. The Model may
+/// pass over what isn't heard, such as a space or a dash, but if something was
+/// found that `text` doesn't have there is nothing to match.
+fn matched(found: &[TimedChar], text: &str) -> Option<Vec<(char, Option<TimedChar>)>> {
+    let chars = Vec::from_iter(text.chars());
+    let mut found = found.iter().copied().peekable();
+    let mut matched = Vec::with_capacity(chars.len());
+    while let Some(&ch) = chars.get(matched.len()) {
+        if let Some(length) = tag_length(chars[matched.len()..].iter().copied()) {
+            let tag = &chars[matched.len()..][..length];
+            matched.extend(tag.iter().map(|&ch| (ch, None)));
+            continue;
+        }
+        if !ch.is_whitespace() {
+            while found.next_if(|next| next.ch.is_whitespace()).is_some() {}
+        }
+        let time = found.next_if(|next| next.ch.to_lowercase().eq(ch.to_lowercase()));
+        matched.push((ch, time));
+    }
+    let is_all = found.all(|left| left.ch.is_whitespace());
+    is_all.then_some(matched)
+}
+
+/// `chars` with a time for each. One that has none gets a moment: at the start
+/// of what comes next in the same word, or else at the end of what came before.
+fn fill_gaps(mut chars: Vec<(char, Option<TimedChar>)>) -> Vec<TimedChar> {
+    let moment = |ch: char, at: f64| TimedChar {
+        ch,
+        start: at,
+        end: at,
+    };
+    let mut next = None;
+    for (ch, time) in chars.iter_mut().rev() {
+        if ch.is_whitespace() {
+            next = None;
+        } else {
+            *time = time.or(next.map(|start| moment(*ch, start)));
+            next = time.map(|timed| timed.start);
+        }
+    }
+    let mut last = 0.0;
+    let filled = chars.into_iter().map(|(ch, time)| {
+        let timed = time.map_or(moment(ch, last), |timed| TimedChar { ch, ..timed });
+        last = timed.end;
+        timed
+    });
+    filled.collect()
+}
+
 /// The words of `alignment`, without what the Model reads as an instruction,
 /// such as `[whispers]`. None if nothing is left to say.
 pub(super) fn to_words(alignment: &CharAlignment) -> Vec<Word> {
-    let chars = timed(alignment);
+    words_of(&timed(alignment))
+}
+
+fn words_of(chars: &[TimedChar]) -> Vec<Word> {
     let mut words: Vec<Vec<TimedChar>> = Vec::new();
     let mut token = Vec::new();
     let mut follows_tag = false;
     let mut at = 0;
     while let Some(&next) = chars.get(at) {
-        let tag = tag_length(&chars[at..]);
+        let tag = tag_length(chars[at..].iter().map(|timed| timed.ch));
         if tag.is_some() || is_separator(next.ch) {
             add(&mut words, std::mem::take(&mut token), follows_tag);
             follows_tag = tag.is_some();
@@ -140,11 +214,13 @@ fn is_separator(ch: char) -> bool {
 }
 
 /// How many of `chars` the tag in front of them has, if there is one.
-fn tag_length(chars: &[TimedChar]) -> Option<usize> {
-    let (first, rest) = chars.split_first()?;
-    let ends = |timed: &TimedChar| matches!(timed.ch, '[' | ']' | '\n' | '\r');
-    let end = rest.iter().position(ends)?;
-    (first.ch == '[' && end > 0 && rest[end].ch == ']').then_some(end + 2)
+fn tag_length(mut chars: impl Iterator<Item = char>) -> Option<usize> {
+    if chars.next() != Some('[') {
+        return None;
+    }
+    let mut rest = chars.enumerate();
+    let (length, end) = rest.find(|(_, ch)| matches!(ch, '[' | ']' | '\n' | '\r'))?;
+    (length > 0 && end == ']').then_some(length + 2)
 }
 
 fn timed(alignment: &CharAlignment) -> Vec<TimedChar> {
@@ -237,6 +313,47 @@ mod tests {
         }
         let words = to_words(&even("[whispers] Hi"));
         assert_eq!((words[0].start, words[0].end), (tenths(11), tenths(13)));
+    }
+
+    #[test]
+    fn a_text_without_its_tags_is_what_is_said() {
+        assert_eq!(without_tags("[sighs] No,[softly]no."), "No, no.");
+        assert_eq!(without_tags("a [ b"), "a [ b");
+    }
+
+    /// The Model that found the times may pass over what isn't heard.
+    #[test]
+    fn times_go_along_with_the_text_they_were_found_for() {
+        let words = |found: &str, text: &str| {
+            let words = words_along(&even(found), text).into_iter();
+            let words = words.map(|word| (word.text, word.start, word.end));
+            words.collect::<Vec<_>>()
+        };
+        let word = |text: &str, start, end| (text.to_owned(), tenths(start), tenths(end));
+
+        for (found, text, expected) in [
+            ("No way", "No way", [word("No", 0, 2), word("way", 3, 6)]),
+            ("Noway", "No way", [word("No", 0, 2), word("way", 2, 5)]),
+            (
+                "no way",
+                "“No way!”",
+                [word("“No", 0, 2), word("way!”", 3, 6)],
+            ),
+            (
+                "No way  .",
+                "No way [gasps].",
+                [word("No", 0, 2), word("way.", 3, 9)],
+            ),
+            (
+                "No way",
+                "No[now]way",
+                [word("No", 0, 2), word("way", 3, 6)],
+            ),
+            // It is another text, so it goes by its own characters.
+            ("No day", "No way", [word("No", 0, 2), word("day", 3, 6)]),
+        ] {
+            assert_eq!(words(found, text), expected, "{found} for {text}");
+        }
     }
 
     #[test]

@@ -23,6 +23,7 @@
 //! Dropping the [`Loopback`] fails the test if any request matched no
 //! recording. The [`Recorder`] makes the recordings.
 
+mod form;
 mod recorder;
 mod recording;
 mod secrets;
@@ -33,6 +34,7 @@ use std::net::TcpListener;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
+pub use form::{Field, Sent};
 pub use recorder::{RecordError, Recorder};
 pub use recording::{Asked, Body, Exchange, Recording, Reply, Source};
 pub use secrets::{Scrubber, find_secrets, scan_recordings};

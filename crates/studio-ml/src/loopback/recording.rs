@@ -10,6 +10,7 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::form::Field;
 use super::server::Received;
 
 /// The exchanges of one scenario, in the order they happened.
@@ -83,6 +84,8 @@ pub enum Body {
     /// may make a little differently. These are words for what it is, and any
     /// bytes match them.
     Encoded(String),
+    /// A form that is sent, whose boundary is another one each time.
+    Form(Vec<Field>),
 }
 
 impl Body {
@@ -108,6 +111,15 @@ impl Body {
                 .decode(encoded)
                 .expect("a recording's bytes are Base64"),
             Body::Encoded(what) => panic!("the recording doesn't hold {what}"),
+            Body::Form(_) => panic!("only requests are forms"),
+        }
+    }
+
+    /// Whether it stands for `bytes`, which aren't a form.
+    pub(super) fn is(&self, bytes: &[u8]) -> bool {
+        match self {
+            Body::Encoded(_) => !bytes.is_empty(),
+            _ => Body::of(bytes).as_ref() == Some(self),
         }
     }
 }
@@ -150,8 +162,12 @@ impl Asked {
                 .iter()
                 .all(|(name, value)| received.header(name) == Some(value))
             && match &self.body {
-                Some(Body::Encoded(_)) => !received.body.is_empty(),
-                body => *body == Body::of(&received.body),
+                None => received.body.is_empty(),
+                Some(Body::Form(fields)) => received.form().is_some_and(|sent| {
+                    sent.len() == fields.len()
+                        && fields.iter().zip(&sent).all(|(field, sent)| field.is(sent))
+                }),
+                Some(body) => body.is(&received.body),
             }
     }
 }

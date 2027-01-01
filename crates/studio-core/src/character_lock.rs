@@ -12,7 +12,7 @@ use crate::character::{CharacterId, CharacterReference, Crop};
 use crate::compile::{CompileWarning, ExecutionDag};
 use crate::exec::MediaRef;
 use crate::fallback::Fallbacks;
-use crate::fitting::{Aspect, LimitUnmet};
+use crate::fitting::{Aspect, LimitUnmet, count};
 use crate::graph::NodeId;
 
 /// What an Endpoint takes of Characters. The default is nothing.
@@ -154,10 +154,6 @@ pub(crate) fn left_out(wished: &[CharacterWish], sent: &[u32]) -> Vec<CompileWar
         })
     });
     short.collect()
-}
-
-fn count(items: usize) -> u32 {
-    u32::try_from(items).unwrap_or(u32::MAX)
 }
 
 /// A Character of a Node as compile resolved it, with what the Node's

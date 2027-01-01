@@ -14,8 +14,11 @@
 //!   now".
 //! - [`Http::send`] holds a whole answer in memory. [`Http::open`] hands over
 //!   the body as it arrives, for files too large for that, and [`Call::file`]
-//!   sends one as it is read.
+//!   and [`Call::form`] send theirs as they are read.
 
+mod form;
+
+use std::collections::VecDeque;
 use std::fmt;
 use std::io::ErrorKind;
 use std::ops::Deref;
@@ -27,12 +30,14 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use http_body::{Body, Frame, SizeHint};
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, LOCATION, RETRY_AFTER};
+use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, LOCATION, RETRY_AFTER};
 use reqwest::{Client, Method, Request, Response, StatusCode, Url, redirect};
 use studio_core::ProviderKey;
 use tokio::fs::File;
 use tokio::io::{AsyncRead, ReadBuf};
 use tokio::time::{Instant, sleep, timeout_at};
+
+pub use form::Form;
 
 use crate::ProvidersConfig;
 
@@ -52,6 +57,9 @@ const DEFAULT_LIMIT: usize = 4 * 1024 * 1024;
 /// How much of a refusal's body is kept.
 const REFUSAL_LIMIT: usize = 64 * 1024;
 const MAX_REDIRECTS: usize = 5;
+/// The slowest that the bytes of a large body may go, in each second: a
+/// megabit.
+const SLOWEST: u64 = 125_000;
 /// How much of a file is read at a time to send it.
 const PIECE: usize = 64 * 1024;
 /// How long an [`Opened`] answer may go without a byte before it counts as
@@ -83,16 +91,17 @@ pub struct Call {
     method: Method,
     url: Url,
     headers: HeaderMap,
-    payload: Payload,
+    /// The body.
+    payload: Vec<Part>,
     key: Option<(KeyHeader, ProviderKey)>,
     timeout: Duration,
     limit: usize,
     waits_out_busy: bool,
 }
 
-/// The body of a [`Call`].
+/// A part of the body of a [`Call`].
 #[derive(Clone)]
-enum Payload {
+enum Part {
     Bytes(Vec<u8>),
     /// The first `length` bytes of a file.
     File {
@@ -173,7 +182,7 @@ impl Call {
             method,
             url,
             headers: HeaderMap::new(),
-            payload: Payload::Bytes(Vec::new()),
+            payload: Vec::new(),
             key: None,
             timeout: DEFAULT_TIMEOUT,
             limit: DEFAULT_LIMIT,
@@ -188,15 +197,23 @@ impl Call {
     }
 
     pub fn body(mut self, body: Vec<u8>) -> Call {
-        self.payload = Payload::Bytes(body);
+        self.payload = vec![Part::Bytes(body)];
         self
     }
 
     /// With the `length` bytes of `file` for a body, which are never all in
     /// memory. If they can't be read, the call is as good as cut off.
     pub fn file(mut self, file: PathBuf, length: u64) -> Call {
-        self.payload = Payload::File { file, length };
+        self.payload = vec![Part::File { file, length }];
         self
+    }
+
+    /// With `form` for a body, and the header that says so. Its files are read
+    /// as [`Call::file`] does.
+    pub fn form(mut self, form: Form) -> Call {
+        let (media_type, parts) = form.into_parts();
+        self.payload = parts;
+        self.header(CONTENT_TYPE, media_type)
     }
 
     /// With `key`, which the host takes in `header`.
@@ -209,6 +226,17 @@ impl Call {
     pub fn timeout(mut self, timeout: Duration) -> Call {
         self.timeout = timeout;
         self
+    }
+
+    /// Gives up after `timeout` and the time that its body takes on a slow
+    /// line, counted over every attempt. For a call that has its body already.
+    pub fn timeout_beside_upload(self, timeout: Duration) -> Call {
+        let length = |part: &Part| match part {
+            Part::Bytes(bytes) => bytes.len() as u64,
+            Part::File { length, .. } => *length,
+        };
+        let upload: u64 = self.payload.iter().map(length).sum();
+        self.timeout(timeout + Duration::from_secs(upload / SLOWEST))
     }
 
     /// Takes an answer of up to `limit` bytes.
@@ -348,18 +376,12 @@ impl Http {
     async fn request(&self, call: &Call, url: &Url) -> Result<Response, HttpError> {
         let mut request = Request::new(call.method.clone(), url.clone());
         *request.headers_mut() = call.headers.clone();
-        match &call.payload {
-            Payload::Bytes(bytes) if bytes.is_empty() => {}
-            Payload::Bytes(bytes) => *request.body_mut() = Some(bytes.clone().into()),
-            Payload::File { file, length } => {
-                let body = FileBody {
-                    file: File::open(file).await.ok(),
-                    left: *length,
-                    piece: vec![0; PIECE],
-                };
-                *request.body_mut() = Some(reqwest::Body::wrap(body));
-            }
-        }
+        *request.body_mut() = match &call.payload[..] {
+            [] => None,
+            [Part::Bytes(bytes)] if bytes.is_empty() => None,
+            [Part::Bytes(bytes)] => Some(bytes.clone().into()),
+            parts => Some(reqwest::Body::wrap(PartsBody::open(parts).await)),
+        };
         let key = call.key.as_ref().map(|(header, key)| {
             let mut value = HeaderValue::from_str(&format!("{}{}", header.scheme, key.expose()))
                 .expect("a key is visible ASCII");
@@ -473,16 +495,57 @@ impl Http {
     }
 }
 
-/// A file on its way out.
-struct FileBody {
-    /// None if it can't be opened.
-    file: Option<File>,
-    /// How many bytes of it are still to be sent.
-    left: u64,
+/// Parts of a body on their way out.
+struct PartsBody {
+    parts: VecDeque<Outgoing>,
+    /// What is read of a file next.
     piece: Vec<u8>,
 }
 
-impl Body for FileBody {
+/// One of them, and what is still to be sent of it.
+enum Outgoing {
+    Bytes(Bytes),
+    File {
+        /// None if it can't be opened.
+        file: Option<File>,
+        left: u64,
+    },
+}
+
+impl Outgoing {
+    fn left(&self) -> u64 {
+        match self {
+            Outgoing::Bytes(bytes) => bytes.len() as u64,
+            Outgoing::File { left, .. } => *left,
+        }
+    }
+}
+
+impl PartsBody {
+    async fn open(parts: &[Part]) -> PartsBody {
+        let mut outgoing = VecDeque::new();
+        for part in parts {
+            outgoing.push_back(match part {
+                Part::Bytes(bytes) => Outgoing::Bytes(bytes.clone().into()),
+                Part::File { file, length } => Outgoing::File {
+                    file: File::open(file).await.ok(),
+                    left: *length,
+                },
+            });
+        }
+        PartsBody {
+            parts: outgoing,
+            piece: vec![0; PIECE],
+        }
+    }
+
+    /// How many bytes are still to be sent.
+    fn left(&self) -> u64 {
+        self.parts.iter().map(Outgoing::left).sum()
+    }
+}
+
+impl Body for PartsBody {
     type Data = Bytes;
     type Error = std::io::Error;
 
@@ -491,29 +554,39 @@ impl Body for FileBody {
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, std::io::Error>>> {
         let this = self.get_mut();
-        if this.left == 0 {
-            return Poll::Ready(None);
+        while this.parts.front().is_some_and(|part| part.left() == 0) {
+            this.parts.pop_front();
         }
-        let Some(file) = &mut this.file else {
-            return Poll::Ready(Some(Err(ErrorKind::NotFound.into())));
+        let (file, left) = match this.parts.front_mut() {
+            None => return Poll::Ready(None),
+            Some(Outgoing::Bytes(bytes)) => {
+                return Poll::Ready(Some(Ok(Frame::data(std::mem::take(bytes)))));
+            }
+            Some(Outgoing::File { file: None, .. }) => {
+                return Poll::Ready(Some(Err(ErrorKind::NotFound.into())));
+            }
+            Some(Outgoing::File {
+                file: Some(file),
+                left,
+            }) => (file, left),
         };
-        let next = usize::try_from(this.left).map_or(PIECE, |left| left.min(PIECE));
+        let next = usize::try_from(*left).map_or(PIECE, |left| left.min(PIECE));
         let mut piece = ReadBuf::new(&mut this.piece[..next]);
         ready!(Pin::new(file).poll_read(cx, &mut piece))?;
         let read = Bytes::copy_from_slice(piece.filled());
         if read.is_empty() {
             return Poll::Ready(Some(Err(ErrorKind::UnexpectedEof.into())));
         }
-        this.left -= read.len() as u64;
+        *left -= read.len() as u64;
         Poll::Ready(Some(Ok(Frame::data(read))))
     }
 
     fn is_end_stream(&self) -> bool {
-        self.left == 0
+        self.left() == 0
     }
 
     fn size_hint(&self) -> SizeHint {
-        SizeHint::with_exact(self.left)
+        SizeHint::with_exact(self.left())
     }
 }
 

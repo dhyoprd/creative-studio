@@ -1,0 +1,294 @@
+{
+  "source": {
+    "kind": "documentation",
+    "pages": [
+      "https://elevenlabs.io/docs/api-reference/voices/ivc/create",
+      "https://elevenlabs.io/docs/api-reference/voices/get",
+      "https://elevenlabs.io/docs/api-reference/voices/delete",
+      "https://elevenlabs.io/docs/api-reference/user/get",
+      "https://elevenlabs.io/docs/eleven-api/resources/errors"
+    ],
+    "read_on": "2027-01-01"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.elevenlabs.io/v1/voices/add",
+        "key_header": "xi-api-key",
+        "body": {
+          "form": [
+            {
+              "name": "name",
+              "body": {
+                "text": "Bram"
+              }
+            },
+            {
+              "name": "files",
+              "file_name": "recording-1.wav",
+              "body": {
+                "encoded": "a sound"
+              }
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "voice_id": "voice_clone_3",
+            "requires_verification": false
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.elevenlabs.io/v1/voices/add",
+        "key_header": "xi-api-key",
+        "body": {
+          "form": [
+            {
+              "name": "name",
+              "body": {
+                "text": "Ada whom nobody waits for"
+              }
+            },
+            {
+              "name": "files",
+              "file_name": "recording-1.wav",
+              "body": {
+                "encoded": "a sound"
+              }
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "voice_id": "voice_clone_5",
+            "requires_verification": false
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.elevenlabs.io/v1/voices/add",
+        "key_header": "xi-api-key",
+        "body": {
+          "form": [
+            {
+              "name": "name",
+              "body": {
+                "text": "Ada"
+              }
+            },
+            {
+              "name": "files",
+              "file_name": "recording-1.wav",
+              "body": {
+                "encoded": "a sound"
+              }
+            },
+            {
+              "name": "files",
+              "file_name": "recording-2.flac",
+              "body": {
+                "encoded": "a sound"
+              }
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "voice_id": "voice_clone_4",
+            "requires_verification": false
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.elevenlabs.io/v1/voices/add",
+        "key_header": "xi-api-key",
+        "body": {
+          "form": [
+            {
+              "name": "name",
+              "body": {
+                "text": "Ada without a plan"
+              }
+            },
+            {
+              "name": "files",
+              "file_name": "recording-1.wav",
+              "body": {
+                "encoded": "a sound"
+              }
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 403,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "detail": {
+              "type": "authorization_error",
+              "code": "subscription_required",
+              "message": "Instant voice cloning is not available on your plan.",
+              "status": "subscription_required",
+              "request_id": "scrubbed0001"
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.elevenlabs.io/v1/voices/add",
+        "key_header": "xi-api-key",
+        "body": {
+          "form": [
+            {
+              "name": "name",
+              "body": {
+                "text": "Ada in a whisper"
+              }
+            },
+            {
+              "name": "files",
+              "file_name": "recording-1.wav",
+              "body": {
+                "encoded": "a sound"
+              }
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "detail": {
+              "type": "validation_error",
+              "code": "audio_too_short",
+              "message": "The audio is too short.",
+              "status": "audio_too_short",
+              "request_id": "scrubbed0001"
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.elevenlabs.io/v1/voices/add",
+        "key_header": "xi-api-key",
+        "body": {
+          "form": [
+            {
+              "name": "name",
+              "body": {
+                "text": "Ada with a limited key"
+              }
+            },
+            {
+              "name": "files",
+              "file_name": "recording-1.wav",
+              "body": {
+                "encoded": "a sound"
+              }
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "detail": {
+              "type": "authentication_error",
+              "code": "unauthorized",
+              "message": "The API key you used is missing the permission voices_write to execute this operation.",
+              "status": "missing_permissions",
+              "request_id": "scrubbed0001"
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.elevenlabs.io/v1/voices/add",
+        "key_header": "xi-api-key",
+        "body": {
+          "form": [
+            {
+              "name": "name",
+              "body": {
+                "text": "Ada at a busy hour"
+              }
+            },
+            {
+              "name": "files",
+              "file_name": "recording-1.wav",
+              "body": {
+                "encoded": "a sound"
+              }
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 429,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "detail": {
+              "type": "rate_limit_error",
+              "code": "system_busy",
+              "message": "The system is busy.",
+              "status": "system_busy",
+              "request_id": "scrubbed0001"
+            }
+          }
+        }
+      }
+    }
+  ]
+}

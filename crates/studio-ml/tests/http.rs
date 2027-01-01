@@ -11,8 +11,10 @@ use reqwest::Method;
 use serde_json::json;
 use studio_core::ProviderKey;
 use studio_ml::ProvidersConfig;
-use studio_ml::http::{Answer, Call, Http, HttpError, KeyHeader};
-use studio_ml::loopback::{Asked, Body, Exchange, Fault, Loopback, Recording, Reply, Source};
+use studio_ml::http::{Answer, Call, Form, Http, HttpError, KeyHeader};
+use studio_ml::loopback::{
+    Asked, Body, Exchange, Fault, Field, Loopback, Recording, Reply, Sent, Source,
+};
 
 const KEY: &str = "not-a-real-key-4f1c9b";
 const HEADER: KeyHeader = KeyHeader {
@@ -282,6 +284,58 @@ fn a_file_is_sent_whole_with_its_length_and_again_if_need_be() {
     for request in sent {
         assert_eq!(request.header("content-length"), Some("300001"));
         assert!(request.body == bytes);
+    }
+}
+
+#[test]
+fn a_form_arrives_as_its_fields_and_files_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("sound");
+    // What looks like the end of a field is none.
+    let bytes = b"\r\n--studio\r\n\r\n\0\xff--".repeat(40_000);
+    std::fs::write(&file, &bytes).unwrap();
+    let text = "Zoë says:\r\n\r\n\"no\"; name=\"other\"";
+    let mut wanted = exchange("POST", PLACE, true);
+    wanted.request.body = Some(Body::Form(vec![
+        Field {
+            name: "name".to_owned(),
+            file_name: None,
+            body: Body::Text(text.to_owned()),
+        },
+        Field {
+            name: "files".to_owned(),
+            file_name: Some("sound.wav".to_owned()),
+            body: Body::Encoded("a sound".to_owned()),
+        },
+    ]));
+    let vendor = serving(vec![wanted]);
+    vendor.script(PLACE, [Fault::busy(0)]);
+
+    let form = Form::default().text("name", text);
+    let form = form.file("files", "sound.wav", file, bytes.len() as u64);
+    let answer = send(&vendor, &submit().form(form));
+
+    assert_eq!(answer.unwrap().status, 200);
+    let sent = vendor.requests();
+    assert_eq!(sent.len(), 2);
+    let expected = [
+        Sent {
+            name: "name".to_owned(),
+            file_name: None,
+            bytes: text.as_bytes().to_vec(),
+        },
+        Sent {
+            name: "files".to_owned(),
+            file_name: Some("sound.wav".to_owned()),
+            bytes,
+        },
+    ];
+    for request in sent {
+        assert_eq!(
+            request.header("content-length"),
+            Some(&*request.body.len().to_string())
+        );
+        assert!(request.form().unwrap() == expected);
     }
 }
 

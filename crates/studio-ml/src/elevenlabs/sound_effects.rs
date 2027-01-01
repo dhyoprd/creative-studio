@@ -9,16 +9,19 @@ use reqwest::Method;
 use reqwest::header::{CONTENT_TYPE, HeaderValue};
 use serde_json::json;
 use studio_core::{
-    Capability, Date, Durations, EndpointDescriptor, JobHandle, JobPhase, JobRequest, JobWorkspace,
-    Limits, OutputRights, Price, PriceUnit, ProviderError, Rational, UsageTerms, Usd,
+    Capability, Date, Durations, EndpointDescriptor, JobHandle, JobRequest, JobWorkspace, Limits,
+    OutputRights, Price, PriceUnit, ProviderError, Rational, UsageTerms, Usd,
 };
 
-use super::{ElevenLabs, KEY, not_made};
+use super::{ElevenLabs, KEY, Made, not_made, not_offered};
 use crate::ELEVENLABS;
 use crate::http::Call;
 
 /// Our sound-effect Endpoint id.
 pub(super) const ENDPOINT: &str = "elevenlabs/text-to-sound-v3";
+
+/// What a key needs the permission for, in our words.
+const ACTION: &str = "sound effects";
 
 /// The version is asked for by name: the one ElevenLabs takes otherwise goes
 /// away on 2027-03-01
@@ -63,9 +66,7 @@ pub(super) async fn submit(
         prompt, duration, ..
     } = request
     else {
-        return Err(ProviderError::Unsupported {
-            reason: format!("it doesn't offer {}", request.capability()),
-        });
+        return Err(not_offered(request));
     };
     // It takes no seed. Without a duration it "will guess the optimal
     // duration using the prompt".
@@ -75,21 +76,18 @@ pub(super) async fn submit(
     }
     let key = adapter.key().await.map_err(ProviderError::Failed)?;
     let call = Call::new(Method::POST, URL)
-        .map_err(|error| not_made(error, "sound effects"))?
+        .map_err(|error| not_made(error, ACTION))?
         .header(CONTENT_TYPE, HeaderValue::from_static("application/json"))
         .body(body.to_string().into_bytes())
         .key(KEY, key)
         .timeout(PATIENCE)
         .busy_is_final();
-    if workspace.cancel.is_cancelled() {
-        return Err(ProviderError::Cancelled);
-    }
-    workspace.phases.enter(JobPhase::Running);
-    let sound = adapter.make(&call, workspace).await;
-    let sound = sound.map_err(|error| not_made(error, "sound effects"))?;
-    adapter
-        .save(&sound.body, "mp3", Vec::new(), workspace)
-        .await
+    let sound = adapter.run(&call, ACTION, workspace).await?;
+    let file_name = adapter.save(&sound.body, "mp3", workspace).await?;
+    Ok(adapter.done(Made::Sound {
+        file_name,
+        words: Vec::new(),
+    }))
 }
 
 /// SFX v3 by ElevenLabs.

@@ -3,7 +3,7 @@
 //! background, and nothing waits for it but a command that can't do without.
 //! Its adapter says it as a hash, so the core never has the account's id.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -30,6 +30,9 @@ const AGAIN_AFTER: Duration = Duration::from_secs(2);
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
 /// How often in a row it is asked with nobody looking.
 const MOST_TRIES: u32 = 10;
+/// How long a clone that may be used counts as such before its Provider is
+/// asked again. The user can delete it there at any time.
+const READY_FOR: Duration = Duration::from_secs(60);
 
 /// Tells one account with a Provider from another without naming either.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -46,7 +49,8 @@ impl AccountHash {
     }
 }
 
-/// Why a Provider didn't say which account the Provider Key is for.
+/// Why a Provider didn't say which account the Provider Key is for, or how a
+/// clone in it stands.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AccountError {
     /// The key may not read that: it lacks `permission`, as the Provider
@@ -63,7 +67,13 @@ pub enum AccountError {
 #[serde(tag = "known", rename_all = "snake_case")]
 pub enum KeyAccount {
     /// It is this one.
-    As { account: AccountHash },
+    As {
+        account: AccountHash,
+        /// The permission that the key lacks to read how a clone stands in it,
+        /// as far as anybody asked.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clones_need: Option<String>,
+    },
     /// The key may not read which one it is: it lacks `permission`.
     NotAllowed { permission: String },
 }
@@ -71,16 +81,29 @@ pub enum KeyAccount {
 /// What is known of each Provider's. One that isn't here is yet to be learned.
 pub type KnownAccounts = BTreeMap<ProviderId, KeyAccount>;
 
+/// How a clone stands in the account that has it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloneState {
+    /// It may be used.
+    Ready,
+    /// The Provider wants the user to prove first that they may use it.
+    Unverified,
+    /// It isn't there any more: somebody deleted it at the Provider.
+    Gone,
+}
+
 /// The clones that a Provider keeps in the user's account with it. Nothing it
 /// does is a Job or costs anything.
 pub trait VoiceCloner: Send + Sync {
     /// The account that the Provider Key is for, as of now.
     fn account(&self) -> ProviderFuture<'_, Result<AccountHash, AccountError>>;
-    /// Whether `voice`, a clone that had to be verified, may be used by now.
-    fn is_verified<'a>(
+    /// How `voice`, a clone in `account`, stands by now. That has to be the
+    /// account that the key it asks with is for.
+    fn state<'a>(
         &'a self,
         voice: &'a ProviderVoice,
-    ) -> ProviderFuture<'a, Result<bool, JobFailure>>;
+        account: AccountHash,
+    ) -> ProviderFuture<'a, Result<CloneState, AccountError>>;
     /// Deletes `voice`, a clone, for good from `account`, which has to be the
     /// one that the key it does so with is for. One that isn't there any more
     /// counts as deleted.
@@ -123,6 +146,11 @@ struct Asker {
 #[derive(Default)]
 struct Open {
     questions: Vec<Pending>,
+    /// The clones that may be used, and since when that is known.
+    ready: HashMap<ProviderVoice, Instant>,
+    /// The clones that weren't there the last time. One that was only just made
+    /// may not show yet, so that is asked twice.
+    missing: HashSet<ProviderVoice>,
     /// Whether the thread runs that asks them.
     is_asking: bool,
     /// Whether the engine closes.
@@ -139,15 +167,15 @@ struct Pending {
 enum Question {
     /// Which account this Provider's key is for.
     Account(ProviderId),
-    /// Whether a clone is verified by now, for the project that has it.
-    Verified(ProviderVoice, WriterClient),
+    /// How a clone in this account stands, for the project that has it.
+    Clone(ProviderVoice, AccountHash, WriterClient),
 }
 
 impl Question {
     fn is(&self, other: &Question) -> bool {
         match (self, other) {
             (Question::Account(one), Question::Account(other)) => one == other,
-            (Question::Verified(one, of), Question::Verified(other, its)) => {
+            (Question::Clone(one, _, of), Question::Clone(other, _, its)) => {
                 one == other && of.is_of(its)
             }
             _ => false,
@@ -169,6 +197,31 @@ impl Open {
                 due: now,
                 tries: 0,
             }),
+        }
+    }
+
+    /// Whether `clone`, which was of use the last time, has to be asked about.
+    fn is_stale(&self, clone: &ProviderVoice, now: Instant) -> bool {
+        let known = self.ready.get(clone);
+        known.is_none_or(|&since| now.saturating_duration_since(since) >= READY_FOR)
+    }
+
+    /// Notes the `state` of `clone`, and says whether that settles it.
+    fn heard(&mut self, clone: &ProviderVoice, state: CloneState, now: Instant) -> bool {
+        let was_missing = self.missing.remove(clone);
+        self.ready.remove(clone);
+        match state {
+            CloneState::Ready => {
+                self.ready.insert(clone.clone(), now);
+                true
+            }
+            CloneState::Unverified => false,
+            CloneState::Gone => {
+                if !was_missing {
+                    self.missing.insert(clone.clone());
+                }
+                was_missing
+            }
         }
     }
 
@@ -217,6 +270,8 @@ impl AccountWatch {
         if policy.reach != Reach::Any {
             return;
         }
+        let now = Instant::now();
+        let mut open = lock(&self.asker.open);
         let questions = clones.iter().filter_map(|clone| {
             let provider = &clone.voice.provider;
             if circumstances.without_key.contains_key(provider) {
@@ -227,20 +282,17 @@ impl AccountWatch {
                 None | Some(KeyAccount::NotAllowed { .. }) => {
                     Some(Question::Account(provider.clone()))
                 }
-                Some(KeyAccount::As { account })
-                    if !clone.verified && *account == clone.account =>
-                {
-                    Some(Question::Verified(clone.voice.clone(), writer.clone()))
+                Some(KeyAccount::As { account, .. }) => {
+                    let asks = *account == clone.account
+                        && (!clone.verified || open.is_stale(&clone.voice, now));
+                    asks.then(|| Question::Clone(clone.voice.clone(), *account, writer.clone()))
                 }
-                Some(_) => None,
             }
         });
         let questions = Vec::from_iter(questions);
         if questions.is_empty() {
             return;
         }
-        let now = Instant::now();
-        let mut open = lock(&self.asker.open);
         for question in questions {
             open.add(question, now);
         }
@@ -319,20 +371,32 @@ impl Asker {
                 });
                 matches!(learned, Ok(KeyAccount::As { .. }))
             }
-            Question::Verified(voice, writer) => {
+            Question::Clone(voice, account, writer) => {
                 let Some(provider) = self.providers.provider(&voice.provider) else {
                     return true;
                 };
-                let asked = async {
-                    let cloner = provider.cloner()?;
-                    cloner.is_verified(voice).await.ok()
+                let asked = async { Some(provider.cloner()?.state(voice, *account).await) };
+                let state = match self.wait(runtime, asked).flatten() {
+                    Some(Ok(state)) => {
+                        self.keys.may_read_clones(&voice.provider, *account, None);
+                        state
+                    }
+                    Some(Err(AccountError::NotAllowed { permission })) => {
+                        let lacks = Some(permission);
+                        self.keys.may_read_clones(&voice.provider, *account, lacks);
+                        return false;
+                    }
+                    Some(Err(AccountError::Unanswered { .. })) | None => return false,
                 };
-                let verified = self.wait(runtime, asked).flatten();
+                let is_settled = lock(&self.open).heard(voice, state, Instant::now());
                 // A project that has closed asks again once it is open.
-                verified == Some(true) && {
-                    let _ = writer.clone_is_verified(voice.clone());
-                    true
-                }
+                let _ = match state {
+                    CloneState::Ready => writer.clone_is_verified(voice.clone(), true),
+                    CloneState::Unverified => writer.clone_is_verified(voice.clone(), false),
+                    CloneState::Gone if is_settled => writer.clone_is_gone(voice.clone()),
+                    CloneState::Gone => Ok(()),
+                };
+                is_settled
             }
         }
     }
@@ -389,6 +453,24 @@ mod tests {
         assert_ne!(AccountHash::of(&one, "ada"), AccountHash::of(&one, "bo"));
         assert_ne!(AccountHash::of(&one, "ada"), AccountHash::of(&other, "ada"));
         assert!(!format!("{:?}", AccountHash::of(&one, "ada")).contains("ada"));
+    }
+
+    #[test]
+    fn a_clone_is_gone_only_once_it_is_missing_twice_in_a_row() {
+        let mut open = Open::default();
+        let clone = ProviderVoice {
+            provider: provider("one"),
+            set: None,
+            voice_id: "ada".to_owned(),
+        };
+        let now = Instant::now();
+
+        assert!(!open.heard(&clone, CloneState::Gone, now));
+        assert!(open.heard(&clone, CloneState::Ready, now));
+        assert!(!open.is_stale(&clone, now));
+        assert!(!open.heard(&clone, CloneState::Gone, now));
+        assert!(open.is_stale(&clone, now));
+        assert!(open.heard(&clone, CloneState::Gone, now));
     }
 
     #[test]

@@ -982,6 +982,11 @@ fn list(items: &[impl fmt::Display]) -> String {
     items.join(", ")
 }
 
+/// As a limit counts them.
+pub(crate) fn count(items: usize) -> u32 {
+    u32::try_from(items).unwrap_or(u32::MAX)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

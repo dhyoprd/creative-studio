@@ -19,7 +19,9 @@ use studio_core::{
 };
 
 use super::alignment::{self, CharAlignment};
-use super::{Detail, ElevenLabs, KEY, KEY_QUESTION, check_voice_id, not_made, refused};
+use super::{
+    Detail, ElevenLabs, KEY, KEY_QUESTION, Made, check_voice_id, not_made, not_offered, refused,
+};
 use crate::ELEVENLABS;
 use crate::http::{Call, HttpError, Refusal};
 
@@ -167,10 +169,10 @@ fn speech(id: &str, model: &str, cents: u32) -> EndpointDescriptor {
         limits: Limits {
             speech: SpeechLimits {
                 own_voices: Some(VoiceSet { name: None }),
-                references: 0,
                 languages: LANGUAGES.iter().map(|&tag| tag.to_owned()).collect(),
                 longest_text: Some(LONGEST_TEXT),
                 words: true,
+                ..SpeechLimits::default()
             },
             ..Limits::default()
         },
@@ -222,9 +224,7 @@ pub(super) async fn submit(
         seed,
     } = request
     else {
-        return Err(ProviderError::Unsupported {
-            reason: format!("it doesn't offer {}", request.capability()),
-        });
+        return Err(not_offered(request));
     };
     let VoiceSource::Id(voice) = voice else {
         return Err(ProviderError::Unsupported {
@@ -276,9 +276,8 @@ pub(super) async fn submit(
     let sound = sound.map_err(|error| unreadable(error.to_string()))?;
     let words = spoken.alignment.as_ref().map(alignment::to_words);
     let words = words.unwrap_or_default();
-    adapter
-        .save(&sound, format.extension(), words, workspace)
-        .await
+    let file_name = adapter.save(&sound, format.extension(), workspace).await?;
+    Ok(adapter.done(Made::Sound { file_name, words }))
 }
 
 /// The best format for the account of `key`, by its plan. This is asked every

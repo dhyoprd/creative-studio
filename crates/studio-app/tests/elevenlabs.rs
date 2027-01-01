@@ -354,7 +354,11 @@ fn its_endpoint_says_what_it_costs_and_what_its_sounds_may_be_used_for() {
     let provider = elevenlabs(Loopback::nobody());
 
     let endpoints = provider.endpoints();
-    assert_eq!(endpoints.len(), 3, "sound effects plus two speech Models");
+    assert_eq!(
+        endpoints.len(),
+        5,
+        "sound effects, two speech Models, cloning and alignment"
+    );
     let endpoint = endpoints
         .iter()
         .find(|e| e.id.0 == ENDPOINT)

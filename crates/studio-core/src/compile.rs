@@ -4781,10 +4781,10 @@ mod tests {
         let mut own = priced("own", speech, "1.00", PriceUnit::ThousandCharacters);
         own.limits.speech = SpeechLimits {
             own_voices: Some(VoiceSet::default()),
-            references: 0,
             languages: vec!["en".to_owned()],
             longest_text: Some(20),
             words: true,
+            ..SpeechLimits::default()
         };
         [sounds, own]
     }

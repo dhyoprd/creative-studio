@@ -1395,7 +1395,24 @@
           "type": "object"
         },
         {
-          "description": "It was removed from the account.",
+          "description": "The Provider wants it verified, and the Provider Key may not read whether\nit is by now.",
+          "properties": {
+            "gap": {
+              "const": "verification_not_allowed",
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "gap",
+            "permission"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It was removed from the account, by the user here or at the Provider.",
           "properties": {
             "gap": {
               "const": "removed",
@@ -2717,7 +2734,24 @@
               "type": "object"
             },
             {
-              "description": "It was removed from the account.",
+              "description": "The Provider wants it verified, and the Provider Key may not read whether\nit is by now.",
+              "properties": {
+                "gap": {
+                  "const": "verification_not_allowed",
+                  "type": "string"
+                },
+                "permission": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "gap",
+                "permission"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "It was removed from the account, by the user here or at the Provider.",
               "properties": {
                 "gap": {
                   "const": "removed",
@@ -8915,7 +8949,12 @@
         },
         {
           "const": "verify_clone",
-          "description": "A clone may be used by now. Undo doesn't take it back.",
+          "description": "A clone may be used by now, or its Provider wants it verified first after\nall. Undo doesn't take it back.",
+          "type": "string"
+        },
+        {
+          "const": "lose_clone",
+          "description": "A clone turned out to be gone from its account. What was bound to it\nstill is, until the Voice is cloned again. Undo doesn't bring it back.",
           "type": "string"
         },
         {
@@ -10317,6 +10356,34 @@
       "required": [
         "reference"
       ],
+      "type": "object"
+    },
+    "ReferenceLengths": {
+      "description": "How long the sounds of a Voice have to be that an Endpoint goes by, in\nseconds.",
+      "properties": {
+        "shortest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rational"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The least that each of them lasts."
+        },
+        "shortest_together": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rational"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The least that all of them last together."
+        }
+      },
       "type": "object"
     },
     "ReferenceNote": {
@@ -16702,6 +16769,10 @@
           ],
           "description": "The set of its Provider's voices that it speaks in, for a Voice that is\nbound to one of them. `None` if it has none of its own. Of one that\nclones voices it is the set that the clone goes into."
         },
+        "reference_lengths": {
+          "$ref": "#/$defs/ReferenceLengths",
+          "description": "How long those sounds have to be."
+        },
         "references": {
           "description": "The most sounds of a Voice that it takes to go by, or to clone. 0 if it\ntakes none.",
           "format": "uint32",
@@ -17545,6 +17616,56 @@
           "const": "neither",
           "description": "It could do either.",
           "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "One of the sounds it would be sent is too short, in seconds.",
+          "properties": {
+            "reference_too_short": {
+              "properties": {
+                "given": {
+                  "$ref": "#/$defs/Rational"
+                },
+                "shortest": {
+                  "$ref": "#/$defs/Rational"
+                }
+              },
+              "required": [
+                "given",
+                "shortest"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "reference_too_short"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The sounds it would be sent are too short together, in seconds.",
+          "properties": {
+            "references_too_short": {
+              "properties": {
+                "given": {
+                  "$ref": "#/$defs/Rational"
+                },
+                "shortest": {
+                  "$ref": "#/$defs/Rational"
+                }
+              },
+              "required": [
+                "given",
+                "shortest"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "references_too_short"
+          ],
+          "type": "object"
         },
         {
           "additionalProperties": false,

@@ -1653,8 +1653,12 @@ pub enum Mutation {
     /// A Provider made a clone, and its Voice is bound to it if that is still
     /// wanted. Undo takes back only the binding.
     AddClone,
-    /// A clone may be used by now. Undo doesn't take it back.
+    /// A clone may be used by now, or its Provider wants it verified first after
+    /// all. Undo doesn't take it back.
     VerifyClone,
+    /// A clone turned out to be gone from its account. What was bound to it
+    /// still is, until the Voice is cloned again. Undo doesn't bring it back.
+    LoseClone,
     /// A clone was removed from its account, and its bindings with it. Undo
     /// doesn't take it back.
     RemoveClone,

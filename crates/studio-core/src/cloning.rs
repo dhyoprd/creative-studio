@@ -86,7 +86,14 @@ pub enum CloneGap {
     /// The Provider wants it verified before it is used.
     #[error("the Provider wants it verified first")]
     Unverified,
-    /// It was removed from the account.
+    /// The Provider wants it verified, and the Provider Key may not read whether
+    /// it is by now.
+    #[error(
+        "the Provider wants it verified first, and the Provider Key may not read whether it is, \
+         as it lacks the permission {permission:?}"
+    )]
+    VerificationNotAllowed { permission: String },
+    /// It was removed from the account, by the user here or at the Provider.
     #[error("it was removed from the account")]
     Removed,
 }
@@ -120,10 +127,14 @@ impl VoiceClone {
             Some(KeyAccount::NotAllowed { permission }) => Some(CloneGap::AccountNotAllowed {
                 permission: permission.clone(),
             }),
-            Some(KeyAccount::As { account }) if *account != self.account => {
+            Some(KeyAccount::As { account, .. }) if *account != self.account => {
                 Some(CloneGap::OtherAccount)
             }
-            Some(KeyAccount::As { .. }) => (!self.verified).then_some(CloneGap::Unverified),
+            Some(KeyAccount::As { .. }) if self.verified => None,
+            Some(KeyAccount::As { clones_need, .. }) => Some(match clones_need.clone() {
+                Some(permission) => CloneGap::VerificationNotAllowed { permission },
+                None => CloneGap::Unverified,
+            }),
         }
     }
 
@@ -136,7 +147,7 @@ impl VoiceClone {
 }
 
 /// What a Provider says it made of a Voice's sounds.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MadeClone {
     /// Its own id of the clone.
     pub voice_id: String,
@@ -144,7 +155,7 @@ pub struct MadeClone {
     /// with, as the user may have set another since.
     pub account: AccountHash,
     /// Whether it may be used right away. If not,
-    /// [`VoiceCloner::is_verified`](crate::VoiceCloner::is_verified) says when.
+    /// [`VoiceCloner::state`](crate::VoiceCloner::state) says when.
     pub verified: bool,
 }
 
@@ -547,6 +558,7 @@ mod tests {
     fn account(id: &str) -> KeyAccount {
         KeyAccount::As {
             account: AccountHash::of(&provider(), id),
+            clones_need: None,
         }
     }
 
@@ -589,6 +601,17 @@ mod tests {
 
         assert_eq!(gap(clone_of(ADA, true), ada()), None);
         assert_eq!(gap(clone_of(ADA, false), ada()), Some(CloneGap::Unverified));
+        let blind = KeyAccount::As {
+            account: AccountHash::of(&provider(), ADA),
+            clones_need: Some("voices_read".to_owned()),
+        };
+        assert_eq!(gap(clone_of(ADA, true), Some(blind.clone())), None);
+        assert_eq!(
+            gap(clone_of(ADA, false), Some(blind)),
+            Some(CloneGap::VerificationNotAllowed {
+                permission: "voices_read".to_owned(),
+            })
+        );
         assert_eq!(
             gap(clone_of("bo", true), ada()),
             Some(CloneGap::OtherAccount)

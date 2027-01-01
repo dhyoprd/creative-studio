@@ -19,12 +19,12 @@ use common::secrecy::KEY;
 use common::sounds::{RATE, write, write_video};
 use serde_json::json;
 use studio_core::{
-    AccountHash, BlobHash, CameraForm, CameraMove, CameraPath, CancelOutcome, ControlKind,
-    ControlMap, EditRate, EndpointDescriptor, EndpointId, FaceLandmarks, FailureKind, Format,
-    JobHandle, JobId, JobOutput, JobPhase, JobRequest, JobStatus, KeyReader, MediaReader, MediaRef,
-    MediaSpec, Millionths, MoveDirection, PixelFormat, Provider, ProviderError, ProviderId,
-    ProviderKey, ProviderVoice, Rational, Resolution, SecretError, SoundLayout, Value, VoiceSource,
-    Word, WordTimings,
+    AccountHash, BlobHash, CameraForm, CameraMove, CameraPath, CancelOutcome, CloneState,
+    ControlKind, ControlMap, EditRate, EndpointDescriptor, EndpointId, FaceLandmarks, FailureKind,
+    Format, JobHandle, JobId, JobOutput, JobPhase, JobRequest, JobStatus, KeyReader, MediaReader,
+    MediaRef, MediaSpec, Millionths, MoveDirection, PixelFormat, Provider, ProviderError,
+    ProviderId, ProviderKey, ProviderVoice, Rational, Resolution, SecretError, SoundLayout, Value,
+    VoiceSource, Word, WordTimings,
 };
 use studio_media::{Decoding, Reader};
 use studio_ml::loopback::{Fault, Loopback, Recording};
@@ -628,13 +628,17 @@ async fn a_clone_is_in_the_account_of_the_key_and_is_removed_from_no_other(subje
     let again = subject.fresh.cloner().unwrap().account().await;
     assert_eq!(again, Ok(account), "one key is for one account");
     if clone.verified {
-        assert_eq!(cloner.is_verified(&voice).await, Ok(true));
+        let state = cloner.state(&voice, account).await;
+        assert_eq!(state, Ok(CloneState::Ready));
     }
     let elsewhere = AccountHash::of(&endpoint.provider, "somebody else's");
+    assert!(cloner.state(&voice, elsewhere).await.is_err());
     assert!(cloner.remove(&voice, elsewhere).await.is_err());
     assert_eq!(cloner.remove(&voice, account).await, Ok(()));
     let again = cloner.remove(&voice, account).await;
     assert_eq!(again, Ok(()), "it is gone already");
+    let state = cloner.state(&voice, account).await;
+    assert_eq!(state, Ok(CloneState::Gone));
 }
 
 async fn refuses_foreign_endpoints_and_unknown_jobs(subject: Subject) {
@@ -1778,6 +1782,79 @@ fn aligning() -> Subject {
     subject
 }
 
+/// ElevenLabs by its Endpoint called `id`, which answers as in `recordings`
+/// say, for what `request` makes of some sounds and a text. It is `failing` for
+/// these texts.
+fn elevenlabs_hearing<const N: usize>(
+    id: &str,
+    recordings: &[&str],
+    request: fn(&[&str], &str) -> JobRequest,
+    [text, other, cancelled]: [&str; 3],
+    others: &[&str],
+    failing: [(&str, FailureKind); N],
+) -> Subject {
+    let recordings = recordings
+        .iter()
+        .map(|name| Recording::load(&format!("elevenlabs/{name}")));
+    let hosts = Loopback::replay(recordings);
+    let provider = elevenlabs(hosts.port());
+    Subject {
+        fresh: elevenlabs(hosts.port()),
+        endpoint: elevenlabs::endpoint_called(&*provider, id),
+        provider,
+        request: request(&["tone.wav"], text),
+        cancelled: request(&["tone.wav"], cancelled),
+        others: vec![request(&["tone.wav"], other), request(others, text)],
+        files: ["tone.wav", "clicks.flac"].map(fixture).into(),
+        failing: failing
+            .map(|(why, kind)| (request(&["tone.wav"], why), Some(kind)))
+            .into(),
+        kept: None,
+        hosts: Some(hosts),
+    }
+}
+
+fn elevenlabs_cloning() -> Subject {
+    elevenlabs_hearing(
+        "elevenlabs/instant-voice-clone",
+        &["voice_cloned", "voices_cloned_more"],
+        |files, name| JobRequest::VoiceClone {
+            name: name.to_owned(),
+            references: files.iter().map(|file| media(&fixture(file))).collect(),
+        },
+        ["Ada", "Bram", "Ada whom nobody waits for"],
+        &["tone.wav", "clicks.flac"],
+        [
+            ("Ada without a plan", FailureKind::NoCredit),
+            ("Ada in a whisper", FailureKind::InvalidRequest),
+            ("Ada with a limited key", FailureKind::BadKey),
+            ("Ada at a busy hour", FailureKind::Overloaded),
+        ],
+    )
+}
+
+fn elevenlabs_aligning() -> Subject {
+    elevenlabs_hearing(
+        "elevenlabs/forced-alignment",
+        &["sound_aligned"],
+        |files, text| JobRequest::Alignment {
+            audio: media(&fixture(files[0])),
+            text: text.to_owned(),
+        },
+        [
+            "A lighthouse at dusk",
+            "A lighthouse at dawn",
+            "A lighthouse that nobody waits for",
+        ],
+        &["clicks.flac"],
+        [
+            ("No words fit this", FailureKind::InvalidRequest),
+            ("No credit is left", FailureKind::NoCredit),
+            ("[sighs]", FailureKind::InvalidRequest),
+        ],
+    )
+}
+
 /// `request`, steered by as many maps as `endpoint` takes, one of each file
 /// in `files`.
 fn laid_out(
@@ -2219,3 +2296,12 @@ async fn driving_audio_endpoints_and_plain_endpoints_refuse_each_others_requests
 }
 
 contract_suite!(elevenlabs_making_sounds, elevenlabs_sounds());
+contract_suite!(elevenlabs_cloning_a_voice, elevenlabs_cloning());
+input_suite!(elevenlabs_given_sounds_to_clone, elevenlabs_cloning());
+
+#[tokio::test]
+async fn elevenlabs_looks_after_its_clones() {
+    a_clone_is_in_the_account_of_the_key_and_is_removed_from_no_other(elevenlabs_cloning()).await;
+}
+contract_suite!(elevenlabs_finding_words, elevenlabs_aligning());
+input_suite!(elevenlabs_given_a_sound_to_align, elevenlabs_aligning());
