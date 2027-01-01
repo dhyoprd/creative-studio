@@ -10,7 +10,9 @@
 //! [`TestProviderConfig::faces`] it finds [`MadeUpFace`]s and embeds them, and
 //! with [`TestProviderConfig::sounds`] it makes [`Tone`]s for sound effects and
 //! speech, which says whose it is, as [`SpokenStamp::read`] reads it, and finds
-//! the words of a text in any sound. With
+//! the words of a text in any sound. With [`TestProviderConfig::accounts`] it
+//! takes a Provider Key, which says whose account it is for, and clones Voices
+//! there. With
 //! [`TestProviderConfig::cloud`] they all pass for cloud ones.
 //!
 //! A Job writes the [`Frames`] of its request, and of its inputs if it has
@@ -31,6 +33,7 @@
 //! reports what it cost with a [`charge_marker`]. Otherwise it says
 //! nothing of its cost. Inside [`only_on`] they count on one Endpoint alone.
 
+mod clones;
 mod faces;
 mod frames;
 mod tones;
@@ -48,13 +51,15 @@ use studio_core::{
     Aspect, BlobHash, CameraForm, CancelOutcome, CancelSignal, Capability, CharacterLimits,
     ControlKind, ControlLimits, Date, Durations, EndpointDescriptor, FailureKind, FrameRequest,
     JobFailure, JobHandle, JobId, JobInput, JobOutput, JobPhase, JobRequest, JobStatus,
-    JobWorkspace, Limits, MediaError, MediaKind, MediaReader, MediaRef, Millionths, ModelId,
-    MoveDirection, OutputRights, PixelFormat, Price, PriceUnit, Provider, ProviderError,
+    JobWorkspace, KeyReader, Limits, MediaError, MediaKind, MediaReader, MediaRef, Millionths,
+    ModelId, MoveDirection, OutputRights, PixelFormat, Price, PriceUnit, Provider, ProviderError,
     ProviderFuture, ProviderId, Rational, RequestPart, Resolution, ResolutionPrice, SamePerson,
-    Similarity, SoundFormat, SpeechLimits, StrengthRange, UsageTerms, Usd, Value, VoiceSet,
-    VoiceSource,
+    Similarity, SoundFormat, SpeechLimits, StrengthRange, UsageTerms, Usd, Value, VoiceCloner,
+    VoiceSet, VoiceSource,
 };
 
+pub use clones::{ACCOUNT_PERMISSION, BLIND_KEY, UNREACHABLE_KEY, UNVERIFIED_KEY, account_of_key};
+use clones::{Clones, Holder};
 pub use faces::{MadeUpFace, embedding_of};
 pub use frames::{
     CameraStamp, Frames, InputStamp, MIN_SIDE, Stamp, read_camera_stamp, read_input_stamp,
@@ -132,13 +137,20 @@ pub const SPEECH_ENDPOINT: &str = "test/text-to-speech";
 pub const SPEECH_REFERENCES: u32 = 2;
 /// An Endpoint that speaks only in voices of its own, English or Spanish, up to
 /// [`LONGEST_TEXT`], for $0.10 per 1,000 characters, and tells when each word is
-/// said. Whatever id a voice has, it knows it.
+/// said. Whatever id a voice has, it knows it, unless it is that of a clone
+/// that was removed.
 pub const VOICES_ENDPOINT: &str = "test/voices";
 /// The most characters that [`VOICES_ENDPOINT`] says at once.
 pub const LONGEST_TEXT: u32 = 200;
 /// An Endpoint of [`OTHER_MODEL`] with the same set of voices as
 /// [`VOICES_ENDPOINT`].
 pub const OTHER_MODEL_VOICES_ENDPOINT: &str = "test/other-model-voices";
+/// Its Endpoint for `Capability::VoiceClone`, which takes up to
+/// [`CLONE_REFERENCES`] sounds and adds to the voices of [`VOICES_ENDPOINT`].
+/// The name of a Voice scripts it like a prompt.
+pub const VOICE_CLONE_ENDPOINT: &str = "test/voice-clone";
+/// The most sounds of a Voice that [`VOICE_CLONE_ENDPOINT`] takes.
+pub const CLONE_REFERENCES: u32 = 3;
 /// Its Endpoint for `Capability::Alignment`, which spreads the text evenly over
 /// the sound, for a cent a second.
 pub const ALIGNMENT_ENDPOINT: &str = "test/alignment";
@@ -292,6 +304,7 @@ fn prompt(request: &JobRequest) -> &str {
         | JobRequest::ImageToVideo { prompt, .. }
         | JobRequest::TextToSoundEffect { prompt, .. }
         | JobRequest::TextToSpeech { text: prompt, .. }
+        | JobRequest::VoiceClone { name: prompt, .. }
         | JobRequest::Alignment { text: prompt, .. } => prompt,
         // It has none.
         JobRequest::DepthEstimation { .. }
@@ -310,6 +323,8 @@ pub struct TestProvider {
     instance: u32,
     next_job: AtomicU64,
     jobs: Mutex<HashMap<JobId, Arc<Job>>>,
+    /// `None` if it takes no key.
+    clones: Option<Clones>,
 }
 
 /// What a Job does, which is also its handle's state.
@@ -323,6 +338,8 @@ struct Work {
     script: String,
     /// Whether its Endpoint tells when each word is said.
     gives_words: bool,
+    /// Whose account the clone goes into, if it makes one.
+    holder: Option<Holder>,
 }
 
 /// One Job this instance knows.
@@ -353,6 +370,15 @@ impl TestProvider {
             instance: RandomState::new().hash_one(()) as u32,
             next_job: AtomicU64::new(1),
             jobs: Mutex::default(),
+            clones: None,
+        }
+    }
+
+    /// One that reads its key from `keys`, if its `config` has it take one.
+    pub fn with_keys(config: TestProviderConfig, keys: Arc<dyn KeyReader>) -> TestProvider {
+        TestProvider {
+            clones: config.accounts.then(|| Clones::new(keys)),
+            ..TestProvider::new(config)
         }
     }
 
@@ -402,8 +428,10 @@ impl TestProvider {
         match request.capability() {
             _ if makes_sound(request) => {
                 can_say(&ours, request)?;
+                self.knows_voice(request)?;
                 drop(Tones::new(request, None)?);
             }
+            Capability::VoiceClone => can_clone(&ours, request)?,
             _ if analyses(request) => {}
             _ => drop(Frames::new(request)?),
         }
@@ -431,6 +459,16 @@ impl TestProvider {
                 reason: format!("the prompt holds {LOSE_ANSWER_MARKER}"),
             });
         }
+        let holder = match &self.clones {
+            Some(clones) if request.makes_clone() => {
+                let holder = clones.holder().await;
+                Some(
+                    holder
+                        .map_err(|why| ProviderError::Failed(JobFailure::other(why.to_string())))?,
+                )
+            }
+            _ => None,
+        };
         let number = self.next_job.fetch_add(1, Ordering::Relaxed);
         let id = JobId(format!("test-{:08x}-{number}", self.instance));
         let work = Work {
@@ -439,6 +477,7 @@ impl TestProvider {
             digest,
             script,
             gives_words: ours.limits.speech.words,
+            holder,
         };
         self.jobs()
             .insert(id.clone(), Arc::new(Job::new(work.clone())));
@@ -447,6 +486,22 @@ impl TestProvider {
         } else {
             JobHandle::new(id, ())
         })
+    }
+
+    /// Refuses to speak in a clone that was removed.
+    fn knows_voice(&self, request: &JobRequest) -> Result<(), ProviderError> {
+        let JobRequest::TextToSpeech { voice, .. } = request else {
+            return Ok(());
+        };
+        let (VoiceSource::Id(id), Some(clones)) = (voice, &self.clones) else {
+            return Ok(());
+        };
+        if clones.is_removed(id) {
+            let reason = format!("there is no voice {id}");
+            let failure = JobFailure::new(FailureKind::InvalidRequest, reason);
+            return Err(ProviderError::Failed(failure));
+        }
+        Ok(())
     }
 
     async fn poll_job(
@@ -479,9 +534,14 @@ impl TestProvider {
                 });
             } else {
                 workspace.phases.enter(JobPhase::Running);
-                match job.scripted_failure() {
-                    Some(failure) => progress.outcome = Some(JobStatus::Failed(failure)),
-                    None => {
+                match (job.scripted_failure(), &job.work.holder) {
+                    (Some(failure), _) => progress.outcome = Some(JobStatus::Failed(failure)),
+                    (None, Some(holder)) => {
+                        progress.outcome = Some(JobStatus::Succeeded {
+                            outputs: vec![Clones::made_by(&handle.id, holder)],
+                        });
+                    }
+                    (None, None) => {
                         let file = workspace.dir.join(handle.id.to_string());
                         let (job, workspace) = (job.clone(), workspace.clone());
                         progress.writing = Some(tokio::task::spawn_blocking(move || {
@@ -643,6 +703,17 @@ fn can_say(endpoint: &EndpointDescriptor, request: &JobRequest) -> Result<(), Pr
         })
 }
 
+/// Whether `endpoint` takes as many sounds as `request` has of a Voice.
+fn can_clone(endpoint: &EndpointDescriptor, request: &JobRequest) -> Result<(), ProviderError> {
+    let most = endpoint.limits.speech.references as usize;
+    let takes = (1..=most).contains(&request.inputs().len());
+    takes
+        .then_some(())
+        .ok_or_else(|| ProviderError::Unsupported {
+            reason: format!("{} clones from 1 to {most} sounds", endpoint.id),
+        })
+}
+
 /// The Word Timings of `text`, said over `length` seconds, as `script` has them.
 fn timed(text: &str, length: Rational, script: &str) -> JobOutput {
     let mut words = tones::words(text, length);
@@ -691,6 +762,7 @@ fn write(job: &Job, workspace: &JobWorkspace, file: PathBuf) -> JobStatus {
         digest,
         script,
         gives_words,
+        ..
     } = &job.work;
     if analyses(request) {
         return analyse(request, workspace, script);
@@ -1041,6 +1113,15 @@ impl Provider for TestProvider {
                 ..endpoint(ALIGNMENT_ENDPOINT, Capability::Alignment)
             });
         }
+        if self.config.sounds && self.clones.is_some() {
+            let mut clone = endpoint(VOICE_CLONE_ENDPOINT, Capability::VoiceClone);
+            clone.limits.speech = SpeechLimits {
+                references: CLONE_REFERENCES,
+                ..own_voices()
+            };
+            clone.price = Some(Price::new(Usd::from_cents(5), PriceUnit::Job, PRICED_ON));
+            endpoints.push(clone);
+        }
         if self.config.sounds && self.config.other_model {
             let mut speech = endpoint(OTHER_MODEL_VOICES_ENDPOINT, Capability::TextToSpeech);
             speech.limits.speech = own_voices();
@@ -1054,6 +1135,10 @@ impl Provider for TestProvider {
 
     fn can_resume(&self) -> bool {
         !self.config.forgetful
+    }
+
+    fn cloner(&self) -> Option<&dyn VoiceCloner> {
+        self.clones.as_ref().map(|clones| clones as _)
     }
 
     fn submit<'a>(

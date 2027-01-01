@@ -40,7 +40,7 @@ impl Headless {
     /// theirs, and keeps its own keys in `dir`, beside the token.
     pub fn start_as(dir: TempDir, adjust: impl FnOnce(&mut Process)) -> Self {
         let mut process = Process::new(env!("CARGO_BIN_EXE_studio-app"));
-        for provider in studio_ml::keyed_providers() {
+        for provider in studio_ml::keyed_providers(&Default::default()) {
             process.env_remove(provider.key_variable);
         }
         process

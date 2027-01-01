@@ -186,6 +186,7 @@ impl Runs {
             | Event::AnalysisStarted { .. }
             | Event::AnalysisProgress { .. }
             | Event::AnalysisFinished { .. }
+            | Event::VoiceCloningFinished { .. }
             // The Preview Viewport takes these in.
             | Event::Preview { .. }
             | Event::ExportProgress { .. }

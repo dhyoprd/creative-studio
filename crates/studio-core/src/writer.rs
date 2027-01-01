@@ -15,6 +15,7 @@ use crate::blobs::{BlobHash, BlobStore};
 use crate::bundle::Bundle;
 use crate::cache::MemoryCache;
 use crate::camera::CameraTimes;
+use crate::cloning::{CloningOutcome, MadeClone, VoiceClone};
 use crate::compile::{CacheKey, DagNode, ExecutionDag, choices, compile_asking, rejected};
 use crate::cue::CueId;
 use crate::edit::{Change, Edit, Report};
@@ -35,6 +36,7 @@ use crate::routing::{Circumstances, RoutingPolicy};
 use crate::run::NewTake;
 use crate::storyboard::{Shot, ShotId};
 use crate::take::TakeId;
+use crate::voice::{ProviderVoice, VoiceId};
 
 /// What a project's writer can be asked to do.
 pub(crate) enum ProjectOp {
@@ -55,8 +57,6 @@ pub(crate) enum ProjectOp {
     ReadCameraMoves(ShotId),
     /// Says how a Cue fits its Shots.
     CueFit(CueId),
-    /// Lists the Voices, and who speaks in each.
-    ListVoices,
     /// Lists a Shot's or a Cue's Takes.
     ListTakes(Owner),
     /// Lists the Export history.
@@ -96,6 +96,17 @@ enum Work {
     KeepTake { owner: Owner, made: NewTake },
     /// Notes what sound these videos have. Not recorded for undo either.
     KeepSounds(BTreeMap<BlobHash, VideoSound>),
+    /// Keeps the clone that a Job made, and binds the Job's Voice to it. Only
+    /// the binding is recorded for undo.
+    KeepClone { job: JobRecordId, made: MadeClone },
+    /// Says whether a Job in the ledger is cloning this Voice, which nobody has
+    /// cancelled.
+    IsCloning(VoiceId),
+    /// Notes that the Provider lets this clone be used. Not recorded for undo.
+    VerifyClone(ProviderVoice),
+    /// Forgets this clone, which its Provider has removed, and every binding to
+    /// it. Not recorded for undo.
+    ForgetClone(ProviderVoice),
     /// Compiles a Shot's or a Cue's Node Graph as of the current revision, against the
     /// registries current when the request was made.
     Compile {
@@ -104,11 +115,11 @@ enum Work {
         providers: Arc<ProviderRegistry>,
         circumstances: Circumstances,
     },
-    /// Finds the Jobs of unknown fate that a new one for this Node, making
-    /// what this key names, would repeat.
+    /// Finds the Jobs of unknown fate that a new one, for this Node if any,
+    /// making what this key names, would repeat.
     UnknownJobs {
-        owner: Owner,
-        node: NodeId,
+        owner: Option<Owner>,
+        node: Option<NodeId>,
         key: CacheKey,
     },
     /// Hands out the id of a new analysis.
@@ -133,7 +144,7 @@ enum Work {
 
 /// What the writer hands back for one piece of [`Work`].
 enum Done {
-    Reply(Reply),
+    Reply(Box<Reply>),
     /// The Take holding a Run's result.
     Take(TakeId),
     Compiled(Box<Compiled>),
@@ -143,6 +154,7 @@ enum Done {
     /// An Export, ready to render.
     Export(Box<Export>),
     Recorded,
+    IsCloning(bool),
     /// A Playback plan, ready to play.
     Playback(PlaybackPlan),
     /// A Job's place in the ledger.
@@ -158,6 +170,8 @@ pub(crate) struct Compiled {
     /// What its Nodes asked Routing for.
     pub(crate) asks: Asks,
     pub(crate) policy: RoutingPolicy,
+    /// The project's clones.
+    pub(crate) clones: Vec<VoiceClone>,
 }
 
 struct Message {
@@ -254,7 +268,7 @@ impl WriterClient {
         op: ProjectOp,
     ) -> Result<Reply, Error> {
         match self.send(expect_revision, Work::Client(op))? {
-            Done::Reply(reply) => Ok(reply),
+            Done::Reply(reply) => Ok(*reply),
             _ => Err(unexpected()),
         }
     }
@@ -360,11 +374,16 @@ impl WriterClient {
         }
     }
 
-    /// The Jobs of unknown fate that a Job for `node` of `owner` would repeat.
-    fn unknown_jobs(&self, owner: Owner, node: &DagNode) -> Result<Vec<JobRecordId>, Error> {
+    /// The Jobs of unknown fate that a Job for `node` of `owner`, if of
+    /// anybody, would repeat.
+    fn unknown_jobs(
+        &self,
+        owner: Option<Owner>,
+        node: &DagNode,
+    ) -> Result<Vec<JobRecordId>, Error> {
         let work = Work::UnknownJobs {
             owner,
-            node: node.id,
+            node: owner.map(|_| node.id),
             key: node.key,
         };
         match self.send(None, work)? {
@@ -398,6 +417,45 @@ impl WriterClient {
         }
     }
 
+    /// Keeps the clone `made` by the Job `id`, which is durable once this
+    /// returns. Keeping it again changes nothing.
+    pub(crate) fn keep_clone(&self, job: JobRecordId, made: MadeClone) -> Result<(), Error> {
+        match self.send(None, Work::KeepClone { job, made })? {
+            Done::Recorded => Ok(()),
+            _ => Err(unexpected()),
+        }
+    }
+
+    /// Whether a Job in the ledger is cloning `voice`, which nobody has
+    /// cancelled.
+    pub(crate) fn is_cloning(&self, voice: VoiceId) -> Result<bool, Error> {
+        match self.send(None, Work::IsCloning(voice))? {
+            Done::IsCloning(is_cloning) => Ok(is_cloning),
+            _ => Err(unexpected()),
+        }
+    }
+
+    /// Notes that `clone` is verified.
+    pub(crate) fn clone_is_verified(&self, clone: ProviderVoice) -> Result<(), Error> {
+        match self.send(None, Work::VerifyClone(clone))? {
+            Done::Recorded => Ok(()),
+            _ => Err(unexpected()),
+        }
+    }
+
+    /// Forgets `clone`, which its Provider has removed.
+    pub(crate) fn forget_clone(&self, clone: ProviderVoice) -> Result<Reply, Error> {
+        match self.send(None, Work::ForgetClone(clone))? {
+            Done::Reply(reply) => Ok(*reply),
+            _ => Err(unexpected()),
+        }
+    }
+
+    /// Whether both send to the same writer.
+    pub(crate) fn is_of(&self, other: &WriterClient) -> bool {
+        Arc::ptr_eq(&self.memory, &other.memory)
+    }
+
     /// The project's blobs, which Runs ingest Job outputs into.
     pub(crate) fn blobs(&self) -> &BlobStore {
         &self.blobs
@@ -424,10 +482,11 @@ impl WriterClient {
     }
 }
 
-/// The ledger as the Runs of one Shot or Cue ask it.
+/// The ledger as the Runs of one Shot or Cue ask it, or what is done outside
+/// any Run.
 pub(crate) struct OwnerLedger {
     pub(crate) writer: WriterClient,
-    pub(crate) owner: Owner,
+    pub(crate) owner: Option<Owner>,
 }
 
 impl UnknownJobs for OwnerLedger {
@@ -469,12 +528,30 @@ impl Writer {
             });
         }
         match work {
-            Work::Client(op) => self.reply(op).map(Done::Reply),
+            Work::Client(op) => self.reply(op).map(Box::new).map(Done::Reply),
             Work::KeepTake { owner, made } => self.keep_take(owner, made).map(Done::Take),
             Work::KeepSounds(sounds) => {
                 self.keep_sounds(&sounds)?;
                 Ok(Done::Recorded)
             }
+            Work::KeepClone { job, made } => {
+                self.keep_clone(job, made)?;
+                Ok(Done::Recorded)
+            }
+            Work::IsCloning(voice) => {
+                let going = self.bundle.unfinished_jobs()?;
+                let is_it = |job: &JobRecord| {
+                    let of = job.cloning.as_ref().map(|of| of.voice);
+                    of == Some(voice) && job.cancel_requested_at.is_none()
+                };
+                let is_cloning = going.iter().any(|job| is_it(&job.record));
+                Ok(Done::IsCloning(is_cloning))
+            }
+            Work::VerifyClone(clone) => {
+                self.verify_clone(&clone)?;
+                Ok(Done::Recorded)
+            }
+            Work::ForgetClone(clone) => self.forget_clone(clone).map(Box::new).map(Done::Reply),
             Work::Compile {
                 owner,
                 node_types,
@@ -491,8 +568,12 @@ impl Writer {
                     &circumstances,
                 )?;
                 dag.warn_of_reroutes(&self.bundle.last_results(owner)?, &asks);
-                let policy = project.routing_policy.clone();
-                Ok(Done::Compiled(Box::new(Compiled { dag, asks, policy })))
+                Ok(Done::Compiled(Box::new(Compiled {
+                    dag,
+                    asks,
+                    policy: project.routing_policy.clone(),
+                    clones: project.clones.clone(),
+                })))
             }
             Work::UnknownJobs { owner, node, key } => {
                 let jobs = self.bundle.unknown_jobs(owner, node, &key)?;
@@ -543,11 +624,22 @@ impl Writer {
         Ok(())
     }
 
+    /// Announces where `job` stands by now, and how cloning a Voice ended if it
+    /// did by that.
     fn publish_job(&self, job: JobRecord) {
+        let cloned = job.cloning.as_ref().zip(CloningOutcome::of(&job));
+        let cloned = cloned.map(|(of, outcome)| (of.voice, outcome));
         self.events.publish(&Event::JobUpdated {
             project: self.id,
             job: Box::new(job),
         });
+        if let Some((voice, outcome)) = cloned {
+            self.events.publish(&Event::VoiceCloningFinished {
+                project: self.id,
+                voice,
+                outcome,
+            });
+        }
     }
 
     /// Plans playback of `request`'s source at the current revision, with
@@ -606,6 +698,70 @@ impl Writer {
             self.commit(next, Edit::All(Vec::new()), Mutation::MeasureSounds)?;
         }
         Ok(())
+    }
+
+    /// Keeps what `job` cloned, `made` by its Provider. Its Voice is bound to
+    /// it, as one step to undo, unless it is deleted by now or the Job was to be
+    /// cancelled.
+    fn keep_clone(&mut self, job: JobRecordId, made: MadeClone) -> Result<(), Error> {
+        let record = self.bundle.job(job)?;
+        let cloning = record.cloning.ok_or_else(|| Error::Internal {
+            message: format!("Job {job} clones no Voice"),
+        })?;
+        let voice = cloning.voice;
+        let mut clone = cloning.made(made);
+        clone.voice = clone.voice.kept()?;
+        let mut next = self.state.clone();
+        let project = &mut next.project;
+        if project
+            .clones
+            .iter()
+            .any(|known| known.voice == clone.voice)
+        {
+            return Ok(());
+        }
+        project.clones.push(clone.clone());
+        let is_wanted = record.cancel_requested_at.is_none() && project.voice(voice).is_ok();
+        let edit = match is_wanted {
+            true => Edit::SetVoiceBindings {
+                voice,
+                bindings: project.bindings_with(voice, clone.voice)?,
+            },
+            false => Edit::All(Vec::new()),
+        };
+        let inverse = self.commit(next, edit, Mutation::AddClone)?;
+        if is_wanted {
+            self.history.record(inverse);
+        }
+        Ok(())
+    }
+
+    fn verify_clone(&mut self, voice: &ProviderVoice) -> Result<(), Error> {
+        let mut next = self.state.clone();
+        let mut clones = next.project.clones.iter_mut();
+        let found = clones.find(|clone| clone.voice == *voice && !clone.verified);
+        if let Some(clone) = found {
+            clone.verified = true;
+            self.commit(next, Edit::All(Vec::new()), Mutation::VerifyClone)?;
+        }
+        Ok(())
+    }
+
+    fn forget_clone(&mut self, clone: ProviderVoice) -> Result<Reply, Error> {
+        let mut next = self.state.clone();
+        let project = &mut next.project;
+        let before = project.clones.len();
+        project.clones.retain(|known| known.voice != clone);
+        if project.clones.len() != before {
+            for voice in &mut project.voices {
+                voice.bindings.retain(|binding| binding.voice != clone);
+            }
+            self.commit(next, Edit::All(Vec::new()), Mutation::RemoveClone)?;
+        }
+        Ok(Reply::CloneRemoved {
+            revision: self.revision,
+            clone,
+        })
     }
 
     fn shot(&self, shot: ShotId) -> Result<&Shot, Error> {
@@ -703,9 +859,6 @@ impl Writer {
             ProjectOp::CueFit(cue) => Ok(Reply::CueFit {
                 fit: self.state.project.cue_fit(cue)?,
             }),
-            ProjectOp::ListVoices => Ok(Reply::Voices {
-                voices: self.state.project.spoken_voices(),
-            }),
             ProjectOp::ListTakes(owner) => {
                 let owned = self.state.project.owned(owner)?;
                 Ok(Reply::Takes {
@@ -735,6 +888,10 @@ impl Writer {
                 character,
             },
             Some(Report::Voice(voice)) => Reply::VoiceCreated { revision, voice },
+            Some(Report::VoiceDeleted { clones }) => Reply::VoiceDeleted {
+                revision,
+                clones_left: clones,
+            },
             Some(Report::Node(node)) => Reply::NodeAdded { revision, node },
             Some(Report::Asset(asset)) => Reply::AssetImported { revision, asset },
             Some(Report::Track(track)) => Reply::TrackAdded { revision, track },
@@ -916,6 +1073,7 @@ mod tests {
     /// The writer of a new project with `budget`.
     fn writer_with(budget: Usd, dir: &std::path::Path) -> WriterHandle {
         let project = Project {
+            clones: Vec::new(),
             voices: Vec::new(),
             cues: Vec::new(),
             characters: Vec::new(),
@@ -946,6 +1104,7 @@ mod tests {
     /// The `number`th of Jobs that are each estimated to cost ten cents.
     fn a_job(number: usize) -> NewJob {
         NewJob {
+            cloning: None,
             analysis: None,
             owner: None,
             node: None,

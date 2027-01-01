@@ -80,7 +80,7 @@ pub fn build_services_to_play(
     ));
     let frame_streams: Arc<dyn FrameSubscriptionHost> =
         Arc::new(frames::FrameHost::new(previews.clone()));
-    let keyed = studio_ml::keyed_providers();
+    let keyed = studio_ml::keyed_providers(&config.providers);
     let secrets = secrets::open(&config.keys, &keyed);
     let key_checker = studio_ml::key_checker(&config.providers, secrets.keys.clone());
     let weights = Arc::new(Store::new(

@@ -7,12 +7,14 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::SystemTime;
 
-use crate::acceptance::{RunAcceptance, Terms};
+use crate::acceptance::{RunAcceptance, RunNeed, Terms};
+use crate::accounts::{AccountHash, AccountWatch, KeyAccount, account_of};
 use crate::analysis::{self, AnalysisId, Experts, Inquiry, NothingRepeated};
 use crate::api::{Command, EngineEvent, Event, OpenProject, Reply, Request};
 use crate::asset::AssetId;
 use crate::bundle::Bundle;
 use crate::camera::CameraPath;
+use crate::cloning::{CloneRefusal, Plan};
 use crate::compile::{DagNode, ExecutionDag};
 use crate::consents::{Consent, Consents};
 use crate::date::Date;
@@ -26,7 +28,9 @@ use crate::fitting::Wishes;
 use crate::frame_subscriptions::FrameSubscriptions;
 use crate::frames::{FrameOptions, FrameSubscription};
 use crate::graph::{Connection, NodeId};
+use crate::job_layer::JobLayer;
 use crate::job_slots::JobSlots;
+use crate::jobs::JobFailure;
 use crate::ledger::{JobChange, JobRecordId};
 use crate::model::{EditRate, Format, Project, ProjectId, Revision, State};
 use crate::models::Models;
@@ -37,6 +41,7 @@ use crate::preview::FrameStreamId;
 use crate::price_watch::PriceWatch;
 use crate::pricing::Estimate;
 use crate::provider_keys::ProviderKeys;
+use crate::providers::ProviderId;
 use crate::references::References;
 use crate::reuse::Reuse;
 use crate::routing::weights_for;
@@ -47,6 +52,7 @@ use crate::sounds::{Measuring, unmeasured};
 use crate::storyboard::{Slot, Storyboard};
 use crate::time::Rational;
 use crate::timeline::Timeline;
+use crate::voice::{ProviderVoice, VoiceId};
 use crate::waveforms::{Stretch, Waveforms};
 use crate::writer::{Compiled, OwnerLedger, ProjectOp, WriterClient, WriterHandle};
 
@@ -82,6 +88,7 @@ struct Inner {
     frames: Arc<FrameSubscriptions>,
     provider_keys: Arc<ProviderKeys>,
     price_watch: PriceWatch,
+    account_watch: AccountWatch,
     models: Models,
     /// What sounds look like, which stop being worked out with their project.
     waveforms: Waveforms,
@@ -99,10 +106,13 @@ struct OpenBundle {
 impl Inner {
     /// What Routing goes by at this moment.
     fn circumstances(&self) -> Circumstances {
+        // In this order: it forgets the accounts of keys that were changed.
+        let without_key = self.provider_keys.gaps();
         Circumstances {
             today: Date::of(SystemTime::now()),
             machine: self.services.machine.clone(),
-            without_key: self.provider_keys.gaps(),
+            without_key,
+            accounts: self.provider_keys.accounts(),
             weights: self.models.presence(),
             downloads_weights: self.services.weights.lets_jobs_download(),
         }
@@ -140,6 +150,7 @@ impl Engine {
             engine_events.clone(),
         ));
         let price_watch = PriceWatch::new(services.providers.clone(), provider_keys.clone());
+        let account_watch = AccountWatch::new(services.providers.clone(), provider_keys.clone());
         let models = Models::new(services.weights.clone(), engine_events.clone());
         let reader = services.media_reader.clone();
         let waveforms = Waveforms::new(&services.cache_dir, reader, events.clone());
@@ -159,6 +170,7 @@ impl Engine {
                 frames,
                 provider_keys,
                 price_watch,
+                account_watch,
                 models,
                 waveforms,
             }),
@@ -685,9 +697,7 @@ impl Engine {
             Command::CueFit { project, cue } => {
                 self.to_writer(project, expect, ProjectOp::CueFit(cue))
             }
-            Command::ListVoices { project } => {
-                self.to_writer(project, expect, ProjectOp::ListVoices)
-            }
+            Command::ListVoices { project } => self.list_voices(project, expect),
             Command::ListTakes { project, owner } => {
                 self.to_writer(project, expect, ProjectOp::ListTakes(owner))
             }
@@ -821,6 +831,20 @@ impl Engine {
             Command::CancelAnalysis { project, analysis } => {
                 self.cancel_analysis(project, expect, analysis)
             }
+            Command::CloneVoice {
+                project,
+                voice,
+                provider,
+                acceptance,
+            } => {
+                let acceptance = acceptance.unwrap_or_default();
+                self.clone_voice(project, expect, (voice, provider), acceptance)
+            }
+            Command::RemoveClone {
+                project,
+                clone,
+                acceptance,
+            } => self.remove_clone(project, expect, &clone, &acceptance.unwrap_or_default()),
             Command::ListProviders => {
                 expects_no_revision(expect, "list_providers")?;
                 let providers = self.inner.provider_keys.list();
@@ -899,7 +923,187 @@ impl Engine {
         if compiled.policy.reach == Reach::Any {
             self.inner.price_watch.look(&circumstances);
         }
+        let (clones, policy) = (&compiled.clones, &compiled.policy);
+        (self.inner.account_watch).look(clones, policy, &circumstances, writer);
         Ok(compiled)
+    }
+
+    /// The project's Voices, who speaks in each, and how its clones stand.
+    fn list_voices(&self, project: ProjectId, expect: Option<Revision>) -> Result<Reply, Error> {
+        let writer = self.writer(project)?;
+        let current = writer.project(expect)?;
+        let circumstances = self.inner.circumstances();
+        let (clones, policy) = (&current.clones, &current.routing_policy);
+        (self.inner.account_watch).look(clones, policy, &circumstances, &writer);
+        let clones = clones.iter().map(|c| c.standing(&circumstances.accounts));
+        Ok(Reply::Voices {
+            clones: clones.collect(),
+            voices: current.spoken_voices(),
+        })
+    }
+
+    /// Has a Provider, the one given or whichever Routing chooses, clone
+    /// `voice`, unless it would pass the project's budget or needs more than
+    /// its `acceptance` covers.
+    fn clone_voice(
+        &self,
+        project: ProjectId,
+        expect: Option<Revision>,
+        (voice, provider): (VoiceId, Option<ProviderId>),
+        acceptance: RunAcceptance,
+    ) -> Result<Reply, Error> {
+        let writer = self.writer(project)?;
+        let (services, consents) = (&self.inner.services, &self.inner.consents);
+        self.inner.provider_keys.ask_again();
+        let current = writer.project(expect)?;
+        let circumstances = self.inner.circumstances();
+        let endpoints = services.providers.endpoints().to_vec();
+        let provider = provider.as_ref();
+        if current.routing_policy.reach == Reach::Any {
+            self.inner.price_watch.look(&circumstances);
+        }
+        let plan = Plan::new(&current, voice, provider, endpoints, &circumstances)?;
+        let runner = self.inner.runner().map_err(|error| Error::Internal {
+            message: format!("cannot start cloning the Voice: {error}"),
+        })?;
+        // In this order: it is in the one until it is in the other.
+        if runner.is_submitting_clone(project, voice) || writer.is_cloning(voice)? {
+            return Err(CloneRefusal::UnderWay.into());
+        }
+        let endpoint = plan.endpoint.id.clone();
+        // Without it nobody could tell later whether the clone is there.
+        self.account(&plan.endpoint.provider, &circumstances, runner.jobs())?;
+        let policy = &current.routing_policy;
+        if let Some(budget) = policy.budget {
+            writer.spend()?.hold_to(budget, plan.cost())?;
+        }
+        let terms = Terms::new(
+            policy.confirm_threshold,
+            acceptance,
+            consents.given(),
+            services.weights.clone(),
+        );
+        let ledger = OwnerLedger {
+            writer: writer.clone(),
+            owner: None,
+        };
+        let clearance = terms.admit_jobs(&[&plan.node], plan.cost(), &ledger)?;
+        let agreed = clearance.new_consents().clone();
+        for manifest in clearance.agreed_weights() {
+            self.inner.models.agree_to(manifest)?;
+        }
+        let warnings = plan.warnings().to_vec();
+        let events = self.inner.events.clone();
+        runner.clone_voice(project, plan, clearance, &writer, events)?;
+        consents.add(&agreed);
+        Ok(Reply::VoiceCloningStarted {
+            voice,
+            endpoint,
+            warnings,
+        })
+    }
+
+    /// The account that the key of `provider` is for, asking it through `jobs`
+    /// if the `circumstances` don't say.
+    fn account(
+        &self,
+        provider: &ProviderId,
+        circumstances: &Circumstances,
+        jobs: &JobLayer,
+    ) -> Result<AccountHash, Error> {
+        if let Some(KeyAccount::As { account }) = circumstances.accounts.get(provider) {
+            return Ok(*account);
+        }
+        // What the key may do can have been changed at the Provider since.
+        let learned = self.inner.provider_keys.learn_account(provider, |asked| {
+            jobs.call(async move { account_of(&*asked).await })
+        });
+        let provider = provider.clone();
+        match learned {
+            Ok(KeyAccount::As { account }) => Ok(account),
+            Ok(KeyAccount::NotAllowed { permission }) => Err(CloneRefusal::AccountNotAllowed {
+                provider,
+                permission,
+            }
+            .into()),
+            Err(reason) => Err(CloneRefusal::AccountUnknown { provider, reason }.into()),
+        }
+    }
+
+    /// Learns whose accounts the clones are in that speak for `owner`, as far as
+    /// nobody knows yet, which is so right after the engine started. Otherwise a
+    /// Run would pay for lines again in another voice. Where the Provider
+    /// doesn't say, the clone stays absent.
+    fn learn_accounts(&self, writer: &WriterClient, owner: Owner) -> Result<(), Error> {
+        let current = writer.project(None)?;
+        let circumstances = self.inner.circumstances();
+        let unknown = current.cloners_of(owner)?.into_iter().filter(|provider| {
+            !circumstances.accounts.contains_key(provider)
+                && !circumstances.without_key.contains_key(provider)
+        });
+        if current.routing_policy.reach != Reach::Any {
+            return Ok(());
+        }
+        for provider in unknown {
+            let runner = self.inner.runner().map_err(|error| Error::Internal {
+                message: format!("cannot ask the Provider: {error}"),
+            })?;
+            let _ = self.account(&provider, &circumstances, runner.jobs());
+        }
+        Ok(())
+    }
+
+    /// Has the Provider of `clone`, one of the project's, delete it, unless the
+    /// `acceptance` lacks that.
+    fn remove_clone(
+        &self,
+        project: ProjectId,
+        expect: Option<Revision>,
+        clone: &ProviderVoice,
+        acceptance: &RunAcceptance,
+    ) -> Result<Reply, Error> {
+        let writer = self.writer(project)?;
+        let current = writer.project(expect)?;
+        let found = current.clones.iter().find(|known| known.voice == *clone);
+        let found = found.ok_or_else(|| Error::CloneNotFound {
+            clone: clone.clone(),
+        })?;
+        let need = RunNeed::RemoveClone {
+            clone: clone.clone(),
+            name: found.name.clone(),
+        };
+        if !acceptance.items.contains(&need) {
+            return Err(Error::AcceptanceRequired {
+                new_cost: Estimate::default(),
+                needs: vec![need],
+            });
+        }
+        if current.routing_policy.reach != Reach::Any {
+            return Err(CloneRefusal::Offline.into());
+        }
+        self.inner.provider_keys.ask_again();
+        let circumstances = self.inner.circumstances();
+        let runner = self.inner.runner().map_err(|error| Error::Internal {
+            message: format!("cannot ask the Provider: {error}"),
+        })?;
+        let account = self.account(&clone.provider, &circumstances, runner.jobs())?;
+        if account != found.account {
+            return Err(CloneRefusal::OtherAccount.into());
+        }
+        let provider = self.inner.services.providers.provider(&clone.provider);
+        let asked = clone.clone();
+        let removed = runner.jobs().call(async move {
+            let nobody = || JobFailure::other("the Provider keeps no clones");
+            let provider = provider.ok_or_else(nobody)?;
+            let cloner = provider.cloner().ok_or_else(nobody)?;
+            cloner.remove(&asked, account).await
+        });
+        let stopped = || Err(JobFailure::other("it stopped without an answer"));
+        let removed = removed.unwrap_or_else(stopped);
+        removed.map_err(|failure| CloneRefusal::NotRemoved {
+            reason: failure.to_string(),
+        })?;
+        writer.forget_clone(clone.clone())
     }
 
     /// What a Run of `dag`, a Shot of `writer`'s project, needn't make again,
@@ -923,7 +1127,10 @@ impl Engine {
     ) -> Result<Reply, Error> {
         let writer = self.writer(project)?;
         self.inner.provider_keys.ask_again();
-        let Compiled { dag, asks, policy } = self.compile(&writer, expect, owner)?;
+        self.learn_accounts(&writer, owner)?;
+        let Compiled {
+            dag, asks, policy, ..
+        } = self.compile(&writer, expect, owner)?;
         let plan = dag.plan(targets)?;
         // Read first: a Job submitted in between is then left out, and not
         // counted twice. Each of the Run's Jobs is held to the budget again.
@@ -934,7 +1141,7 @@ impl Engine {
         }
         let ledger = OwnerLedger {
             writer: writer.clone(),
-            owner,
+            owner: Some(owner),
         };
         let consented = self.inner.consents.given();
         let weights = self.inner.services.weights.clone();
@@ -1363,6 +1570,7 @@ impl Inner {
         primary_format: Format,
     ) -> Result<Reply, Error> {
         let project = Project {
+            clones: Vec::new(),
             voices: Vec::new(),
             cues: Vec::new(),
             characters: Vec::new(),

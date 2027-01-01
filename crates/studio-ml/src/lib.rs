@@ -35,17 +35,28 @@ pub const FAL: &str = "fal";
 pub const ELEVENLABS: &str = "elevenlabs";
 
 /// The Providers that take a Provider Key (ADR-0034), in the order clients
-/// list them.
-pub fn keyed_providers() -> Vec<KeyedProvider> {
+/// list them. The test Provider is among them if `config` gives it accounts.
+pub fn keyed_providers(config: &ProvidersConfig) -> Vec<KeyedProvider> {
     let keyed = |id: &str, name: &str, key_variable: &str| KeyedProvider {
         id: ProviderId(id.to_owned()),
         name: name.to_owned(),
         key_variable: key_variable.to_owned(),
     };
-    vec![
+    #[allow(unused_mut, reason = "without the feature nothing joins them")]
+    let mut providers = vec![
         keyed(FAL, "fal", "FAL_KEY"),
         keyed(ELEVENLABS, "ElevenLabs", "ELEVENLABS_API_KEY"),
-    ]
+    ];
+    #[cfg(feature = "test-provider")]
+    if config.test_provider.accounts {
+        providers.push(keyed(
+            test_provider::PROVIDER,
+            "Test",
+            "STUDIO_TEST_PROVIDER_KEY",
+        ));
+    }
+    let _ = config;
+    providers
 }
 
 /// How the Providers this crate offers are set up. The composition root
@@ -101,12 +112,16 @@ pub struct TestProviderConfig {
     pub faces: bool,
     /// Whether it also makes sounds.
     pub sounds: bool,
+    /// Whether it takes a Provider Key, for one of its accounts, and clones
+    /// Voices there if it makes sounds.
+    pub accounts: bool,
     /// Whether its Endpoints say that they aren't on this machine, as a cloud
     /// Provider's do. Nothing leaves it all the same.
     pub cloud: bool,
 }
 
-/// What tells a good key of each of [`keyed_providers`] from a bad one.
+/// What tells a good key of each of [`keyed_providers`] from a bad one. The
+/// test Provider takes any.
 const KEY_QUESTIONS: &[KeyQuestion] = &[fal::KEY_QUESTION, elevenlabs::KEY_QUESTION];
 
 /// Checks the keys of [`keyed_providers`], which it reads from `keys` when it
@@ -132,7 +147,10 @@ pub fn providers(
 ) -> Vec<Arc<dyn Provider>> {
     vec![
         #[cfg(feature = "test-provider")]
-        Arc::new(test_provider::TestProvider::new(config.test_provider)),
+        Arc::new(test_provider::TestProvider::with_keys(
+            config.test_provider,
+            keys.clone(),
+        )),
         Arc::new(fal::Fal::new(
             http::Http::new(config),
             keys.clone(),
@@ -201,7 +219,10 @@ mod tests {
 
     #[test]
     fn every_provider_that_takes_a_key_can_have_it_checked() {
-        let keyed: Vec<_> = keyed_providers().into_iter().map(|p| p.id.0).collect();
+        let keyed: Vec<_> = keyed_providers(&ProvidersConfig::default())
+            .into_iter()
+            .map(|p| p.id.0)
+            .collect();
         let asked: Vec<_> = KEY_QUESTIONS.iter().map(|q| q.provider).collect();
 
         assert_eq!(asked, keyed);

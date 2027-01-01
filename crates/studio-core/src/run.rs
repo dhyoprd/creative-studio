@@ -24,6 +24,7 @@ use crate::blobs::BlobStore;
 use crate::cache::{NodeCache, Tier};
 use crate::character::Crop;
 use crate::character_lock::{self, TakeCharacter};
+use crate::cloning::{Clonings, Plan};
 use crate::compile::{CacheKey, DagNode, ExecutionDag, RunPlan};
 use crate::consents::Consent;
 use crate::control_map;
@@ -41,7 +42,7 @@ use crate::in_flight::{InFlight, NodeResult, StopFlag, Stopped, Ticket, Update};
 use crate::job_layer::{JobLayer, JobOrder};
 use crate::job_slots::{JobSlots, MOST_JOBS};
 use crate::job_watch::{JobHome, JobProject};
-use crate::jobs::JobId;
+use crate::jobs::{JobId, VoiceSource};
 use crate::ledger::{JobRecord, Unfinished};
 use crate::live_jobs::LiveJob;
 use crate::map_frames::{FrameIo, map_frames};
@@ -59,8 +60,9 @@ use crate::routing::RejectionReason;
 use crate::services::Services;
 use crate::sound_io::SoundIo;
 use crate::sounds::measure_values;
-use crate::speech::insists_on_words;
+use crate::speech::{DagVoice, DagVoiceReference, ToldVoice, insists_on_words};
 use crate::time::{Rational, TimeRange};
+use crate::voice::VoiceId;
 use crate::words::WordTimings;
 use crate::writer::{OwnerLedger, WriterClient};
 
@@ -131,6 +133,7 @@ pub(crate) struct Runner {
     in_flight: InFlight,
     live: LiveRuns,
     analyses: Arc<Analyses>,
+    clonings: Arc<Clonings>,
     services: Services,
     next_run: AtomicU64,
 }
@@ -158,6 +161,7 @@ impl Runner {
             in_flight: InFlight::default(),
             live: LiveRuns::default(),
             analyses: Arc::default(),
+            clonings: Arc::default(),
             services: services.clone(),
             next_run: AtomicU64::new(1),
         })
@@ -187,19 +191,12 @@ impl Runner {
         let cache = home.cache.clone();
         let ledger = OwnerLedger {
             writer: writer.clone(),
-            owner: dag.owner,
+            owner: Some(dag.owner),
         };
         let env = Arc::new(NodeEnv {
-            jobs: self.jobs.clone(),
-            home: JobHome {
-                blobs: writer.blobs().clone(),
-                project: Some(home),
-            },
-            reader: self.services.media_reader.clone(),
-            writer: self.services.media_writer.clone(),
-            previews: self.services.previews.clone(),
             clearance: Some((clearance, ledger)),
             standby: Some(standby),
+            ..self.env(home)
         });
         let index = dag
             .nodes
@@ -233,6 +230,54 @@ impl Runner {
             return Err(error);
         }
         Ok(run)
+    }
+
+    /// Whether the Job that clones `voice` of `project` is yet to be in the
+    /// ledger.
+    pub(crate) fn is_submitting_clone(&self, project: ProjectId, voice: VoiceId) -> bool {
+        self.clonings.is_submitting(project, voice)
+    }
+
+    /// Submits the Job of `plan`, which clones a Voice of `project`, if its
+    /// `clearance` covers that by then. The project keeps the clone, and
+    /// `voice_cloning_finished` says how it ended.
+    pub(crate) fn clone_voice(
+        &self,
+        project: ProjectId,
+        plan: Plan,
+        clearance: Clearance,
+        writer: &WriterClient,
+        events: EventBus,
+    ) -> Result<(), Error> {
+        let home = JobProject {
+            cloning: Some(plan.of.clone()),
+            ..self.job_project(project, None, writer)
+        };
+        let ledger = OwnerLedger {
+            writer: writer.clone(),
+            owner: None,
+        };
+        let env = NodeEnv {
+            clearance: Some((clearance, ledger)),
+            ..self.env(home)
+        };
+        self.clonings.start(project, plan, env, events)
+    }
+
+    /// What Nodes work with for `home`, with nothing to hold them to.
+    fn env(&self, home: JobProject) -> NodeEnv {
+        NodeEnv {
+            jobs: self.jobs.clone(),
+            home: JobHome {
+                blobs: home.writer.blobs().clone(),
+                project: Some(home),
+            },
+            reader: self.services.media_reader.clone(),
+            writer: self.services.media_writer.clone(),
+            previews: self.services.previews.clone(),
+            clearance: None,
+            standby: None,
+        }
     }
 
     /// Starts an analysis of the project of `writer` that answers `inquiry`,
@@ -312,6 +357,7 @@ impl Runner {
     pub(crate) fn close_project(&self, project: ProjectId, writer: &WriterClient) {
         self.live.close_project(project);
         self.analyses.close_project(project);
+        self.clonings.close_project(project);
         self.jobs
             .leave(project, writer, |key| self.in_flight.is_wanted(key));
     }
@@ -335,6 +381,7 @@ impl Runner {
             id: project,
             owner,
             analysis: None,
+            cloning: None,
             writer: writer.clone(),
             cache: Arc::new(node_cache(&self.services, writer)),
         }
@@ -579,6 +626,26 @@ impl NodeEnv {
         self.once(excerpt::key(&sound.blob, range), || {
             excerpt::cut_out(&self.sound_io(), supervisor, sound, range)
         })
+    }
+
+    /// `voice` as its Endpoint is told it. A reference with a range is cut out
+    /// as 16-bit WAV, and one without is as it is.
+    pub(crate) fn told_voice(
+        &self,
+        voice: &DagVoice,
+        supervisor: &dyn Supervisor,
+    ) -> Result<VoiceSource, ExecError> {
+        let sound = |sent: &DagVoiceReference| match sent.range {
+            Some(range) => self.excerpt(&sent.media, range, supervisor),
+            None => Ok(sent.media.clone()),
+        };
+        match &voice.told {
+            ToldVoice::Bound { bound_to } => Ok(VoiceSource::Id(bound_to.voice_id.clone())),
+            ToldVoice::References { sent, .. } => {
+                let sounds = sent.iter().map(sound).collect::<Result<_, _>>()?;
+                Ok(VoiceSource::References(sounds))
+            }
+        }
     }
 
     /// The Control Map `map` at `size`, or as it was scaled before. One that

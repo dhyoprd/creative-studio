@@ -1660,6 +1660,8 @@ fn action_name(command: &Command) -> &'static str {
         Command::AddVoiceBinding { .. } => "Choosing the Provider's voice",
         Command::RemoveVoiceBinding { .. } => "Removing the Provider's voice",
         Command::ListVoices { .. } => "Listing the Voices",
+        Command::CloneVoice { .. } => "Cloning the Voice",
+        Command::RemoveClone { .. } => "Removing the clone",
         Command::AddNode { .. } => "Adding the Node",
         Command::RemoveNode { .. } => "Deleting the Node",
         Command::Connect { .. } => "Connecting the ports",

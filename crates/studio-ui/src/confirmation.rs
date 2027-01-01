@@ -387,6 +387,12 @@ impl Confirmation {
                          you pay for that one and for another."
                     ));
                 }
+                RunNeed::RemoveClone { .. } => {
+                    ui.label(
+                        "Undo doesn't bring it back, and every Voice that speaks in it needs \
+                         another.",
+                    );
+                }
             }
         })
         .response
@@ -574,6 +580,12 @@ fn question(need: &RunNeed, named: &dyn Fn(NodeId) -> String) -> String {
         }
         RunNeed::RepeatUnknownJob { node, .. } => {
             format!("Run {} again, which may cost twice", named(*node))
+        }
+        RunNeed::RemoveClone { clone, name } => {
+            format!(
+                "Delete the clone {name} from my account with {}",
+                clone.provider.0
+            )
         }
     }
 }
@@ -992,6 +1004,7 @@ mod tests {
             Confirmation::for_stand_ins(SHOT, None, stand_ins)
         };
         let project = Project {
+            clones: Vec::new(),
             voices: Vec::new(),
             cues: Vec::new(),
             characters: Vec::new(),

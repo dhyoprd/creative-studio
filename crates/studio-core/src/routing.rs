@@ -12,6 +12,7 @@ use std::fmt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::accounts::KnownAccounts;
 use crate::camera_fit::CameraForm;
 use crate::compile::CompileWarning;
 use crate::date::Date;
@@ -133,6 +134,8 @@ pub struct Circumstances {
     pub weights: Vec<EndpointWeights>,
     /// Whether this engine downloads weights for a Job.
     pub downloads_weights: bool,
+    /// What is known of the accounts that the Provider Keys are for.
+    pub accounts: KnownAccounts,
 }
 
 /// Those of `weights` that belong to `endpoints` offering `capability`.
@@ -992,6 +995,7 @@ pub(crate) mod tests {
     /// A day on a machine with nothing but a CPU.
     pub(crate) fn circumstances() -> Circumstances {
         Circumstances {
+            accounts: Default::default(),
             today: TODAY,
             machine: Machine::default(),
             without_key: BTreeMap::new(),

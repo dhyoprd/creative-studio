@@ -26,7 +26,7 @@ use crate::pricing::Estimate;
 use crate::providers::{EndpointId, ProviderId};
 use crate::reuse::Reuse;
 use crate::speech::VoiceRecording;
-use crate::voice::VoiceId;
+use crate::voice::{ProviderVoice, VoiceId};
 use crate::weights::{
     ConsentGap, Licence, WeightError, WeightManifest, WeightStore, size_in_words,
 };
@@ -95,8 +95,16 @@ pub enum RunNeed {
     },
     /// `node` was given to a Provider before as `job`, whose fate is unknown:
     /// it may have been billed, and a Run submits another. One that was
-    /// dismissed asks nothing.
+    /// dismissed asks nothing. To clone a Voice, `node` is 0, which no Node is.
     RepeatUnknownJob { node: NodeId, job: JobRecordId },
+    /// `clone`, which is called `name`, would be deleted from the user's account
+    /// with its Provider, and nothing brings it back. Only `remove_clone` needs
+    /// this.
+    RemoveClone {
+        #[serde(flatten)]
+        clone: ProviderVoice,
+        name: String,
+    },
 }
 
 /// What the user agreed to for one Run. It covers exactly what it says: a
@@ -124,7 +132,7 @@ pub(crate) fn in_words(new_cost: Estimate, needs: &[RunNeed]) -> String {
             new_cost.usd
         ),
         RunNeed::OpenCost { node } => {
-            format!("what Node {node} will cost can't be known beforehand")
+            format!("what {} will cost can't be known beforehand", named(*node))
         }
         RunNeed::PriceInDoubt {
             node,
@@ -132,7 +140,8 @@ pub(crate) fn in_words(new_cost: Estimate, needs: &[RunNeed]) -> String {
             known,
             listed,
         } => format!(
-            "what Node {node} will cost is in doubt, as {}",
+            "what {} will cost is in doubt, as {}",
+            named(*node),
             price_in_doubt(provider, *known, *listed)
         ),
         RunNeed::MediaConsent { endpoint, terms } => {
@@ -154,10 +163,23 @@ pub(crate) fn in_words(new_cost: Estimate, needs: &[RunNeed]) -> String {
             licence.name, licence.url
         ),
         RunNeed::RepeatUnknownJob { node, job } => format!(
-            "it would submit Node {node} again, whose Job {job} may already have been billed"
+            "it would submit {} again, whose Job {job} may already have been billed",
+            named(*node)
+        ),
+        RunNeed::RemoveClone { clone, name } => format!(
+            "it would delete the clone {name} from your account with {} for good",
+            clone.provider.0
         ),
     });
     words.collect::<Vec<_>>().join("; ")
+}
+
+/// What a Job is for, in words.
+fn named(node: NodeId) -> String {
+    match node {
+        NodeId::NONE => "the Voice".to_owned(),
+        node => format!("Node {node}"),
+    }
 }
 
 /// The Jobs a Node would repeat without knowing their fate, by the ledger.

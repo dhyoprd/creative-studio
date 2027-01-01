@@ -13,6 +13,7 @@ use crate::analysis::JobAnalysis;
 use crate::asset;
 use crate::blobs::BlobStore;
 use crate::cache::{NodeCache, identify_a_person};
+use crate::cloning::JobCloning;
 use crate::error::Error;
 use crate::exec::{ExecError, MediaRef, Value, Values};
 use crate::fallback::{JobError, NodeOutputs};
@@ -61,6 +62,8 @@ pub(crate) struct JobProject {
     pub(crate) owner: Option<Owner>,
     /// The analysis that submits it, if one does.
     pub(crate) analysis: Option<JobAnalysis>,
+    /// What it clones, if it clones a Voice.
+    pub(crate) cloning: Option<JobCloning>,
     pub(crate) writer: WriterClient,
     pub(crate) cache: Arc<NodeCache>,
 }
@@ -229,6 +232,8 @@ pub(crate) struct Watch {
     pub(crate) ports: Vec<PortDecl>,
     /// What its Node puts out before them ([`JobRequest::passed_on`]).
     pub(crate) passed_on: Option<MediaRef>,
+    /// Whether it makes a clone ([`JobRequest::makes_clone`]).
+    pub(crate) makes_clone: bool,
     pub(crate) live: Arc<LiveJob>,
     pub(crate) home: JobHome,
     pub(crate) entry: Option<LedgerEntry>,
@@ -437,8 +442,11 @@ impl Watch {
         .unwrap_or(false);
     }
 
-    /// Ingests and caches what the Job made.
+    /// Ingests and caches what the Job made, or has the project keep the clone.
     async fn keep(&self, outputs: Vec<JobOutput>) -> Kept {
+        if self.makes_clone {
+            return self.keep_clone(outputs).await;
+        }
         let (home, ports, key) = (self.home.clone(), self.ports.clone(), self.live.key);
         let fallbacks = self.live.order.fallbacks.clone();
         let reader = self.desk.media_reader.clone();
@@ -465,6 +473,23 @@ impl Watch {
         });
         let stopped = || Kept::Refused("ingesting the Job's output stopped".to_owned());
         kept.await.unwrap_or_else(stopped)
+    }
+
+    async fn keep_clone(&self, outputs: Vec<JobOutput>) -> Kept {
+        let made = match <[JobOutput; 1]>::try_from(outputs) {
+            Ok([JobOutput::Clone(made)]) if !made.voice_id.trim().is_empty() => made,
+            _ => return Kept::Refused("the Job didn't say which voice it made".to_owned()),
+        };
+        let Some(entry) = self.entry.clone() else {
+            return Kept::Refused("there is no project to keep the clone".to_owned());
+        };
+        let kept = blocking(move || entry.writer.keep_clone(entry.id, made)).await;
+        match kept {
+            Some(Ok(())) => Kept::ForGood(Values::new()),
+            // Its Provider has it, so it is asked for again.
+            Some(Err(error)) => Kept::NotYet(format!("cannot keep the clone: {error}")),
+            None => Kept::Refused("keeping the clone stopped".to_owned()),
+        }
     }
 
     /// Stops waiting because the project closed. A Job this process runs and
@@ -589,6 +614,11 @@ fn collect(
                 let length = heard.ok_or_else(|| refused("they are of no sound".to_owned()))?;
                 let words = WordTimings::within(words, length);
                 Value::Words(words.map_err(|why| refused(why.to_string()))?)
+            }
+            JobOutput::Clone(_) => {
+                return Err(Kept::Refused(
+                    "the Job made a clone, and the Node asked for none".to_owned(),
+                ));
             }
             JobOutput::Value(Value::Words(_)) => {
                 return Err(Kept::Refused(

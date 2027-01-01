@@ -491,6 +491,7 @@ pub(crate) mod tests {
     /// A Job in `state` that its Provider took, of $0.10.
     pub(super) fn job(id: u64, state: JobState) -> JobRecord {
         JobRecord {
+            cloning: None,
             analysis: None,
             id: JobRecordId(id),
             owner: Some(ShotId(1).into()),
@@ -526,6 +527,7 @@ pub(crate) mod tests {
 
     pub(crate) fn project() -> Project {
         Project {
+            clones: Vec::new(),
             voices: Vec::new(),
             cues: Vec::new(),
             characters: Vec::new(),

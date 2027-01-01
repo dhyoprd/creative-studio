@@ -10,6 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::JobAnalysis;
+use crate::cloning::JobCloning;
 use crate::compile::CacheKey;
 use crate::error::Error;
 use crate::exec::MediaRef;
@@ -128,6 +129,9 @@ pub struct JobRecord {
     /// The analysis it is part of, if it is of one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub analysis: Option<JobAnalysis>,
+    /// What it clones, if it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloning: Option<JobCloning>,
     /// What its outputs are cached under.
     pub key: CacheKey,
     /// The Endpoint Routing chose at compile.
@@ -301,6 +305,7 @@ pub(crate) struct NewJob {
     pub(crate) owner: Option<Owner>,
     pub(crate) node: Option<NodeId>,
     pub(crate) analysis: Option<JobAnalysis>,
+    pub(crate) cloning: Option<JobCloning>,
     pub(crate) key: CacheKey,
     /// The Endpoint the Job goes to.
     pub(crate) endpoint: EndpointDescriptor,
@@ -457,6 +462,7 @@ mod tests {
     fn record(state: JobState) -> JobRecord {
         JobRecord {
             analysis: None,
+            cloning: None,
             id: JobRecordId(1),
             owner: Some(Owner::Shot(ShotId(1))),
             node: Some(NodeId(2)),

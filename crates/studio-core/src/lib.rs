@@ -1,6 +1,7 @@
 //! Kernel: ids, rational time, project model, Node Graph, Execution DAG, Command/Event API and the core traits. Depends on no workspace crate (ADR-0001).
 
 mod acceptance;
+mod accounts;
 mod analysis;
 pub mod api;
 mod asset;
@@ -13,6 +14,7 @@ mod camera_fit;
 mod camera_moves;
 mod character;
 mod character_lock;
+mod cloning;
 mod compile;
 mod consents;
 mod control;
@@ -90,6 +92,7 @@ mod words;
 mod writer;
 
 pub use acceptance::{RunAcceptance, RunNeed};
+pub use accounts::{AccountError, AccountHash, KeyAccount, KnownAccounts, VoiceCloner};
 pub use analysis::{
     AnalysisId, AnalysisOutcome, AnalysisSubject, Findings, JobAnalysis, ReferenceFindings,
 };
@@ -104,6 +107,9 @@ pub use camera_moves::{CameraMove, CameraReading, MoveDirection, Unexpressed};
 pub use character::{Character, CharacterId, CharacterProblem, CharacterReference, Crop};
 pub use character_lock::{
     CharacterLimits, CharacterWish, DagCharacter, DagReference, RequestPart, TakeCharacter,
+};
+pub use cloning::{
+    CloneGap, CloneRefusal, CloneStanding, CloningOutcome, JobCloning, MadeClone, VoiceClone,
 };
 pub use compile::{
     CAMERA_FIT_PARAM, CHARACTERS_PARAM, CacheKey, CompileError, CompileWarning, DURATION_PARAM,

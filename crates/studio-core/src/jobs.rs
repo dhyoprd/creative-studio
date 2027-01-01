@@ -13,6 +13,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::camera::CameraPath;
+use crate::cloning::MadeClone;
 use crate::control::ControlMap;
 use crate::exec::{MediaRef, Value};
 use crate::faces::FaceLandmarks;
@@ -117,6 +118,15 @@ pub enum JobRequest {
         language: Option<String>,
         seed: u64,
     },
+    /// A voice of the Provider's own, made from sounds of somebody speaking,
+    /// that the user's account with it then has. The one output is a
+    /// [`JobOutput::Clone`]. No Node asks for it.
+    VoiceClone {
+        /// What the Provider is to call it.
+        name: String,
+        /// The sounds, by reference.
+        references: Vec<MediaRef>,
+    },
     /// When each word of `text` is said in `audio`, which the Node passes on.
     /// The one output is a [`JobOutput::Words`].
     Alignment {
@@ -188,6 +198,7 @@ impl JobRequest {
             JobRequest::ImageToVideo { .. } => Capability::ImageToVideo,
             JobRequest::TextToSoundEffect { .. } => Capability::TextToSoundEffect,
             JobRequest::TextToSpeech { .. } => Capability::TextToSpeech,
+            JobRequest::VoiceClone { .. } => Capability::VoiceClone,
             JobRequest::Alignment { .. } => Capability::Alignment,
             JobRequest::DepthEstimation { .. } => Capability::DepthEstimation,
             JobRequest::FaceDetection { .. } => Capability::FaceDetection,
@@ -204,6 +215,7 @@ impl JobRequest {
             | JobRequest::ImageToVideo { characters, .. } => characters,
             JobRequest::TextToSoundEffect { .. }
             | JobRequest::TextToSpeech { .. }
+            | JobRequest::VoiceClone { .. }
             | JobRequest::Alignment { .. }
             | JobRequest::DepthEstimation { .. }
             | JobRequest::FaceDetection { .. }
@@ -220,6 +232,7 @@ impl JobRequest {
             | JobRequest::ImageToVideo { controls, .. } => controls,
             JobRequest::TextToSoundEffect { .. }
             | JobRequest::TextToSpeech { .. }
+            | JobRequest::VoiceClone { .. }
             | JobRequest::Alignment { .. }
             | JobRequest::DepthEstimation { .. }
             | JobRequest::FaceDetection { .. }
@@ -231,7 +244,7 @@ impl JobRequest {
     /// The media this request works from, by reference. The Job layer puts
     /// each in the Job's [`JobWorkspace`] as a [`JobInput`], in this order: a
     /// first image, then the images of each Character, and then the Control
-    /// Maps. Speech works from the sounds of its Voice.
+    /// Maps. Speech and cloning work from the sounds of their Voice.
     pub fn inputs(&self) -> Vec<&MediaRef> {
         let first = match self {
             JobRequest::ImageToVideo { first_image, .. } => Some(first_image),
@@ -243,6 +256,7 @@ impl JobRequest {
                 VoiceSource::Id(_) => Vec::new(),
                 VoiceSource::References(sounds) => sounds.iter().collect(),
             },
+            JobRequest::VoiceClone { references, .. } => references.iter().collect(),
             JobRequest::TextToVideo { .. }
             | JobRequest::TextToImage { .. }
             | JobRequest::ImageToVideo { .. } => {
@@ -265,6 +279,12 @@ impl JobRequest {
             JobRequest::Alignment { audio, .. } => Some(audio),
             _ => None,
         }
+    }
+
+    /// Whether the Job makes a clone, which belongs to the account of whoever
+    /// asked: two such Jobs never make the same.
+    pub fn makes_clone(&self) -> bool {
+        matches!(self, JobRequest::VoiceClone { .. })
     }
 }
 
@@ -437,6 +457,9 @@ pub enum JobOutput {
     /// When each word is said in the sound before it, as the Provider says.
     /// The Job layer holds it against that sound.
     Words(Vec<Word>),
+    /// The voice that a [`JobRequest::VoiceClone`] came to. The project keeps
+    /// it, and no cache does.
+    Clone(MadeClone),
 }
 
 /// Where a Job is at, as its Provider reports it on a poll.

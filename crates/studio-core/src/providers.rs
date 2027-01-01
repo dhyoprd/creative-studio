@@ -9,6 +9,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::accounts::VoiceCloner;
 use crate::date::Date;
 use crate::faces::SamePerson;
 use crate::fitting::{Fitted, LimitUnmet, Limits, Wishes};
@@ -34,6 +35,9 @@ pub enum Capability {
     /// A text said in a Voice. An Endpoint that makes video with sound of its
     /// own doesn't offer it: what is said there is in nobody's Voice.
     TextToSpeech,
+    /// A voice of the Provider's own from sounds of somebody speaking, which an
+    /// Endpoint of the same set of voices can speak in from then on.
+    VoiceClone,
     /// When each word of a text is said in a sound.
     Alignment,
     /// How near each part of a picture is, as a depth Control Map.
@@ -54,6 +58,7 @@ impl fmt::Display for Capability {
             Capability::ImageToVideo => "image_to_video",
             Capability::TextToSoundEffect => "text_to_sound_effect",
             Capability::TextToSpeech => "text_to_speech",
+            Capability::VoiceClone => "voice_clone",
             Capability::Alignment => "alignment",
             Capability::DepthEstimation => "depth_estimation",
             Capability::FaceDetection => "face_detection",
@@ -343,6 +348,11 @@ pub trait Provider: Send + Sync {
     /// in this process can't: there, its handles name an
     /// [`ProviderError::UnknownJob`].
     fn can_resume(&self) -> bool;
+    /// What looks after the clones in the user's account with it. `None` if it
+    /// keeps none, and then none of its Endpoints clones voices.
+    fn cloner(&self) -> Option<&dyn VoiceCloner> {
+        None
+    }
     /// How many Jobs it runs at once for an account of its smallest kind that
     /// can pay, which the engine keeps to unless the user says otherwise.
     /// `None` if it has no such limit.
@@ -459,6 +469,12 @@ impl ProviderRegistry {
     /// The Providers that take a Provider Key.
     pub fn keyed(&self) -> &[KeyedProvider] {
         &self.keyed
+    }
+
+    /// The Provider `id`, if it is here.
+    pub(crate) fn provider(&self, id: &ProviderId) -> Option<Arc<dyn Provider>> {
+        let mut providers = self.providers.iter();
+        providers.find(|provider| provider.id() == *id).cloned()
     }
 }
 

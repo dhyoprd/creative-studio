@@ -18,18 +18,19 @@ use common::local::{Local, depth_fixture, ml_fixture, rembrandts_landmarks};
 use common::secrecy::KEY;
 use serde_json::json;
 use studio_core::{
-    BlobHash, CameraForm, CameraMove, CameraPath, CancelOutcome, ControlKind, ControlMap, EditRate,
-    EndpointDescriptor, EndpointId, FaceLandmarks, FailureKind, Format, JobHandle, JobId,
-    JobOutput, JobPhase, JobRequest, JobStatus, MediaReader, MediaRef, MediaSpec, Millionths,
-    MoveDirection, PixelFormat, Provider, ProviderError, Rational, Resolution, Value, VoiceSource,
-    Word, WordTimings,
+    AccountHash, BlobHash, CameraForm, CameraMove, CameraPath, CancelOutcome, ControlKind,
+    ControlMap, EditRate, EndpointDescriptor, EndpointId, FaceLandmarks, FailureKind, Format,
+    JobHandle, JobId, JobOutput, JobPhase, JobRequest, JobStatus, KeyReader, MediaReader, MediaRef,
+    MediaSpec, Millionths, MoveDirection, PixelFormat, Provider, ProviderError, ProviderId,
+    ProviderKey, ProviderVoice, Rational, Resolution, SecretError, Value, VoiceSource, Word,
+    WordTimings,
 };
 use studio_media::{Decoding, Reader};
 use studio_ml::loopback::{Fault, Loopback, Recording};
 use studio_ml::test_provider::{
     ALIGNMENT_ENDPOINT, CAMERA_MOVES_ENDPOINT, CAMERA_PATH_ENDPOINT, CHARACTER_VIEWS_ENDPOINT,
     CHARACTERS_ENDPOINT, CONTROL_MAPS_ENDPOINT, CameraStamp, InputStamp, LAYOUT_ENDPOINT,
-    SPEECH_ENDPOINT, VOICES_ENDPOINT, read_camera_stamp, read_input_stamp,
+    SPEECH_ENDPOINT, VOICE_CLONE_ENDPOINT, VOICES_ENDPOINT, read_camera_stamp, read_input_stamp,
 };
 use studio_ml::weights::fixtures;
 
@@ -144,6 +145,12 @@ async fn outputs_what_was_asked_for(subject: Subject) {
                 assert!(workspace.is_empty(), "a value is in no file");
                 continue;
             }
+            JobOutput::Clone(clone) => {
+                assert!(subject.request.makes_clone(), "{:?}", subject.request);
+                assert!(!clone.voice_id.is_empty());
+                assert!(workspace.is_empty(), "a clone is in no file");
+                continue;
+            }
         };
         assert!(output.starts_with(workspace.dir()), "{}", output.display());
         assert!(
@@ -190,7 +197,9 @@ fn is_of_the_shape_asked(made: &MediaSpec, request: &JobRequest) {
         JobRequest::FaceDetection { .. }
         | JobRequest::FaceEmbedding { .. }
         | JobRequest::PoseEstimation { .. } => panic!("no vendor does this yet: {request:?}"),
-        JobRequest::Alignment { .. } => panic!("{request:?} makes no media"),
+        JobRequest::Alignment { .. } | JobRequest::VoiceClone { .. } => {
+            panic!("{request:?} makes no media")
+        }
     };
     let (width, height) = made.size().expect("a picture");
     let asked = f64::from(frame_size.width()) / f64::from(frame_size.height());
@@ -226,7 +235,8 @@ fn is_as_asked(made: &MediaSpec, request: &JobRequest) {
         JobRequest::FaceDetection { .. }
         | JobRequest::FaceEmbedding { .. }
         | JobRequest::PoseEstimation { .. }
-        | JobRequest::Alignment { .. } => {
+        | JobRequest::Alignment { .. }
+        | JobRequest::VoiceClone { .. } => {
             panic!("{request:?} makes no media")
         }
         JobRequest::TextToSoundEffect { duration, .. } => {
@@ -493,6 +503,7 @@ fn frames(file: &Path) -> Vec<BlobHash> {
         .collect()
 }
 
+/// But for a clone, which is another voice each time.
 async fn the_same_request_gives_the_same_result_and_any_change_another(subject: Subject) {
     let mut decoded = Vec::new();
     let requests = [&subject.request, &subject.request]
@@ -514,13 +525,44 @@ async fn the_same_request_gives_the_same_result_and_any_change_another(subject: 
         decoded.push(results.collect::<Vec<_>>());
     }
 
-    assert!(
+    assert_eq!(
         decoded[0] == decoded[1],
-        "the same request gave another result"
+        !subject.request.makes_clone(),
+        "what the same request gave twice"
     );
     for (other, frames) in subject.others.iter().zip(&decoded[2..]) {
         assert!(&decoded[0] != frames, "{other:?} gave the same");
     }
+}
+
+/// Whether `subject`'s Provider looks after the clone that its Job made.
+async fn a_clone_is_in_the_account_of_the_key_and_is_removed_from_no_other(subject: Subject) {
+    let workspace = subject.workspace(&subject.request);
+    let (provider, endpoint) = (subject.provider.as_ref(), &subject.endpoint);
+    let statuses = run(provider, endpoint, &subject.request, &workspace).await;
+    let [JobOutput::Clone(clone)] = made(&statuses) else {
+        panic!("expected one clone, got {statuses:?}");
+    };
+    let own_voices = endpoint.limits.speech.own_voices.as_ref();
+    let voice = ProviderVoice {
+        provider: endpoint.provider.clone(),
+        set: own_voices.expect("it clones into a set").name.clone(),
+        voice_id: clone.voice_id.clone(),
+    };
+
+    let cloner = provider.cloner().expect("it clones voices");
+    let account = cloner.account().await.expect("the key may read it");
+    assert_eq!(clone.account, account);
+    let again = subject.fresh.cloner().unwrap().account().await;
+    assert_eq!(again, Ok(account), "one key is for one account");
+    if clone.verified {
+        assert_eq!(cloner.is_verified(&voice).await, Ok(true));
+    }
+    let elsewhere = AccountHash::of(&endpoint.provider, "somebody else's");
+    assert!(cloner.remove(&voice, elsewhere).await.is_err());
+    assert_eq!(cloner.remove(&voice, account).await, Ok(()));
+    let again = cloner.remove(&voice, account).await;
+    assert_eq!(again, Ok(()), "it is gone already");
 }
 
 async fn refuses_foreign_endpoints_and_unknown_jobs(subject: Subject) {
@@ -837,7 +879,7 @@ fn test_provider(forgetful: bool, request: fn(&str, u64) -> JobRequest) -> Subje
     use studio_ml::test_provider::{FAIL_MARKER, TestProvider, fail_marker, refuse_marker};
 
     let instance = || {
-        Arc::new(TestProvider::new(TestProviderConfig {
+        let config = TestProviderConfig {
             latency: std::time::Duration::from_millis(20),
             progress_steps: 3,
             forgetful,
@@ -847,7 +889,9 @@ fn test_provider(forgetful: bool, request: fn(&str, u64) -> JobRequest) -> Subje
             faces: true,
             sounds: true,
             cloud: false,
-        }))
+            accounts: true,
+        };
+        Arc::new(TestProvider::with_keys(config, Arc::new(TestKey)))
     };
     let provider = instance();
     let asked = request("A lighthouse at dusk", 7);
@@ -1424,6 +1468,39 @@ fn speaking_by_sounds() -> Subject {
     subject
 }
 
+/// The user's only Provider Key.
+struct TestKey;
+
+impl KeyReader for TestKey {
+    fn read(&self, _: &ProviderId) -> Result<Option<ProviderKey>, SecretError> {
+        Ok(Some(ProviderKey::parse(KEY).unwrap()))
+    }
+}
+
+/// The test Provider cloning the voice heard in two sounds.
+fn cloning() -> Subject {
+    let request = |files: &[&str], name: &str| {
+        let sounds = files.iter().map(|file| media(&fixture(file)));
+        JobRequest::VoiceClone {
+            name: name.to_owned(),
+            references: sounds.collect(),
+        }
+    };
+    let mut subject = test_provider(false, |name, _| JobRequest::VoiceClone {
+        name: name.to_owned(),
+        references: ["tone.wav", "clicks.flac"]
+            .map(|file| media(&fixture(file)))
+            .into(),
+    });
+    assert_eq!(subject.endpoint.id.0, VOICE_CLONE_ENDPOINT);
+    subject.others = vec![
+        request(&["tone.wav", "clicks.flac"], "Somebody else"),
+        request(&["tone.wav"], "A lighthouse at dusk"),
+    ];
+    subject.files = ["tone.wav", "clicks.flac"].map(fixture).into();
+    subject
+}
+
 /// The test Provider finding the words of a text in a sound.
 fn aligning() -> Subject {
     let in_sound = |file: &str, text: &str| JobRequest::Alignment {
@@ -1673,6 +1750,13 @@ input_suite!(
 );
 contract_suite!(the_test_provider_aligning, aligning());
 input_suite!(the_test_provider_given_a_sound_to_align, aligning());
+contract_suite!(the_test_provider_cloning, cloning());
+input_suite!(the_test_provider_given_sounds_to_clone, cloning());
+
+#[tokio::test]
+async fn the_test_provider_looks_after_its_clones() {
+    a_clone_is_in_the_account_of_the_key_and_is_removed_from_no_other(cloning()).await;
+}
 contract_suite!(the_test_provider_animating, animating(false));
 contract_suite!(
     the_test_provider_following_a_camera_path,

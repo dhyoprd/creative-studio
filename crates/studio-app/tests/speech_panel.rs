@@ -144,7 +144,7 @@ fn who_speaks_is_picked_from_the_voices_and_the_characters_that_have_one() {
 
     let (project, voice) = (film.project, film.voices[1]);
     let deleted = Command::DeleteVoice { project, voice };
-    film.ui.root.apply(deleted).unwrap();
+    film.ui.root.send(deleted).unwrap();
     film.wait_for("Whoever spoke here was deleted.");
 }
 

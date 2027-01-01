@@ -18,7 +18,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::acceptance::{Clearance, UnknownJobs};
 use crate::api::Event;
-use crate::blobs::BlobHash;
 use crate::character::{CharacterId, CharacterReference, Crop};
 use crate::compile::{CacheKey, DagNode};
 use crate::crop;
@@ -28,7 +27,6 @@ use crate::events::EventBus;
 use crate::exec::{ExecError, GivesUp, MediaRef, Supervisor, Value, Values};
 use crate::faces::{FaceEmbedding, FaceLandmarks, Faces};
 use crate::fallback::{Fallbacks, JobError, NodeOutputs};
-use crate::graph::NodeId;
 use crate::in_flight::{StopFlag, Stopped};
 use crate::job_layer::{JobLayer, JobOrder};
 use crate::job_watch::{JobHome, JobProject};
@@ -37,7 +35,7 @@ use crate::ledger::JobRecordId;
 use crate::map_frames::failed;
 use crate::media::{Frame, FrameRequest, FrameStream, MediaReader, MediaWriter, PixelFormat};
 use crate::model::ProjectId;
-use crate::node_types::{CostClass, NodeTypeId, NodeVersion, PortDecl, PortType};
+use crate::node_types::{CostClass, PortDecl, PortType};
 use crate::pricing::Estimate;
 use crate::providers::{Capability, EndpointDescriptor};
 use crate::references::ReferenceNote;
@@ -176,38 +174,17 @@ pub(crate) fn key(inquiry: &dyn Inquiry, experts: &Experts) -> CacheKey {
         .values()
         .map(|expert| (&expert.id, &expert.model_hash))
         .collect();
-    hashed(&("analysis", 1, inquiry.about(), models))
-}
-
-fn hashed(keyed: &impl Serialize) -> CacheKey {
-    let bytes = serde_json::to_vec(keyed).expect("the keyed fields always serialise");
-    CacheKey(BlobHash::of(&bytes))
+    CacheKey::of(&("analysis", 1, inquiry.about(), models))
 }
 
 /// The Job of an analysis that asks `expert` for what `asked` says, as the Job
 /// layer and Run acceptance know Jobs: by a Node, which no Node Graph has.
 fn node(expert: &EndpointDescriptor, asked: &impl Serialize) -> DagNode {
+    let key = CacheKey::of(&("analysis job", 1, &expert.id, &expert.model_hash, asked));
     DagNode {
-        voice: None,
-        id: NodeId(0),
-        node_type: NodeTypeId::new("analysis"),
-        version: NodeVersion::Native(1),
-        params: BTreeMap::new(),
-        assets: BTreeMap::new(),
-        set: None,
-        seed: 0,
-        endpoint: Some(expert.clone()),
-        cost: Some(Estimate::default()),
-        camera: None,
-        characters: Vec::new(),
         takes_user_media: true,
         makes_user_media: true,
-        warnings: Vec::new(),
-        rejected: Vec::new(),
-        sound_length: None,
-        inputs: Vec::new(),
-        output: false,
-        key: hashed(&("analysis job", 1, &expert.id, &expert.model_hash, asked)),
+        ..DagNode::outside_a_graph("analysis", expert.clone(), Estimate::default(), key)
     }
 }
 

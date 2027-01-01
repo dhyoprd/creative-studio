@@ -108,12 +108,17 @@ pub(super) fn name(line: &Line) -> String {
     }
 }
 
-/// The Shot or Cue a Job is for, or what its analysis looks at.
+/// The Shot or Cue a Job is for, or what its analysis looks at or it clones.
 pub(super) fn owner(job: &JobRecord, project: &Project) -> String {
     let Some(owner) = job.owner else {
-        return match &job.analysis {
-            Some(analysis) => subject(&analysis.subject, project),
-            None => "Not for a Shot or a Cue".to_owned(),
+        return match (&job.analysis, &job.cloning) {
+            (Some(analysis), _) => subject(&analysis.subject, project),
+            (None, Some(cloning)) => {
+                let voice = project.voices.iter().find(|v| v.id == cloning.voice);
+                let name = voice.map_or(&cloning.name, |voice| &voice.name);
+                format!("A clone of the Voice {name}")
+            }
+            (None, None) => "Not for a Shot or a Cue".to_owned(),
         };
     };
     full_name(project, owner).unwrap_or_else(|| format!("A {} that was deleted", kind(owner)))
