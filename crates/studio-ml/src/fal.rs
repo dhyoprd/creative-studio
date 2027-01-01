@@ -143,6 +143,12 @@ impl Fal {
         let model = models::model(&id.0).ok_or_else(|| ProviderError::UnknownEndpoint {
             endpoint: id.clone(),
         })?;
+        let limits = (model.endpoint)().limits;
+        limits
+            .take_driving_audio(request.driving_audio().is_some())
+            .map_err(|unmet| ProviderError::Unsupported {
+                reason: format!("{id}: {unmet}"),
+            })?;
         let mut input = (model.input)(request)?;
         let client = self.client(Some(&*workspace.phases)).await?;
         let mut source = None;

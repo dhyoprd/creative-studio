@@ -3,7 +3,6 @@
 //! is those images alone.
 
 use std::collections::BTreeSet;
-use std::fmt;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -42,28 +41,6 @@ pub struct CharacterLimits {
 
 fn is_zero(pixels: &u32) -> bool {
     *pixels == 0
-}
-
-/// A part of a request that not every other goes with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum RequestPart {
-    /// The image a video starts on.
-    FirstImage,
-    /// The reference images of Characters.
-    Characters,
-    /// The Control Maps that steer the layout.
-    ControlMaps,
-}
-
-impl fmt::Display for RequestPart {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            RequestPart::FirstImage => "a first image",
-            RequestPart::Characters => "Characters",
-            RequestPart::ControlMaps => "Control Maps",
-        })
-    }
 }
 
 /// A Character that a Node asks for.

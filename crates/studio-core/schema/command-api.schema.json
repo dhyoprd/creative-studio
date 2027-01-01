@@ -3622,6 +3622,26 @@
         }
       ]
     },
+    "DrivingAudio": {
+      "description": "Whether a video-making Endpoint takes driving audio.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "Takes no driving audio.",
+          "type": "string"
+        },
+        {
+          "const": "optional",
+          "description": "Takes driving audio when given, and makes video without it too.",
+          "type": "string"
+        },
+        {
+          "const": "needed",
+          "description": "Works only from driving audio, and makes nothing without it.",
+          "type": "string"
+        }
+      ]
+    },
     "Durations": {
       "description": "The lengths of video or audio an Endpoint makes, or takes, in seconds.",
       "oneOf": [
@@ -7826,6 +7846,32 @@
           "type": "object"
         },
         {
+          "description": "A video Node has driving audio, and the Endpoint takes none.",
+          "properties": {
+            "limit": {
+              "const": "no_driving_audio",
+              "type": "string"
+            }
+          },
+          "required": [
+            "limit"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Endpoint works only from driving audio, and the Node has none.",
+          "properties": {
+            "limit": {
+              "const": "driving_audio_needed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "limit"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The picture it would work from is too narrow or too wide.",
           "properties": {
             "given": {
@@ -8368,6 +8414,10 @@
           "$ref": "#/$defs/ControlLimits",
           "description": "What it takes of Control Maps, if it makes pictures or video. Nothing\nunless it says otherwise."
         },
+        "driving_audio": {
+          "$ref": "#/$defs/DrivingAudio",
+          "description": "Whether a video-making Endpoint takes a driving sound on an `audio`\ninput, and whether it makes nothing without one. Its shortest and\nlongest length are in `sound`."
+        },
         "durations": {
           "$ref": "#/$defs/Durations",
           "description": "The lengths it makes, and so those of the media it works from if what it\nmakes is as long."
@@ -8423,7 +8473,7 @@
         },
         "sound": {
           "$ref": "#/$defs/Durations",
-          "description": "The lengths of the sound it takes along with a picture: filled up with\nsilence to the picture's end for lip-sync, or sent whole for talking\nvideo."
+          "description": "The lengths of the sound it takes along with a picture: filled up with\nsilence to the picture's end for lip-sync and driving audio, or sent\nwhole for talking video."
         },
         "source_frames": {
           "description": "The most Frames of a video it works from. Without it, any number.",
@@ -15631,6 +15681,11 @@
           "type": "string"
         },
         {
+          "const": "camera",
+          "description": "A camera that moves.",
+          "type": "string"
+        },
+        {
           "const": "characters",
           "description": "The reference images of Characters.",
           "type": "string"
@@ -15638,6 +15693,11 @@
         {
           "const": "control_maps",
           "description": "The Control Maps that steer the layout.",
+          "type": "string"
+        },
+        {
+          "const": "driving_audio",
+          "description": "Sound that drives a video while it is generated.",
           "type": "string"
         }
       ]

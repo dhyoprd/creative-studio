@@ -23,6 +23,7 @@ use studio_ml::test_provider::{
 
 fn request(width: u32, height: u32, seed: u64) -> JobRequest {
     JobRequest::TextToVideo {
+        audio: None,
         controls: Vec::new(),
         characters: Vec::new(),
         prompt: "A lighthouse at dusk".to_owned(),
@@ -38,6 +39,7 @@ fn request(width: u32, height: u32, seed: u64) -> JobRequest {
 /// A small request whose prompt holds `marker`.
 fn scripted(marker: &str) -> JobRequest {
     JobRequest::TextToVideo {
+        audio: None,
         controls: Vec::new(),
         characters: Vec::new(),
         prompt: format!("A lighthouse {marker}"),
@@ -64,6 +66,7 @@ fn still_request() -> JobRequest {
 /// A request to animate the image in `file`.
 fn animate(file: &Path, width: u32, height: u32) -> JobRequest {
     JobRequest::ImageToVideo {
+        audio: None,
         controls: Vec::new(),
         characters: Vec::new(),
         first_image: media(file),

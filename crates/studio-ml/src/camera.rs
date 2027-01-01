@@ -70,6 +70,7 @@ mod tests {
 
     fn video(moves: &[CameraMove]) -> JobRequest {
         JobRequest::TextToVideo {
+            audio: None,
             controls: Vec::new(),
             characters: Vec::new(),
             prompt: String::new(),

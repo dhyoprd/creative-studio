@@ -35,6 +35,7 @@ pub fn write(file: &Path, layout: SoundLayout, samples: &[f32]) {
 /// test Provider makes of `prompt`, with `samples` of one channel as its sound.
 pub fn write_video(file: &Path, prompt: &str, samples: &[f32]) {
     let frames = Frames::new(&JobRequest::TextToVideo {
+        audio: None,
         prompt: prompt.to_owned(),
         duration: Rational::whole(1),
         frame_size: Format::new(128, 96).unwrap(),
@@ -197,4 +198,13 @@ pub fn assert_close(heard: &[f32], expected: &[f32]) {
     if let Some(at) = heard.iter().zip(expected).position(apart) {
         panic!("{} and not {} at {at}", heard[at], expected[at]);
     }
+}
+
+/// The samples of `sound` with silence after them, for `length` seconds.
+pub fn filled_up(mut sound: Vec<f32>, length: Rational) -> Vec<f32> {
+    let samples = length.num() * i64::from(RATE) / i64::from(length.den());
+    let samples = usize::try_from(samples).unwrap();
+    assert!(samples > sound.len(), "there is something to fill up");
+    sound.resize(samples, 0.0);
+    sound
 }

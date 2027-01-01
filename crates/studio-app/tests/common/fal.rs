@@ -117,6 +117,7 @@ pub fn picture() -> PathBuf {
 /// A request for a second of video, as the recordings have them.
 pub fn video(prompt: &str) -> JobRequest {
     JobRequest::TextToVideo {
+        audio: None,
         controls: Vec::new(),
         characters: Vec::new(),
         prompt: prompt.to_owned(),
@@ -133,6 +134,7 @@ pub fn video(prompt: &str) -> JobRequest {
 /// them.
 pub fn animation(picture: &Path, prompt: &str, seed: u64) -> JobRequest {
     JobRequest::ImageToVideo {
+        audio: None,
         controls: Vec::new(),
         characters: Vec::new(),
         first_image: media(picture),

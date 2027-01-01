@@ -131,7 +131,11 @@ fn text_to_video() -> NodeTypeDescriptor {
         version: NodeVersion::Native(1),
         inputs: steered_by(
             PortType::Video,
-            vec![PortDecl::new("prompt", PortType::Text), camera()],
+            vec![
+                PortDecl::new("prompt", PortType::Text),
+                camera(),
+                PortDecl::optional("audio", PortType::Audio),
+            ],
         ),
         outputs: vec![PortDecl::new("video", PortType::Video)],
         params: with_strengths([
@@ -178,6 +182,7 @@ fn image_to_video() -> NodeTypeDescriptor {
                 PortDecl::new("first_image", PortType::Image),
                 PortDecl::new("prompt", PortType::Text),
                 camera(),
+                PortDecl::optional("audio", PortType::Audio),
             ],
         ),
         outputs: vec![PortDecl::new("video", PortType::Video)],
@@ -362,15 +367,17 @@ impl Executor for TestTint {
 /// resolution and Edit Rate compile resolved, and its seed.
 fn text_to_video_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobRequest, ExecError> {
     let node = Generation { ctx, inputs };
+    let duration = node.duration()?;
     Ok(JobRequest::TextToVideo {
         controls: ctx.controls(inputs)?,
         prompt: node.prompt()?,
-        duration: node.duration()?,
+        duration,
         frame_size: node.frame_size()?,
         resolution: node.resolution(),
         rate: node.rate()?,
         camera: node.camera(),
         characters: node.ctx.characters()?,
+        audio: node.driving_audio(duration)?,
         seed: ctx.node.seed,
     })
 }
@@ -393,16 +400,18 @@ fn text_to_image_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobReques
 /// the Text-to-video Node's.
 fn image_to_video_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobRequest, ExecError> {
     let node = Generation { ctx, inputs };
+    let duration = node.duration()?;
     Ok(JobRequest::ImageToVideo {
         controls: ctx.controls(inputs)?,
         first_image: node.media("first_image", &[MediaKind::Image])?,
         prompt: node.prompt()?,
-        duration: node.duration()?,
+        duration,
         frame_size: node.frame_size()?,
         resolution: node.resolution(),
         rate: node.rate()?,
         camera: node.camera(),
         characters: node.ctx.characters()?,
+        audio: node.driving_audio(duration)?,
         seed: ctx.node.seed,
     })
 }
@@ -454,6 +463,15 @@ impl Generation<'_> {
     fn camera(&self) -> Option<CameraPath> {
         let camera = self.inputs.get("camera").and_then(Value::as_camera);
         camera.cloned()
+    }
+
+    /// The driving sound on the `audio` input, filled up to `duration` seconds
+    /// if it is connected.
+    fn driving_audio(&self, duration: Rational) -> Result<Option<MediaRef>, ExecError> {
+        let Some(audio) = self.inputs.get("audio").and_then(Value::as_media) else {
+            return Ok(None);
+        };
+        self.ctx.sound_to_go_with(audio, duration).map(Some)
     }
 
     fn duration(&self) -> Result<Rational, ExecError> {
