@@ -849,7 +849,10 @@ fn unfilled_port<'a>(
             Some(Value::PoseTrack(_)) => port.ty == PortType::PoseTrack,
             Some(Value::Camera(_)) => port.ty == PortType::Camera,
             Some(Value::Words(_)) => port.ty == PortType::Words,
-            Some(Value::Media(_)) => port.ty.is_media(),
+            Some(Value::Media(media)) => {
+                let is_three_d = media.spec.kind().is_three_d();
+                port.ty.is_media() && is_three_d == (port.ty == PortType::ThreeD)
+            }
             Some(Value::Faces(_) | Value::FaceEmbedding(_)) | None => false,
         })
 }
@@ -1388,12 +1391,14 @@ impl Coordinator {
             fallbacks.extend(outputs.fallbacks.clone());
             let words = outputs.values.values().find_map(Value::as_words);
             let made_with = self.made_with(node.id, states);
-            // Compile checked that an Output Node outputs media.
+            // Compile checked that an Output Node outputs media that a Take can
+            // hold. Whatever it makes in 3D besides stays in the cache.
             media.extend(
                 outputs
                     .values
                     .values()
                     .filter_map(Value::as_media)
+                    .filter(|m| !m.spec.kind().is_three_d())
                     .map(|m| TakeMedia {
                         node: node.id,
                         key: node.key,

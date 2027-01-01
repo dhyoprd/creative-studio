@@ -440,6 +440,8 @@ fn add(project: &Project, character: &Character, asset: AssetId, out: &mut Outco
         }
         MediaKind::Video => "a video",
         MediaKind::Audio => "sound",
+        MediaKind::Mesh => "a mesh",
+        MediaKind::Splat => "a splat",
     };
     out.refused = Some(format!(
         "{} is {kind}. Only an image can show what {} looks like.",

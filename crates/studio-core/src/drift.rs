@@ -188,7 +188,11 @@ fn picture(project: &Project, source: DriftSource) -> Result<Option<MediaRef>, E
             spec: asset.spec.clone(),
         })),
         Ok(None) => Err(missing),
-        Err(Error::AssetIsAudio { .. } | Error::TakeIsAudioOnly { .. }) => Ok(None),
+        Err(
+            Error::AssetIsAudio { .. }
+            | Error::AssetIsThreeD { .. }
+            | Error::TakeIsAudioOnly { .. },
+        ) => Ok(None),
         Err(error) => Err(error),
     }
 }

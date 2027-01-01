@@ -96,11 +96,14 @@ impl Extent {
             duration: match spec {
                 MediaSpec::Video(video) => Some(video.duration),
                 MediaSpec::Audio(audio) => Some(audio.duration),
-                MediaSpec::Image(_) => None,
+                MediaSpec::Image(_) | MediaSpec::Mesh(_) | MediaSpec::Splat(_) => None,
             },
             frames: match spec {
                 MediaSpec::Video(video) => Some(video.frames),
-                MediaSpec::Audio(_) | MediaSpec::Image(_) => None,
+                MediaSpec::Audio(_)
+                | MediaSpec::Image(_)
+                | MediaSpec::Mesh(_)
+                | MediaSpec::Splat(_) => None,
             },
             text_length: None,
         }

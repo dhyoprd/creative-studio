@@ -294,6 +294,11 @@ pub enum Error {
     #[error("Asset {asset} is audio, which has no picture to place on the Timeline")]
     AssetIsAudio { asset: AssetId },
 
+    /// The Asset is a mesh or a splat, which is neither seen nor heard by
+    /// itself, where a picture or a sound is needed: on a Track, for one.
+    #[error("Asset {asset} is 3D: it is seen in a Set, and can't be played or go on the Timeline")]
+    AssetIsThreeD { asset: AssetId },
+
     /// The Take's media is all audio, which has no picture, where one is
     /// needed: on a video Track, for one.
     #[error(
@@ -553,6 +558,7 @@ impl Error {
             Error::SoundIsPlaced { .. } => 2019,
             Error::SoundUnmeasured { .. } => 2020,
             Error::CueInUse { .. } => 2021,
+            Error::AssetIsThreeD { .. } => 2022,
             Error::ExportNotRunning { .. } => 2100,
             Error::PlaybackNotRunning { .. } => 2200,
             Error::PlaybackFailed { .. } => 2201,
@@ -997,6 +1003,11 @@ mod tests {
                 Error::SoundUnmeasured { clip: ClipId(1) },
                 2020,
                 "sound_unmeasured",
+            ),
+            (
+                Error::AssetIsThreeD { asset: AssetId(1) },
+                2022,
+                "asset_is_three_d",
             ),
             (
                 Error::ExportNotRunning {

@@ -581,6 +581,15 @@ pub struct Set {
     pub camera: CameraPath,
 }
 
+impl Set {
+    /// One with the same virtual camera and nothing else.
+    pub(crate) fn camera_only(&self) -> Set {
+        Set {
+            camera: self.camera.clone(),
+        }
+    }
+}
+
 /// `time` in seconds, for arithmetic that isn't exact anyway.
 pub(crate) fn seconds(time: Rational) -> f64 {
     time.num() as f64 / f64::from(time.den())

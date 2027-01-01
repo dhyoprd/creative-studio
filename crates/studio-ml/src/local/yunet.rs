@@ -41,6 +41,9 @@ pub(super) fn detect(
         MediaSpec::Image(_) => 1,
         MediaSpec::Video(video) => video.frames,
         MediaSpec::Audio(_) => return Err(invalid("sound shows no faces").into()),
+        MediaSpec::Mesh(_) | MediaSpec::Splat(_) => {
+            return Err(invalid("3D media has no Frames").into());
+        }
     };
     if expected > Faces::MOST_FRAMES as u64 {
         return Err(too_long().into());

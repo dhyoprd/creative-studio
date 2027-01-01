@@ -324,15 +324,11 @@ impl DagNode {
     }
 
     /// The key over everything that determines this Node's outputs, given
-    /// its type and the keys of the Nodes feeding it. What the type gained
+    /// its type and the keys of the outputs feeding it. What the type gained
     /// since it was first Run counts only where the Node makes use of it: an
     /// optional input once it is connected, and an added param once it isn't
     /// at its default.
-    fn content_key(
-        &self,
-        node_type: Option<&NodeTypeDescriptor>,
-        upstream: &BTreeMap<NodeId, CacheKey>,
-    ) -> CacheKey {
+    fn content_key(&self, node_type: Option<&NodeTypeDescriptor>, upstream: &Keys) -> CacheKey {
         /// An image of a Character, and the part of it that is sent.
         type Shown<'a> = (&'a BlobHash, Option<&'a Crop>);
         /// What an Endpoint is told of a Voice.
@@ -397,13 +393,7 @@ impl DagNode {
             inputs: self
                 .inputs
                 .iter()
-                .map(|i| {
-                    (
-                        i.port.as_str(),
-                        upstream.get(&i.from.node),
-                        i.from.port.as_str(),
-                    )
-                })
+                .map(|i| (i.port.as_str(), upstream.of(&i.from), i.from.port.as_str()))
                 .collect(),
             assets: self
                 .assets
@@ -668,6 +658,13 @@ pub enum CompileError {
     #[error("Node {node} is an Output Node but produces no media")]
     OutputNodeNotMedia { node: NodeId },
 
+    /// A Node is marked as an Output Node, but makes a mesh or a splat, which
+    /// a Take can't hold.
+    #[error(
+        "Node {node} is an Output Node but makes 3D media, which is placed in a Set and is no Take"
+    )]
+    OutputNodeIsThreeD { node: NodeId },
+
     /// An Output Node of a Cue makes a picture, and a Cue is only heard.
     #[error("Node {node} is an Output Node that makes a picture, and a Cue is audio only")]
     PictureInCue { node: NodeId },
@@ -896,6 +893,7 @@ impl CompileError {
             | CompileError::UnknownOutput { node, .. }
             | CompileError::UnconnectedInput { node, .. }
             | CompileError::OutputNodeNotMedia { node }
+            | CompileError::OutputNodeIsThreeD { node }
             | CompileError::PictureInCue { node }
             | CompileError::SetInCue { node }
             | CompileError::UnknownParam { node, .. }
@@ -1209,6 +1207,43 @@ struct Compiler<'a> {
     errors: Vec<CompileError>,
 }
 
+/// What the cache knows the outputs of the Nodes so far by.
+#[derive(Debug, Default)]
+struct Keys {
+    nodes: BTreeMap<NodeId, CacheKey>,
+    /// Those of outputs that hold less than their Node is keyed by.
+    outputs: BTreeMap<PortRef, CacheKey>,
+}
+
+impl Keys {
+    /// Adds the keys of `node`, which has its own by now.
+    ///
+    /// The camera of a Set is keyed without the rest of the Set, so that what
+    /// was made by the camera alone isn't paid for again once something else
+    /// in the Set changes (ADR-0024).
+    fn insert(&mut self, node: &DagNode, node_type: Option<&NodeTypeDescriptor>) {
+        self.nodes.insert(node.id, node.key);
+        let (Some(set), Some(node_type)) = (&node.set, node_type) else {
+            return;
+        };
+        let by_camera = DagNode {
+            set: Some(set.camera_only()),
+            ..node.clone()
+        };
+        let key = by_camera.content_key(Some(node_type), self);
+        let cameras = node_type
+            .outputs
+            .iter()
+            .filter(|p| p.ty == PortType::Camera);
+        let cameras = cameras.map(|port| (PortRef::new(node.id, &port.name), key));
+        self.outputs.extend(cameras);
+    }
+
+    fn of(&self, output: &PortRef) -> Option<&CacheKey> {
+        (self.outputs.get(output)).or_else(|| self.nodes.get(&output.node))
+    }
+}
+
 /// What a Node is fed.
 #[derive(Clone, Copy)]
 struct Fed<'a> {
@@ -1304,11 +1339,12 @@ impl<'a> Compiler<'a> {
         if !errors.is_empty() {
             return Err(Error::GraphInvalid { owner, errors });
         }
-        let mut keys = BTreeMap::new();
+        let mut keys = Keys::default();
         for node in &mut nodes {
             // Topological order: every upstream key is already known.
-            node.key = node.content_key(node_types.get(&node.node_type), &keys);
-            keys.insert(node.id, node.key);
+            let node_type = node_types.get(&node.node_type);
+            node.key = node.content_key(node_type, &keys);
+            keys.insert(node, node_type);
             if let Some(ask) = asks.0.get_mut(&node.id) {
                 ask.key = node.key;
             }
@@ -1350,9 +1386,18 @@ impl<'a> Compiler<'a> {
             });
             return None;
         };
-        if node.output && !node_type.outputs.iter().any(|p| p.ty.is_media()) {
-            self.errors
-                .push(CompileError::OutputNodeNotMedia { node: node.id });
+        if node.output {
+            let is_deliverable = |port: &PortDecl| {
+                let made = self.output_type(&PortRef::new(node.id, &port.name));
+                made.is_some_and(PortType::is_deliverable)
+            };
+            if !node_type.outputs.iter().any(|p| p.ty.is_media()) {
+                self.errors
+                    .push(CompileError::OutputNodeNotMedia { node: node.id });
+            } else if !node_type.outputs.iter().any(is_deliverable) {
+                self.errors
+                    .push(CompileError::OutputNodeIsThreeD { node: node.id });
+            }
         }
         if self.owner.cue().is_some() {
             let has_picture = |port: &PortDecl| {
@@ -2182,10 +2227,11 @@ fn source_and_sound(
     media: &[(PortType, Extent)],
     text_length: Option<u32>,
 ) -> (Extent, Option<Format>, Option<SoundWish>) {
-    let picture = media.iter().find(|(port, _)| *port != PortType::Audio);
+    let has_picture = |port| !matches!(port, PortType::Audio | PortType::ThreeD);
+    let picture = media.iter().find(|(port, _)| has_picture(*port));
     let fills_up = capability.fills_up_its_sound();
     let timed = media.iter().filter(|(port, _)| match port {
-        PortType::Image => false,
+        PortType::Image | PortType::ThreeD => false,
         // It is as long as the video, whatever its sound is.
         PortType::Audio => !fills_up && !capability.takes_driving_audio(),
         _ => true,
@@ -2278,6 +2324,7 @@ fn kind(port: PortType) -> Option<MediaKind> {
         PortType::Video => Some(MediaKind::Video),
         PortType::Audio => Some(MediaKind::Audio),
         PortType::Text
+        | PortType::ThreeD
         | PortType::Frames
         | PortType::PoseTrack
         | PortType::Camera
@@ -2491,7 +2538,9 @@ mod tests {
     use crate::exec::{ExecCtx, ExecError, Executor, Values};
     use crate::fitting::{Durations, Limits};
     use crate::graph::Connection;
-    use crate::media::{AudioSpec, ImageSpec, MediaSpec, VideoSpec};
+    use crate::media::{
+        AudioSpec, BoundingBox, ImageSpec, MediaSpec, MeshSpec, SplatSpec, VideoSpec,
+    };
     use crate::model::{EditRate, Format, Resolution};
     use crate::money::Usd;
     use crate::node_types::{CostClass, PortDecl};
@@ -2889,6 +2938,14 @@ mod tests {
         );
     }
 
+    /// What is known when no output has a key of its own.
+    fn known(nodes: &BTreeMap<NodeId, CacheKey>) -> Keys {
+        Keys {
+            nodes: nodes.clone(),
+            ..Keys::default()
+        }
+    }
+
     /// A generation Node with something in every part of its key, and the
     /// keys of the Nodes feeding it.
     fn keyed_node() -> (DagNode, BTreeMap<NodeId, CacheKey>) {
@@ -2930,6 +2987,27 @@ mod tests {
             (NodeId(2), CacheKey(BlobHash::of(b"two"))),
         ]);
         (node, upstream)
+    }
+
+    #[test]
+    fn an_output_with_a_key_of_its_own_is_counted_by_that() {
+        let (node, nodes) = keyed_node();
+        let key = |outputs: &[(PortRef, CacheKey)]| {
+            let outputs = outputs.iter().cloned().collect();
+            let nodes = nodes.clone();
+            node.content_key(None, &Keys { nodes, outputs })
+        };
+        let own = CacheKey(BlobHash::of(b"its own"));
+        let plain = key(&[]);
+
+        assert_ne!(key(&[(PortRef::new(NodeId(1), "text"), own)]), plain);
+        let as_its_node = nodes[&NodeId(1)];
+        assert_eq!(
+            key(&[(PortRef::new(NodeId(1), "text"), as_its_node)]),
+            plain
+        );
+        let of_another = PortRef::new(NodeId(1), "other");
+        assert_eq!(key(&[(of_another, own)]), plain);
     }
 
     /// [`registry`] and the type `steered`: Text to video as it is after it
@@ -3039,7 +3117,7 @@ mod tests {
         let (node, upstream) = keyed_node();
 
         assert_eq!(
-            node.content_key(None, &upstream).to_string(),
+            node.content_key(None, &known(&upstream)).to_string(),
             "8fc1d7fae834b035e2dc02fb9a9bdd008030c908353c8512209ce0384f770246"
         );
     }
@@ -3082,19 +3160,19 @@ mod tests {
             }),
         ];
         let (node, upstream) = keyed_node();
-        let key = node.content_key(None, &upstream);
+        let key = node.content_key(None, &known(&upstream));
 
         for (what, edit) in edits {
             let (mut node, mut upstream) = keyed_node();
             edit(&mut node, &mut upstream);
-            assert_ne!(node.content_key(None, &upstream), key, "{what}");
+            assert_ne!(node.content_key(None, &known(&upstream)), key, "{what}");
         }
     }
 
     #[test]
     fn nothing_else_changes_the_key() {
         let (node, upstream) = keyed_node();
-        let key = node.content_key(None, &upstream);
+        let key = node.content_key(None, &known(&upstream));
         let (mut other, _) = keyed_node();
         // The same graph with other Node ids, not marked as an Output Node,
         // routed to the same Endpoint at another price and quality.
@@ -3118,7 +3196,7 @@ mod tests {
             made: Rational::whole(4),
         }];
 
-        assert_eq!(other.content_key(None, &renumbered), key);
+        assert_eq!(other.content_key(None, &known(&renumbered)), key);
     }
 
     #[test]
@@ -3717,7 +3795,7 @@ mod tests {
         // The only difference left is this test's name for the type.
         video.node_type = NodeTypeId::new("text_to_video");
         let upstream = BTreeMap::from([(NodeId(1), dag.nodes[0].key)]);
-        assert_eq!(dag.nodes[1].content_key(None, &upstream), old);
+        assert_eq!(dag.nodes[1].content_key(None, &known(&upstream)), old);
     }
 
     #[test]
@@ -4404,6 +4482,65 @@ mod tests {
 
         assert_eq!(dag.nodes.len(), 3);
         assert_eq!(dag.est_cost_usd, 0.25);
+    }
+
+    /// A Take holds no mesh and no splat, and neither is a picture.
+    #[test]
+    fn three_d_media_is_no_deliverable_and_no_picture() {
+        let bounds = BoundingBox {
+            from: [Millionths::ZERO; 3],
+            to: [Millionths::ONE; 3],
+        };
+        let mesh = MediaSpec::Mesh(MeshSpec {
+            triangles: 12,
+            materials: 1,
+            bounds,
+            animated: false,
+        });
+        let splat = MediaSpec::Splat(SplatSpec {
+            gaussians: 1,
+            degree: 0,
+            bounds,
+        });
+        for spec in [mesh, splat] {
+            let mut graph = Graph::default();
+            let source = graph.add("source");
+            let tint = graph.add("tint");
+            graph.connect(source, "media", tint, "frames");
+            graph.output(source);
+            graph.set(source, "asset", ParamValue::Asset(AssetId(1)));
+            let mut project = project(graph);
+            project.assets.push(crate::Asset {
+                id: AssetId(1),
+                name: "chair".to_owned(),
+                blob: BlobHash::of(b"chair"),
+                spec,
+                user_media: true,
+                made_with: Vec::new(),
+            });
+
+            let compiled = compile(
+                &project,
+                SHOT,
+                Revision(1),
+                &registry(),
+                &[],
+                &circumstances(),
+            );
+
+            assert_eq!(
+                errors(compiled),
+                [
+                    CompileError::OutputNodeIsThreeD { node: source },
+                    CompileError::MistypedConnection {
+                        from: PortRef::new(source, "media"),
+                        from_type: PortType::ThreeD,
+                        to: PortRef::new(tint, "frames"),
+                        to_type: PortType::Frames,
+                    },
+                ]
+            );
+        }
     }
 
     /// It feeds what takes one, and is no Output Node's deliverable.

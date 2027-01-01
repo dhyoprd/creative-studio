@@ -11,7 +11,7 @@ use crate::asset::{Asset, AssetId};
 use crate::cue::CueId;
 use crate::error::Error;
 use crate::graph::NodeId;
-use crate::media::MediaSpec;
+use crate::media::{MediaKind, MediaSpec};
 use crate::mixing::{ClipSound, TrackSound};
 use crate::model::{EditRate, Project};
 use crate::owner::Owner;
@@ -483,12 +483,14 @@ impl Project {
     /// first Output Node of its pinned or selected Take whose media has one.
     /// `None` if there is no such Asset or Take. Refused with
     /// [`Error::AssetIsAudio`] or [`Error::TakeIsAudioOnly`] if it is only
-    /// audio, which shows nothing. This is the one rule for what shows;
+    /// audio, which shows nothing, and with [`Error::AssetIsThreeD`] if it is
+    /// 3D. This is the one rule for what shows;
     /// everything that plays, places or Exports asks it.
     pub fn picture(&self, source: &ClipSource) -> Result<Option<&Asset>, Error> {
         let held = |asset: AssetId| self.assets.iter().find(|a| a.id == asset);
         match source.placed() {
             Placed::Asset(asset) => match held(asset) {
+                Some(found) if found.kind().is_three_d() => Err(Error::AssetIsThreeD { asset }),
                 Some(found) if !found.kind().has_picture() => Err(Error::AssetIsAudio { asset }),
                 found => Ok(found),
             },
@@ -572,7 +574,7 @@ impl Project {
     fn output_sound(&self, take: &Take, node: NodeId) -> Option<&Asset> {
         let output = take.outputs.iter().find(|output| output.node == node)?;
         let made = self.assets.iter().find(|asset| asset.id == output.asset)?;
-        (!made.kind().has_picture()).then_some(made)
+        (made.kind() == MediaKind::Audio).then_some(made)
     }
 
     /// The media that the Output Nodes of `take` made, in their order.
@@ -670,6 +672,8 @@ fn own_sound(asset: &Asset) -> Result<Option<&Asset>, Error> {
     } else if let Some(reason) = asset.spec.unreadable_sound() {
         let reason = reason.to_owned();
         Err(Error::SoundUnreadable { asset: id, reason })
+    } else if asset.kind().is_three_d() {
+        Err(Error::AssetIsThreeD { asset: id })
     } else {
         Err(Error::AssetIsSilent { asset: id })
     }
@@ -717,11 +721,15 @@ fn still_length(rate: EditRate) -> Rational {
 pub(crate) mod tests {
     use super::*;
     use crate::blobs::BlobHash;
+    use crate::camera::Millionths;
     use crate::compile::CacheKey;
     use crate::cue::Cue;
     use crate::graph::NodeId;
-    use crate::media::{AudioSpec, ImageSpec, SoundLayout, VideoSound, VideoSpec};
+    use crate::media::{
+        AudioSpec, BoundingBox, ImageSpec, MeshSpec, SoundLayout, VideoSound, VideoSpec,
+    };
     use crate::model::{Format, Revision};
+    use crate::playback::{PlaybackSource, SeenAndHeard};
     use crate::storyboard::Shot;
     use crate::take::{Take, TakeOutput};
 
@@ -931,6 +939,30 @@ pub(crate) mod tests {
         assert_eq!(shown.spec, video(r(2, 1)), "the first with a picture");
         assert_eq!(project.source_media(VIDEO, &FOLLOWING), Some(shown));
         assert_eq!(project.whole_length(VIDEO, &FOLLOWING), r(2, 1));
+    }
+
+    #[test]
+    fn a_mesh_can_be_neither_placed_nor_played() {
+        let mut project = project();
+        let chair = asset(
+            &mut project,
+            MediaSpec::Mesh(MeshSpec {
+                triangles: 12,
+                materials: 1,
+                bounds: BoundingBox {
+                    from: [Millionths::ZERO; 3],
+                    to: [Millionths::ONE; 3],
+                },
+                animated: false,
+            }),
+        );
+        let placed = ClipSource::Asset { asset: chair };
+        let refused = Error::AssetIsThreeD { asset: chair };
+
+        assert_eq!(project.picture(&placed), Err(refused.clone()));
+        assert_eq!(project.sound(&placed), Err(refused.clone()));
+        let played = SeenAndHeard::of(&project, &PlaybackSource::Asset { asset: chair });
+        assert_eq!(played.err(), Some(refused));
     }
 
     #[test]

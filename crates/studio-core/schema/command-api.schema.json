@@ -158,6 +158,34 @@
       "pattern": "^[0-9a-f]{64}$",
       "type": "string"
     },
+    "BoundingBox": {
+      "description": "A box along the axes, in metres, in which the whole of some 3D media lies.\nIt is as the file has it, before any correction.",
+      "properties": {
+        "from": {
+          "description": "The corner with the least x, y and z.",
+          "items": {
+            "$ref": "#/$defs/Millionths"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "to": {
+          "description": "The one with the most.",
+          "items": {
+            "$ref": "#/$defs/Millionths"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
     "CacheKey": {
       "$ref": "#/$defs/BlobHash",
       "description": "A Node output's content address (ADR-0006): a BLAKE3 hash over the\nNode's type and version, params, seed, routed Endpoint and its model\nhash, and the keys of the outputs that feed it. Equal keys mean equal\ninputs, so an output already made under a key can be reused."
@@ -1690,6 +1718,23 @@
             },
             "problem": {
               "const": "output_node_not_media",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "node"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A Node is marked as an Output Node, but makes a mesh or a splat, which\na Take can't hold.",
+          "properties": {
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "problem": {
+              "const": "output_node_is_three_d",
               "type": "string"
             }
           },
@@ -5142,6 +5187,23 @@
             },
             "error": {
               "const": "asset_is_audio",
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "asset"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Asset is a mesh or a splat, which is neither seen nor heard by\nitself, where a picture or a sound is needed: on a Track, for one.",
+          "properties": {
+            "asset": {
+              "$ref": "#/$defs/AssetId"
+            },
+            "error": {
+              "const": "asset_is_three_d",
               "type": "string"
             }
           },
@@ -8685,7 +8747,7 @@
       ]
     },
     "MediaKind": {
-      "description": "What kind of media an Asset holds. Image sequences and 3D join with their\nmilestones.",
+      "description": "What kind of media an Asset holds.",
       "oneOf": [
         {
           "enum": [
@@ -8697,6 +8759,16 @@
         {
           "const": "audio",
           "description": "Sound with no picture. A video with a sound track is a video.",
+          "type": "string"
+        },
+        {
+          "const": "mesh",
+          "description": "Surfaces of triangles, in 3D.",
+          "type": "string"
+        },
+        {
+          "const": "splat",
+          "description": "A cloud of Gaussians, in 3D.",
           "type": "string"
         }
       ]
@@ -8758,8 +8830,63 @@
             "kind"
           ],
           "type": "object"
+        },
+        {
+          "$ref": "#/$defs/MeshSpec",
+          "properties": {
+            "kind": {
+              "const": "mesh",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/SplatSpec",
+          "properties": {
+            "kind": {
+              "const": "splat",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
         }
       ]
+    },
+    "MeshSpec": {
+      "description": "Surfaces of triangles, such as a `.glb` holds.",
+      "properties": {
+        "animated": {
+          "description": "Whether the file moves or bends them. That is ignored.",
+          "type": "boolean"
+        },
+        "bounds": {
+          "$ref": "#/$defs/BoundingBox"
+        },
+        "materials": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "triangles": {
+          "description": "How many are drawn: what the file places twice counts twice.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "triangles",
+        "materials",
+        "bounds"
+      ],
+      "type": "object"
     },
     "Millionths": {
       "description": "A number in whole millionths of its unit, such as 1,600,000 for 1.6 m. It\nis exact: it is compared, hashed, stored and sent as what it is.",
@@ -10128,6 +10255,11 @@
         {
           "const": "words",
           "description": "When each word is said. It flows by value and is not media.",
+          "type": "string"
+        },
+        {
+          "const": "three_d",
+          "description": "A mesh or a splat: the media itself says which. It is media, but no\nOutput Node can deliver it, as it is seen in a Set only.",
           "type": "string"
         }
       ]
@@ -16996,6 +17128,33 @@
       "required": [
         "actual_usd",
         "estimated"
+      ],
+      "type": "object"
+    },
+    "SplatSpec": {
+      "description": "A cloud of Gaussians.",
+      "properties": {
+        "bounds": {
+          "$ref": "#/$defs/BoundingBox",
+          "description": "Where the Gaussians' middles are."
+        },
+        "degree": {
+          "description": "The degree of the spherical harmonics that say how its colour changes\nwith the direction it is seen from, from 0 for not at all to 3.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "gaussians": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "gaussians",
+        "degree",
+        "bounds"
       ],
       "type": "object"
     },

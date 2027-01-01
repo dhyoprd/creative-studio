@@ -45,6 +45,9 @@ pub(crate) fn map_frames(
         MediaSpec::Image(_) => None,
         // Compile refuses the connection that would bring it here.
         MediaSpec::Audio(_) => return Err(ExecError::failed("audio has no Frames")),
+        MediaSpec::Mesh(_) | MediaSpec::Splat(_) => {
+            return Err(ExecError::failed("3D media has no Frames"));
+        }
     };
     let end = end.or(video.map(|video| video.duration));
     // Dropped with everything in it, however this ends.

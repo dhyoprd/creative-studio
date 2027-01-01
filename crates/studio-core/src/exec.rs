@@ -116,6 +116,7 @@ impl Value {
             MediaKind::Video => PortType::Video,
             MediaKind::Image => PortType::Image,
             MediaKind::Audio => PortType::Audio,
+            MediaKind::Mesh | MediaKind::Splat => PortType::ThreeD,
         })
     }
 }
@@ -524,7 +525,8 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::media::{AudioSpec, ImageSpec, VideoSpec};
+    use crate::camera::Millionths;
+    use crate::media::{AudioSpec, BoundingBox, ImageSpec, SplatSpec, VideoSpec};
 
     /// What a Job made is known, so unlike an Asset source not yet set, it
     /// fits only the ports that take its kind.
@@ -550,6 +552,14 @@ mod tests {
             channels: 2,
             duration: Rational::whole(1),
         });
+        let splat = MediaSpec::Splat(SplatSpec {
+            gaussians: 1,
+            degree: 0,
+            bounds: BoundingBox {
+                from: [Millionths::ZERO; 3],
+                to: [Millionths::ZERO; 3],
+            },
+        });
         let media = |spec| {
             let blob = BlobHash::of(b"made");
             Value::Media(MediaRef { blob, spec })
@@ -563,19 +573,21 @@ mod tests {
                 PortType::Frames,
                 PortType::PoseTrack,
                 PortType::Camera,
+                PortType::ThreeD,
             ];
             let fits = ports.map(|port| value.fits(port));
             fits.map(u8::from)
         };
 
         let text = Value::Text("made".to_owned());
-        assert_eq!(fitted(text), [1, 0, 0, 0, 0, 0, 0]);
-        assert_eq!(fitted(media(still)), [0, 1, 0, 0, 1, 0, 0]);
-        assert_eq!(fitted(media(video)), [0, 0, 1, 0, 1, 0, 0]);
-        assert_eq!(fitted(media(audio)), [0, 0, 0, 1, 0, 0, 0]);
+        assert_eq!(fitted(text), [1, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(fitted(media(still)), [0, 1, 0, 0, 1, 0, 0, 0]);
+        assert_eq!(fitted(media(video)), [0, 0, 1, 0, 1, 0, 0, 0]);
+        assert_eq!(fitted(media(audio)), [0, 0, 0, 1, 0, 0, 0, 0]);
+        assert_eq!(fitted(media(splat)), [0, 0, 0, 0, 0, 0, 0, 1]);
         let poses = Value::PoseTrack(PoseTrack::new(vec![]).unwrap());
-        assert_eq!(fitted(poses), [0, 0, 0, 0, 0, 1, 0]);
+        assert_eq!(fitted(poses), [0, 0, 0, 0, 0, 1, 0, 0]);
         let camera = Value::Camera(CameraPath::default());
-        assert_eq!(fitted(camera), [0, 0, 0, 0, 0, 0, 1]);
+        assert_eq!(fitted(camera), [0, 0, 0, 0, 0, 0, 1, 0]);
     }
 }
