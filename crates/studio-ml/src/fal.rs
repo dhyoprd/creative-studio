@@ -25,10 +25,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use reqwest::header::HeaderMap;
 use serde_json::Value;
 use studio_core::{
-    BlobHash, CancelOutcome, DrivingAudio, EndpointDescriptor, FailureKind, JobFailure, JobHandle,
-    JobInput, JobOutput, JobPhase, JobRequest, JobStatus, JobWorkspace, KeyCheck, KeyReader,
-    MediaRef, MediaSpec, PhaseSink, Price, Provider, ProviderError, ProviderFuture, ProviderId,
-    ProviderKey,
+    BlobHash, CancelOutcome, EndpointDescriptor, FailureKind, JobFailure, JobHandle, JobInput,
+    JobOutput, JobPhase, JobRequest, JobStatus, JobWorkspace, KeyCheck, KeyReader, MediaRef,
+    MediaSpec, PhaseSink, Price, Provider, ProviderError, ProviderFuture, ProviderId, ProviderKey,
 };
 use tokio::time::timeout;
 
@@ -145,19 +144,11 @@ impl Fal {
             endpoint: id.clone(),
         })?;
         let limits = (model.endpoint)().limits;
-        match (request.driving_audio().is_some(), limits.driving_audio) {
-            (true, DrivingAudio::None) => {
-                return Err(ProviderError::Unsupported {
-                    reason: format!("{id} takes no driving audio"),
-                });
-            }
-            (false, DrivingAudio::Needed) => {
-                return Err(ProviderError::Unsupported {
-                    reason: format!("{id} makes nothing without driving audio"),
-                });
-            }
-            _ => {}
-        }
+        limits
+            .take_driving_audio(request.driving_audio().is_some())
+            .map_err(|unmet| ProviderError::Unsupported {
+                reason: format!("{id}: {unmet}"),
+            })?;
         let mut input = (model.input)(request)?;
         let client = self.client(Some(&*workspace.phases)).await?;
         let mut source = None;

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::camera_fit::{CameraFit, CameraForm, CameraLoss, CameraWish, all_lost};
 use crate::character::CharacterId;
-use crate::character_lock::{CharacterLimits, CharacterWish, RequestPart, left_out};
+use crate::character_lock::{CharacterLimits, CharacterWish, left_out};
 use crate::compile::CompileWarning;
 use crate::control::{self, ControlKind, ControlLimits, ControlWish, FittedControl, is_short};
 use crate::error::Error;
@@ -91,6 +91,34 @@ pub struct Limits {
     /// longest length are in `sound`.
     #[serde(default, skip_serializing_if = "DrivingAudio::is_none")]
     pub driving_audio: DrivingAudio,
+}
+
+/// A part of a request that not every other goes with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestPart {
+    /// The image a video starts on.
+    FirstImage,
+    /// A camera that moves.
+    Camera,
+    /// The reference images of Characters.
+    Characters,
+    /// The Control Maps that steer the layout.
+    ControlMaps,
+    /// Sound that drives a video while it is generated.
+    DrivingAudio,
+}
+
+impl fmt::Display for RequestPart {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            RequestPart::FirstImage => "a first image",
+            RequestPart::Camera => "a camera",
+            RequestPart::Characters => "Characters",
+            RequestPart::ControlMaps => "Control Maps",
+            RequestPart::DrivingAudio => "driving audio",
+        })
+    }
 }
 
 /// Whether a video-making Endpoint takes driving audio.
@@ -699,6 +727,9 @@ impl Limits {
     ///   of each, and a warning if that isn't all.
     /// - **Control Maps:** all of them, each as strong as asked.
     /// - **Instrumental:** only if these limits promise it.
+    /// - **Driving audio:** ruled out if given to an Endpoint that takes none
+    ///   or omitted for one that needs it; its fitted video length is held
+    ///   against `sound`.
     ///
     /// How it speaks goes by its Provider too, so
     /// [`EndpointDescriptor::quote`](crate::EndpointDescriptor::quote) says it.
@@ -719,17 +750,13 @@ impl Limits {
         if wishes.instrumental && !self.instrumental {
             return Err(LimitUnmet::Instrumental);
         }
-        match (wishes.driving_audio, self.driving_audio) {
-            (true, DrivingAudio::None) => return Err(LimitUnmet::NoDrivingAudio),
-            (false, DrivingAudio::Needed) => return Err(LimitUnmet::DrivingAudioNeeded),
-            _ => {}
-        }
-        let references = self.characters.fit(&wishes.characters)?;
-        warnings.extend(left_out(&wishes.characters, &references));
+        self.take_driving_audio(wishes.driving_audio)?;
         let both = |[a, b]: &&[RequestPart; 2]| wishes.has(*a) && wishes.has(*b);
         if let Some(&parts) = self.refuses.iter().find(both) {
             return Err(LimitUnmet::Together { parts });
         }
+        let references = self.characters.fit(&wishes.characters)?;
+        warnings.extend(left_out(&wishes.characters, &references));
         let moves = |camera: &CameraWish| !camera.path.is_still();
         if self.camera_needed && !wishes.camera.as_ref().is_some_and(moves) {
             return Err(LimitUnmet::CameraNeeded);
@@ -849,6 +876,15 @@ impl Limits {
             },
             Past::Shortest(shortest) => LimitUnmet::SourceTooShort { given, shortest },
         })
+    }
+
+    /// Whether it accepts driving audio being `given` (or omitted).
+    pub fn take_driving_audio(&self, given: bool) -> Result<(), LimitUnmet> {
+        match (given, self.driving_audio) {
+            (true, DrivingAudio::None) => Err(LimitUnmet::NoDrivingAudio),
+            (false, DrivingAudio::Needed) => Err(LimitUnmet::DrivingAudioNeeded),
+            _ => Ok(()),
+        }
     }
 
     /// Whether it takes `given` seconds of sound along with a picture, give or
@@ -1184,13 +1220,42 @@ mod tests {
         };
         let both = Wishes {
             camera: Some(moving),
-            ..driven
+            ..driven.clone()
         };
         let parts = [RequestPart::DrivingAudio, RequestPart::Camera];
         assert_eq!(plain.fit(&both), Err(LimitUnmet::Together { parts }));
         assert_eq!(
             LimitUnmet::Together { parts }.to_string(),
             "it doesn't take driving audio together with a camera"
+        );
+
+        // Refusing [DrivingAudio, Characters] wins even when there are more
+        // Characters than `most`.
+        plain.characters = CharacterLimits {
+            most: 1,
+            images_each: 1,
+            images: 1,
+            fewest_each: 1,
+            least_side: 0,
+            longest: None,
+            needed: false,
+        };
+        plain.refuses = vec![[RequestPart::DrivingAudio, RequestPart::Characters]];
+        let cast = [1, 2].map(|id| CharacterWish {
+            character: CharacterId(id),
+            name: format!("C{id}"),
+            images: Some(1),
+            sizes: Vec::new(),
+        });
+        let with_cast = Wishes {
+            characters: cast.into(),
+            ..driven
+        };
+        assert_eq!(
+            plain.fit(&with_cast),
+            Err(LimitUnmet::Together {
+                parts: [RequestPart::DrivingAudio, RequestPart::Characters],
+            })
         );
     }
 

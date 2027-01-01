@@ -101,6 +101,27 @@ impl Capability {
         }
     }
 
+    /// Whether a Node asking for it has an optional `audio` input whose sound
+    /// drives the generated video.
+    pub(crate) fn takes_driving_audio(self) -> bool {
+        match self {
+            Capability::TextToVideo | Capability::ImageToVideo => true,
+            Capability::TextToImage
+            | Capability::TextToSoundEffect
+            | Capability::TextToMusic
+            | Capability::VideoToAudio
+            | Capability::LipSync
+            | Capability::TalkingVideo
+            | Capability::TextToSpeech
+            | Capability::VoiceClone
+            | Capability::Alignment
+            | Capability::DepthEstimation
+            | Capability::FaceDetection
+            | Capability::FaceEmbedding
+            | Capability::PoseEstimation => false,
+        }
+    }
+
     /// Whether what is made for it goes by a seed, if the Endpoint takes one.
     /// What is found in media, and a voice made from sounds, has none.
     pub(crate) fn goes_by_seed(self) -> bool {

@@ -199,3 +199,12 @@ pub fn assert_close(heard: &[f32], expected: &[f32]) {
         panic!("{} and not {} at {at}", heard[at], expected[at]);
     }
 }
+
+/// The samples of `sound` with silence after them, for `length` seconds.
+pub fn filled_up(mut sound: Vec<f32>, length: Rational) -> Vec<f32> {
+    let samples = length.num() * i64::from(RATE) / i64::from(length.den());
+    let samples = usize::try_from(samples).unwrap();
+    assert!(samples > sound.len(), "there is something to fill up");
+    sound.resize(samples, 0.0);
+    sound
+}

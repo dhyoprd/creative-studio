@@ -1381,8 +1381,6 @@ impl<'a> Compiler<'a> {
             self.check_lengths(node.id, &mut wishes);
             if capability == Capability::LipSync {
                 self.check_sound(node.id, &heard, wishes.source.duration);
-            } else if wishes.driving_audio {
-                self.check_sound(node.id, &heard, wishes.duration);
             }
             self.check_text(node.id, capability, &inputs);
             if capability == Capability::TextToSpeech {
@@ -1393,38 +1391,43 @@ impl<'a> Compiler<'a> {
             }
             wished = Some((capability, wishes));
         }
-        if let Some((capability, mut wishes)) = wished
-            && let Some(routed) = self.choose(node, capability, &wishes)
-        {
-            // Only now, so that the user is told of it, and still before a
-            // fallback is sought, which has to give them too.
-            if self.insist_if_taken(node.id, node_type, &mut wishes) {
-                if !routed.endpoint.limits.speech.words {
-                    self.errors.push(CompileError::NoWordTimings {
-                        node: node.id,
-                        endpoint: routed.endpoint.id.clone(),
-                    });
+        if let Some((capability, mut wishes)) = wished {
+            if let Some(routed) = self.choose(node, capability, &wishes) {
+                if wishes.driving_audio {
+                    self.check_sound(node.id, &heard, routed.quote.fitted.duration);
                 }
-                params.insert(WORDS_PARAM.to_owned(), ParamValue::Bool(true));
+                // Only now, so that the user is told of it, and still before a
+                // fallback is sought, which has to give them too.
+                if self.insist_if_taken(node.id, node_type, &mut wishes) {
+                    if !routed.endpoint.limits.speech.words {
+                        self.errors.push(CompileError::NoWordTimings {
+                            node: node.id,
+                            endpoint: routed.endpoint.id.clone(),
+                        });
+                    }
+                    params.insert(WORDS_PARAM.to_owned(), ParamValue::Bool(true));
+                }
+                character_lock::send(&mut characters, &routed.quote.fitted.references);
+                let fitted = routed.quote.fitted.voice.as_ref();
+                let told = offered.zip(fitted);
+                let told = told.map(|(offered, fitted)| offered.told(fitted));
+                let (told, of_voice) = told.unzip();
+                voice = told;
+                self.ask(node, capability, wishes, &routed.quote, &inputs);
+                self.made.insert(node.id, routed.quote.made);
+                self.resolve(capability, &routed.quote.fitted, &mut params);
+                let seedless = capability.goes_by_seed() && !routed.endpoint.takes_seed;
+                endpoint = Some(routed.endpoint);
+                cost = Some(routed.quote.cost);
+                camera = routed.quote.fitted.camera;
+                warnings = routed.quote.fitted.warnings;
+                warnings.extend(of_voice.into_iter().flatten());
+                warnings.extend(seedless.then_some(CompileWarning::SeedWithoutEffect));
+                warnings.extend(routed.warnings);
+                rejected = routed.rejected;
+            } else if wishes.driving_audio {
+                self.check_sound(node.id, &heard, wishes.duration);
             }
-            character_lock::send(&mut characters, &routed.quote.fitted.references);
-            let fitted = routed.quote.fitted.voice.as_ref();
-            let told = offered.zip(fitted);
-            let told = told.map(|(offered, fitted)| offered.told(fitted));
-            let (told, of_voice) = told.unzip();
-            voice = told;
-            self.ask(node, capability, wishes, &routed.quote, &inputs);
-            self.made.insert(node.id, routed.quote.made);
-            self.resolve(capability, &routed.quote.fitted, &mut params);
-            let seedless = capability.goes_by_seed() && !routed.endpoint.takes_seed;
-            endpoint = Some(routed.endpoint);
-            cost = Some(routed.quote.cost);
-            camera = routed.quote.fitted.camera;
-            warnings = routed.quote.fitted.warnings;
-            warnings.extend(of_voice.into_iter().flatten());
-            warnings.extend(seedless.then_some(CompileWarning::SeedWithoutEffect));
-            warnings.extend(routed.warnings);
-            rejected = routed.rejected;
         }
         if let Some(executor) = self.node_types.executor(&node.node_type) {
             let text = executor.text(&params);
@@ -1804,10 +1807,7 @@ impl<'a> Compiler<'a> {
                 length: made.and_then(|made| made.duration).filter(|_| !is_still),
             })
         });
-        let driving_audio = matches!(
-            capability,
-            Capability::TextToVideo | Capability::ImageToVideo
-        ) && !heard.is_empty();
+        let driving_audio = capability.takes_driving_audio() && !heard.is_empty();
         let (source, picture, sound) =
             source_and_sound(capability, &media, self.text(inputs).map(text_length));
         let duration = match params.get(DURATION_PARAM) {
@@ -2161,13 +2161,7 @@ fn source_and_sound(
     let timed = media.iter().filter(|(port, _)| match port {
         PortType::Image => false,
         // It is as long as the video, whatever its sound is.
-        PortType::Audio => {
-            !fills_up
-                && !matches!(
-                    capability,
-                    Capability::TextToVideo | Capability::ImageToVideo
-                )
-        }
+        PortType::Audio => !fills_up && !capability.takes_driving_audio(),
         _ => true,
     });
     // Unknown as soon as one of them is.
@@ -6044,6 +6038,50 @@ mod tests {
                 node: v,
                 sound: Rational::whole(5),
                 video: Rational::whole(4),
+            }]
+        );
+
+        // When an Endpoint rounds duration up (4 s -> 5 s), a 5 s sound fits
+        // that fitted video at compile just as it does at runtime, while 6 s
+        // outlasts it.
+        let mut discrete = endpoint("discrete", &[T2V]);
+        discrete.limits.driving_audio = crate::DrivingAudio::Needed;
+        discrete.limits.durations = Durations::OneOf(vec![Rational::whole(5), Rational::whole(10)]);
+        discrete.limits.sound = Durations::Between {
+            min: Rational::whole(2),
+            max: Rational::whole(10),
+            step: None,
+        };
+        assert!(
+            compile(
+                &proj,
+                SHOT,
+                Revision(1),
+                &reg,
+                &[discrete.clone()],
+                &circumstances()
+            )
+            .is_ok()
+        );
+        proj.assets[0].spec = MediaSpec::Audio(AudioSpec {
+            duration: Rational::whole(6),
+            sample_rate: 48_000,
+            channels: 1,
+            codec: "pcm_s16le".to_owned(),
+        });
+        assert_eq!(
+            errors(compile(
+                &proj,
+                SHOT,
+                Revision(1),
+                &reg,
+                &[discrete],
+                &circumstances(),
+            )),
+            [CompileError::SoundOutlastsVideo {
+                node: v,
+                sound: Rational::whole(6),
+                video: Rational::whole(5),
             }]
         );
     }

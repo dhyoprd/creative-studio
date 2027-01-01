@@ -167,8 +167,7 @@ pub const TALKING_SIDES: [u32; 2] = [MIN_SIDE, 2048];
 /// An Endpoint for `Capability::TextToVideo` and `Capability::ImageToVideo`
 /// that works only from driving audio of [`SHORTEST_DRIVING`] to
 /// [`LONGEST_DRIVING`] seconds, for five cents a second. It follows a Camera
-/// Path and takes up to two Characters, and takes no Control Maps beside
-/// driving audio.
+/// Path and takes up to two Characters.
 pub const DRIVING_AUDIO_ENDPOINT: &str = "test/driving-audio";
 pub const SHORTEST_DRIVING: i64 = 2;
 pub const LONGEST_DRIVING: i64 = 8;
@@ -471,19 +470,11 @@ impl TestProvider {
                 reason: format!("{} does not offer {}", ours.id, request.capability()),
             });
         }
-        match (request.driving_audio().is_some(), ours.limits.driving_audio) {
-            (true, DrivingAudio::None) => {
-                return Err(ProviderError::Unsupported {
-                    reason: format!("{} takes no driving audio", ours.id),
-                });
-            }
-            (false, DrivingAudio::Needed) => {
-                return Err(ProviderError::Unsupported {
-                    reason: format!("{} makes nothing without driving audio", ours.id),
-                });
-            }
-            _ => {}
-        }
+        ours.limits
+            .take_driving_audio(request.driving_audio().is_some())
+            .map_err(|unmet| ProviderError::Unsupported {
+                reason: format!("{}: {unmet}", ours.id),
+            })?;
         let (request, named) = &as_taken(&ours, request);
         match request.capability() {
             _ if makes_sound(request) => {
@@ -1266,7 +1257,6 @@ fn moving_lips() -> [EndpointDescriptor; 3] {
                         longest: None,
                         needed: false,
                     },
-                    refuses: vec![[RequestPart::DrivingAudio, RequestPart::ControlMaps]],
                     ..Limits::default()
                 },
             )

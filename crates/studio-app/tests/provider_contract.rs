@@ -2195,4 +2195,27 @@ input_suite!(
     the_test_provider_given_image_and_driving_sound,
     driving_audio(true)
 );
+
+#[tokio::test]
+async fn driving_audio_endpoints_and_plain_endpoints_refuse_each_others_requests() {
+    let subject = driving_audio(false);
+    let plain_req = text_to_video("A lighthouse at dusk", 7);
+    let plain_ws = subject.workspace(&plain_req);
+    let err = subject
+        .provider
+        .submit(&subject.endpoint, &plain_req, &plain_ws.workspace)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ProviderError::Unsupported { .. }), "{err:?}");
+
+    let plain_ep = common::local::endpoint(&*subject.provider, studio_ml::test_provider::ENDPOINT);
+    let driven_ws = subject.workspace(&subject.request);
+    let err = subject
+        .provider
+        .submit(&plain_ep, &subject.request, &driven_ws.workspace)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ProviderError::Unsupported { .. }), "{err:?}");
+}
+
 contract_suite!(elevenlabs_making_sounds, elevenlabs_sounds());

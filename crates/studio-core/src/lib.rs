@@ -107,7 +107,7 @@ pub use camera_fit::{CameraFit, CameraForm, CameraLoss, CameraWish};
 pub use camera_moves::{CameraMove, CameraReading, MoveDirection, Unexpressed};
 pub use character::{Character, CharacterId, CharacterProblem, CharacterReference, Crop};
 pub use character_lock::{
-    CharacterLimits, CharacterWish, DagCharacter, DagReference, RequestPart, TakeCharacter,
+    CharacterLimits, CharacterWish, DagCharacter, DagReference, TakeCharacter,
 };
 pub use cloning::{
     CloneGap, CloneRefusal, CloneStanding, CloningOutcome, JobCloning, MadeClone, VoiceClone,
@@ -137,7 +137,7 @@ pub use fades::{Fade, FadeShape, FadesInEffect};
 pub use fallback::{ChangedParam, FailedTry, Fallback, MissedFallback, TakeFallback, WhyMissed};
 pub use fitting::{
     Aspect, DrivingAudio, Durations, Fitted, FrameCounts, LimitUnmet, Limits, PictureLimits,
-    ResolutionChoice, ShapeRange, SideRange, SoundWish, Wishes,
+    RequestPart, ResolutionChoice, ShapeRange, SideRange, SoundWish, Wishes,
 };
 pub use frames::{
     DEFAULT_JPEG_QUALITY, EncodedFrame, FRAME_FORMAT_VERSION, FRAME_HEADER_LEN, FrameError,

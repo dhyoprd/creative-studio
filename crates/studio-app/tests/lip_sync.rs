@@ -10,8 +10,8 @@ use common::blob;
 use common::film::Film;
 use common::jobs::decode;
 use common::sounds::{
-    RATE, compiled, in_process_from_the_cloud, over_json_rpc_from_the_cloud, read, refusals,
-    source, write, write_video,
+    RATE, compiled, filled_up, in_process_from_the_cloud, over_json_rpc_from_the_cloud, read,
+    refusals, source, write, write_video,
 };
 use common::spoken::{agreeing_to, in_16_bits, made, needs, take, video_spec};
 use common::studio::Studio;
@@ -72,15 +72,6 @@ fn synced(film: &mut Film<'_>, video: (NodeId, &str), audio: (NodeId, &str)) -> 
     film.connect(video, (lips, "video"));
     film.connect(audio, (lips, "audio"));
     lips
-}
-
-/// The samples of `sound` with silence after them, for `length` seconds.
-fn filled_up(mut sound: Vec<f32>, length: Rational) -> Vec<f32> {
-    let samples = length.num() * i64::from(RATE) / i64::from(length.den());
-    let samples = usize::try_from(samples).unwrap();
-    assert!(samples > sound.len(), "there is something to fill up");
-    sound.resize(samples, 0.0);
-    sound
 }
 
 fn cost(node: &DagNode) -> String {

@@ -12,16 +12,16 @@ use common::faces::still_of;
 use common::film::Film;
 use common::jobs::decode;
 use common::sounds::{
-    RATE, compiled, in_process_from_the_cloud, over_json_rpc_from_the_cloud, read, refusals,
-    source, write,
+    RATE, compiled, filled_up, in_process_from_the_cloud, over_json_rpc_from_the_cloud, read,
+    refusals, source, write,
 };
 use common::spoken::{agreeing_to, in_16_bits, made, needs, take, video_spec};
 use common::studio::Studio;
 use studio_core::api::{Command, RunOutcome};
 use studio_core::{
     BlobHash, CHARACTERS_PARAM, CameraMove, CharacterReference, CompileError, EndpointId,
-    FailureKind, LimitUnmet, Millionths, MoveDirection, NodeId, ParamValue, PixelFormat, Rational,
-    RejectionReason, RequestPart, RunNeed, SoundLayout, VideoSound, VoiceChoice,
+    FailureKind, LimitUnmet, Millionths, MoveDirection, NodeId, ParamValue, PixelFormat, PortRef,
+    Rational, RejectionReason, RunNeed, SoundLayout, VideoSound, VoiceChoice,
 };
 use studio_ml::test_provider::{
     CameraStamp, DRIVING_AUDIO_ENDPOINT, ENDPOINT, InputStamp, LONGEST_DRIVING, SHORTEST_DRIVING,
@@ -50,12 +50,15 @@ fn spoken(film: &mut Film<'_>, text: &str) -> NodeId {
     speech
 }
 
-fn filled_up(mut sound: Vec<f32>, length: Rational) -> Vec<f32> {
-    let samples = length.num() * i64::from(RATE) / i64::from(length.den());
-    let samples = usize::try_from(samples).unwrap();
-    assert!(samples > sound.len(), "there is something to fill up");
-    sound.resize(samples, 0.0);
-    sound
+fn driven_video(film: &mut Film<'_>, text: &str, seconds: i64, audio: (NodeId, &str)) -> NodeId {
+    let of = prompt(film, text);
+    let video = film.add(
+        "text_to_video",
+        [("duration", ParamValue::Rational(Rational::whole(seconds)))],
+    );
+    film.connect((of, "text"), (video, "prompt"));
+    film.connect(audio, (video, "audio"));
+    video
 }
 
 fn a_spoken_line_drives_text_and_image_to_video(studio: &mut dyn Studio, bundles: &Path) {
@@ -63,8 +66,8 @@ fn a_spoken_line_drives_text_and_image_to_video(studio: &mut dyn Studio, bundles
     let film = &mut film(studio, bundles);
 
     // 1. Plain Text to video without audio: DRIVING_AUDIO_ENDPOINT is ruled out
-    // with DrivingAudioNeeded, and its cache key stays identical after connecting
-    // and disconnecting audio.
+    // with DrivingAudioNeeded, and connecting then disconnecting audio restores
+    // the exact same cache key.
     let of = prompt(film, "Mara at the harbour");
     let duration = Rational::whole(3);
     let video = film.add(
@@ -119,6 +122,15 @@ fn a_spoken_line_drives_text_and_image_to_video(studio: &mut dyn Studio, bundles
     let heard = read(&blob(&bundle, &result_blob.to_hex()), SoundLayout::Mono);
     let loudest = heard.iter().fold(0.0_f32, |most, s| most.max(s.abs()));
     assert!(loudest > TONE_LEVEL / 2.0, "the driving line is heard");
+
+    // Disconnecting `audio` returns the exact cache key from before it was connected.
+    film.send(Command::Disconnect {
+        project: film.project,
+        owner: film.owner,
+        from: PortRef::new(speech, "audio"),
+        to: PortRef::new(video, "audio"),
+    });
+    assert_eq!(compiled(film, video).key, plain.key);
 
     // 3. Image to video with first_image + moving camera + Character + driving audio.
     let shot = film.create_shot("Directed");
@@ -205,7 +217,7 @@ fn a_spoken_line_drives_text_and_image_to_video_over_json_rpc() {
     over_json_rpc_from_the_cloud(a_spoken_line_drives_text_and_image_to_video);
 }
 
-fn driving_audio_limits_incompatibilities_and_fallback(studio: &mut dyn Studio, bundles: &Path) {
+fn driving_audio_limits_and_fallback(studio: &mut dyn Studio, bundles: &Path) {
     let film = &mut film(studio, bundles);
     let short_wav = bundles.join("one.wav");
     write(&short_wav, SoundLayout::Mono, &vec![0.25; RATE as usize]);
@@ -213,14 +225,8 @@ fn driving_audio_limits_incompatibilities_and_fallback(studio: &mut dyn Studio, 
     write(&long_wav, SoundLayout::Mono, &vec![0.25; RATE as usize * 5]);
 
     // 1. Duration shorter than SHORTEST_DRIVING -> SoundTooShort.
-    let of = prompt(film, "Short");
     let audio = source(film, &short_wav);
-    let video = film.add(
-        "text_to_video",
-        [("duration", ParamValue::Rational(Rational::whole(1)))],
-    );
-    film.connect((of, "text"), (video, "prompt"));
-    film.connect((audio, "media"), (video, "audio"));
+    let video = driven_video(film, "Short", 1, (audio, "media"));
     film.pin(video, DRIVING_AUDIO_ENDPOINT);
     assert_eq!(
         refusals(film),
@@ -237,14 +243,8 @@ fn driving_audio_limits_incompatibilities_and_fallback(studio: &mut dyn Studio, 
     // 2. Duration longer than LONGEST_DRIVING -> SoundTooLong.
     let shot = film.create_shot("Too long");
     film.turn_to(shot);
-    let of = prompt(film, "Long");
     let audio = source(film, &long_wav);
-    let video = film.add(
-        "text_to_video",
-        [("duration", ParamValue::Rational(Rational::whole(9)))],
-    );
-    film.connect((of, "text"), (video, "prompt"));
-    film.connect((audio, "media"), (video, "audio"));
+    let video = driven_video(film, "Long", 9, (audio, "media"));
     film.pin(video, DRIVING_AUDIO_ENDPOINT);
     assert_eq!(
         refusals(film),
@@ -261,14 +261,8 @@ fn driving_audio_limits_incompatibilities_and_fallback(studio: &mut dyn Studio, 
     // 3. Sound outlasting the Node's duration -> SoundOutlastsVideo.
     let shot = film.create_shot("Outlasts");
     film.turn_to(shot);
-    let of = prompt(film, "Outlasts");
     let audio = source(film, &long_wav);
-    let video = film.add(
-        "text_to_video",
-        [("duration", ParamValue::Rational(Rational::whole(3)))],
-    );
-    film.connect((of, "text"), (video, "prompt"));
-    film.connect((audio, "media"), (video, "audio"));
+    let video = driven_video(film, "Outlasts", 3, (audio, "media"));
     assert_eq!(
         refusals(film),
         [CompileError::SoundOutlastsVideo {
@@ -282,14 +276,8 @@ fn driving_audio_limits_incompatibilities_and_fallback(studio: &mut dyn Studio, 
     // submitting the video Job, and then fails compile on Pass 2.
     let shot = film.create_shot("Uncached outlasts");
     film.turn_to(shot);
-    let of = prompt(film, "Uncached");
     let speech = spoken(film, &LINE.repeat(4));
-    let video = film.add(
-        "text_to_video",
-        [("duration", ParamValue::Rational(Rational::whole(3)))],
-    );
-    film.connect((of, "text"), (video, "prompt"));
-    film.connect((speech, "audio"), (video, "audio"));
+    let video = driven_video(film, "Uncached", 3, (speech, "audio"));
     film.set_output(video);
     film.start(None).unwrap();
     let (outcome, _) = film.finish();
@@ -305,50 +293,17 @@ fn driving_audio_limits_incompatibilities_and_fallback(studio: &mut dyn Studio, 
         }]
     );
 
-    // 5. Incompatible pair (driving audio + Control Map) names both parts.
-    let shot = film.create_shot("Together");
-    film.turn_to(shot);
-    let clip = bundles.join("map.webm");
-    common::sounds::write_video(&clip, "map", &vec![0.0; RATE as usize * 3]);
-    let map_src = source(film, &clip);
-    let edges = film.add("edges", []);
-    film.connect((map_src, "media"), (edges, "media"));
-    let of = prompt(film, "Controlled");
-    let audio = source(film, &short_wav);
-    let video = film.add(
-        "text_to_video",
-        [("duration", ParamValue::Rational(Rational::whole(3)))],
-    );
-    film.connect((of, "text"), (video, "prompt"));
-    film.connect((audio, "media"), (video, "audio"));
-    film.connect((edges, "edges"), (video, "edges"));
-    film.pin(video, DRIVING_AUDIO_ENDPOINT);
-    assert_eq!(
-        refusals(film),
-        [CompileError::LimitUnmet {
-            node: video,
-            endpoint: EndpointId(DRIVING_AUDIO_ENDPOINT.to_owned()),
-            unmet: LimitUnmet::Together {
-                parts: [RequestPart::DrivingAudio, RequestPart::ControlMaps],
-            },
-        }]
-    );
-
-    // 6. Fallback rules out non-driving Endpoints when DRIVING_AUDIO_ENDPOINT
+    // 5. Fallback rules out non-driving Endpoints when DRIVING_AUDIO_ENDPOINT
     // has an outage.
     let shot = film.create_shot("Fallback");
     film.turn_to(shot);
-    let of = prompt(
+    let speech = spoken(film, LINE);
+    let video = driven_video(
         film,
         &format!("A storm {}", fail_marker(FailureKind::Unavailable)),
+        3,
+        (speech, "audio"),
     );
-    let speech = spoken(film, LINE);
-    let video = film.add(
-        "text_to_video",
-        [("duration", ParamValue::Rational(Rational::whole(3)))],
-    );
-    film.connect((of, "text"), (video, "prompt"));
-    film.connect((speech, "audio"), (video, "audio"));
     film.set_output(video);
     film.start(agreeing_to(Vec::new())).unwrap();
     let (outcome, _) = film.finish();
@@ -362,6 +317,6 @@ fn driving_audio_limits_incompatibilities_and_fallback(studio: &mut dyn Studio, 
 }
 
 #[test]
-fn driving_audio_limits_incompatibilities_and_fallback_in_process() {
-    in_process_from_the_cloud(driving_audio_limits_incompatibilities_and_fallback);
+fn driving_audio_limits_and_fallback_in_process() {
+    in_process_from_the_cloud(driving_audio_limits_and_fallback);
 }
