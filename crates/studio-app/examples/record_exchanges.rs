@@ -278,6 +278,7 @@ impl What {
                 seed,
             },
             What::Restyled => JobRequest::ImageToVideo {
+                audio: None,
                 controls: steered(ControlKind::Depth),
                 characters,
                 first_image: inputs[0].media.clone(),
@@ -299,6 +300,7 @@ impl What {
             },
             What::Video | What::Veo | What::Wan | What::KlingFlash | What::WanCharacter => {
                 JobRequest::TextToVideo {
+                    audio: None,
                     controls: Vec::new(),
                     characters,
                     prompt,
@@ -312,6 +314,7 @@ impl What {
             }
             What::Animation | What::WanAnimation | What::Kling | What::Dolly => {
                 JobRequest::ImageToVideo {
+                    audio: None,
                     controls: Vec::new(),
                     characters,
                     first_image: inputs[0].media.clone(),

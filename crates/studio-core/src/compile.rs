@@ -1381,6 +1381,8 @@ impl<'a> Compiler<'a> {
             self.check_lengths(node.id, &mut wishes);
             if capability == Capability::LipSync {
                 self.check_sound(node.id, &heard, wishes.source.duration);
+            } else if wishes.driving_audio {
+                self.check_sound(node.id, &heard, wishes.duration);
             }
             self.check_text(node.id, capability, &inputs);
             if capability == Capability::TextToSpeech {
@@ -1802,6 +1804,10 @@ impl<'a> Compiler<'a> {
                 length: made.and_then(|made| made.duration).filter(|_| !is_still),
             })
         });
+        let driving_audio = matches!(
+            capability,
+            Capability::TextToVideo | Capability::ImageToVideo
+        ) && !heard.is_empty();
         let (source, picture, sound) =
             source_and_sound(capability, &media, self.text(inputs).map(text_length));
         let duration = match params.get(DURATION_PARAM) {
@@ -1826,7 +1832,11 @@ impl<'a> Compiler<'a> {
             duration: duration.filter(|_| !any_duration),
             any_duration,
             rate: (duration.is_some() && !any_duration).then_some(self.project.edit_rate),
-            inputs: media.iter().filter_map(|(port, _)| kind(*port)).collect(),
+            inputs: media
+                .iter()
+                .filter(|(port, _)| !(driving_audio && *port == PortType::Audio))
+                .filter_map(|(port, _)| kind(*port))
+                .collect(),
             sound,
             source,
             camera,
@@ -1840,6 +1850,7 @@ impl<'a> Compiler<'a> {
                 words: insists_on_words(params),
             }),
             instrumental: params.get(INSTRUMENTAL_PARAM) == Some(&ParamValue::Bool(true)),
+            driving_audio,
         }
     }
 
@@ -2150,7 +2161,13 @@ fn source_and_sound(
     let timed = media.iter().filter(|(port, _)| match port {
         PortType::Image => false,
         // It is as long as the video, whatever its sound is.
-        PortType::Audio => !fills_up,
+        PortType::Audio => {
+            !fills_up
+                && !matches!(
+                    capability,
+                    Capability::TextToVideo | Capability::ImageToVideo
+                )
+        }
         _ => true,
     });
     // Unknown as soon as one of them is.
@@ -5925,5 +5942,109 @@ mod tests {
             })
         );
         assert_eq!(asks.0[&sound].feeds, None);
+    }
+
+    #[test]
+    fn driving_audio_routes_to_endpoints_that_take_it_and_leaves_plain_keys_unchanged() {
+        let mut reg = NodeRegistry::default();
+        for existing in registry().descriptors() {
+            let mut desc = existing.clone();
+            if desc.id.0 == "text_to_video" {
+                desc.inputs
+                    .push(PortDecl::optional("audio", PortType::Audio));
+            }
+            reg.register(desc, std::sync::Arc::new(crate::run::tests::NoOp))
+                .unwrap();
+        }
+
+        let make_plain = || {
+            let mut g = Graph::default();
+            let p = g.add("prompt");
+            let v = g.add("text_to_video");
+            g.connect(p, "text", v, "prompt");
+            g
+        };
+
+        let plain_ep = endpoint("plain", &[T2V]);
+        let mut driven_ep = endpoint("driven", &[T2V]);
+        driven_ep.limits.driving_audio = crate::DrivingAudio::Needed;
+        driven_ep.limits.sound = Durations::Between {
+            min: Rational::whole(2),
+            max: Rational::whole(8),
+            step: None,
+        };
+        let endpoints = [plain_ep.clone(), driven_ep];
+
+        let before = compile_with(make_plain(), &[plain_ep]).unwrap();
+        let with_both = compile(
+            &project(make_plain()),
+            SHOT,
+            Revision(1),
+            &reg,
+            &endpoints,
+            &circumstances(),
+        )
+        .unwrap();
+        assert_eq!(with_both.nodes[1].endpoint.as_ref().unwrap().id.0, "plain");
+        assert_eq!(
+            with_both.nodes[1].key, before.nodes[1].key,
+            "unconnected optional audio leaves the cache key unchanged"
+        );
+
+        let mut driven_graph = Graph::default();
+        let p = driven_graph.add("prompt");
+        let s = driven_graph.add("source");
+        let v = driven_graph.add("text_to_video");
+        driven_graph.connect(p, "text", v, "prompt");
+        driven_graph.connect(s, "media", v, "audio");
+        let mut proj = project(driven_graph);
+        let asset = AssetId(1);
+        proj.assets.push(crate::Asset {
+            id: asset,
+            name: "line.wav".to_owned(),
+            blob: BlobHash::of(b"line"),
+            spec: MediaSpec::Audio(AudioSpec {
+                duration: Rational::whole(3),
+                sample_rate: 48_000,
+                channels: 1,
+                codec: "pcm_s16le".to_owned(),
+            }),
+            user_media: false,
+        });
+        proj.storyboard
+            .shot_mut(SHOT_ID)
+            .unwrap()
+            .graph
+            .nodes
+            .iter_mut()
+            .find(|n| n.id == s)
+            .unwrap()
+            .params
+            .insert("asset".to_owned(), ParamValue::Asset(asset));
+        let dag = compile(&proj, SHOT, Revision(1), &reg, &endpoints, &circumstances()).unwrap();
+        assert_eq!(dag.nodes[2].endpoint.as_ref().unwrap().id.0, "driven");
+
+        proj.assets[0].spec = MediaSpec::Audio(AudioSpec {
+            duration: Rational::whole(5),
+            sample_rate: 48_000,
+            channels: 1,
+            codec: "pcm_s16le".to_owned(),
+        });
+        let errs = errors(compile(
+            &proj,
+            SHOT,
+            Revision(1),
+            &reg,
+            &endpoints,
+            &circumstances(),
+        ));
+        assert_eq!(
+            errs,
+            [CompileError::SoundOutlastsVideo {
+                node: v,
+                sound: Rational::whole(5),
+                video: Rational::whole(4),
+            }]
+        );
     }
 }

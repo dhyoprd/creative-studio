@@ -35,6 +35,7 @@ pub fn write(file: &Path, layout: SoundLayout, samples: &[f32]) {
 /// test Provider makes of `prompt`, with `samples` of one channel as its sound.
 pub fn write_video(file: &Path, prompt: &str, samples: &[f32]) {
     let frames = Frames::new(&JobRequest::TextToVideo {
+        audio: None,
         prompt: prompt.to_owned(),
         duration: Rational::whole(1),
         frame_size: Format::new(128, 96).unwrap(),

@@ -57,6 +57,9 @@ pub enum JobRequest {
         /// What steers the layout, at most one map of each kind.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         controls: Vec<ControlMap>,
+        /// Sound that drives the video from the start, as long as `duration`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        audio: Option<MediaRef>,
         seed: u64,
     },
     /// A still from a text prompt.
@@ -97,6 +100,9 @@ pub enum JobRequest {
         /// What steers the layout, at most one map of each kind.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         controls: Vec<ControlMap>,
+        /// Sound that drives the video from the start, as long as `duration`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        audio: Option<MediaRef>,
         seed: u64,
     },
     /// A sound effect from a text prompt.
@@ -293,16 +299,27 @@ impl JobRequest {
         }
     }
 
+    /// The driving sound on a video-making request, if any.
+    pub fn driving_audio(&self) -> Option<&MediaRef> {
+        match self {
+            JobRequest::TextToVideo { audio, .. } | JobRequest::ImageToVideo { audio, .. } => {
+                audio.as_ref()
+            }
+            _ => None,
+        }
+    }
+
     /// The media this request works from, by reference. The Job layer puts
     /// each in the Job's [`JobWorkspace`] as a [`JobInput`], in this order: a
-    /// first image, then the images of each Character, and then the Control
-    /// Maps. A picture comes before its sound. Speech and cloning work from the
-    /// sounds of their Voice.
+    /// first image, then the images of each Character, then the Control Maps,
+    /// and then any driving sound. A picture comes before its sound. Speech and
+    /// cloning work from the sounds of their Voice.
     pub fn inputs(&self) -> Vec<&MediaRef> {
         let first = match self {
             JobRequest::ImageToVideo { first_image, .. } => Some(first_image),
             _ => None,
         };
+        let audio = self.driving_audio();
         match self {
             JobRequest::TextToSoundEffect { .. } | JobRequest::TextToMusic { .. } => Vec::new(),
             JobRequest::VideoToAudio { video, .. } => vec![video],
@@ -319,7 +336,12 @@ impl JobRequest {
                 let shown = self.characters().iter();
                 let shown = shown.flat_map(|character| &character.images);
                 let maps = self.controls().iter().map(|control| &control.media);
-                first.into_iter().chain(shown).chain(maps).collect()
+                first
+                    .into_iter()
+                    .chain(shown)
+                    .chain(maps)
+                    .chain(audio)
+                    .collect()
             }
             JobRequest::DepthEstimation { media }
             | JobRequest::FaceDetection { media }
@@ -656,6 +678,7 @@ mod tests {
     #[test]
     fn a_text_to_video_request_carries_its_frame_size_and_rate() {
         let request = JobRequest::TextToVideo {
+            audio: None,
             controls: Vec::new(),
             characters: Vec::new(),
             prompt: "A lighthouse at dusk".into(),
@@ -755,6 +778,7 @@ mod tests {
             }),
         };
         let request = JobRequest::ImageToVideo {
+            audio: None,
             controls: Vec::new(),
             characters: Vec::new(),
             first_image: still.clone(),
@@ -873,5 +897,41 @@ mod tests {
         assert_eq!(read, handle);
         assert_eq!(read.state(), Some(("queue/7".to_owned(), 3_u32)));
         assert_eq!(read.state::<u32>(), None, "another Provider's state");
+    }
+
+    #[test]
+    fn video_requests_leave_out_audio_when_absent_and_list_it_when_present() {
+        let sound = MediaRef {
+            blob: BlobHash::of(b"line"),
+            spec: MediaSpec::Audio(crate::AudioSpec {
+                duration: Rational::whole(4),
+                sample_rate: 48_000,
+                channels: 1,
+                codec: "pcm_s16le".to_owned(),
+            }),
+        };
+        let mut request = JobRequest::TextToVideo {
+            prompt: "Mara speaks".to_owned(),
+            duration: Rational::whole(4),
+            frame_size: Format::new(128, 96).unwrap(),
+            resolution: None,
+            rate: EditRate::new(24, 1).unwrap(),
+            camera: None,
+            characters: Vec::new(),
+            controls: Vec::new(),
+            audio: None,
+            seed: 7,
+        };
+        let without = serde_json::to_value(&request).unwrap();
+        assert!(without.get("audio").is_none());
+        assert!(request.inputs().is_empty());
+
+        if let JobRequest::TextToVideo { audio, .. } = &mut request {
+            *audio = Some(sound.clone());
+        }
+        assert_eq!(request.inputs(), [&sound]);
+        let with = serde_json::to_value(&request).unwrap();
+        assert!(with.get("audio").is_some());
+        assert_eq!(serde_json::from_value::<JobRequest>(with).unwrap(), request);
     }
 }

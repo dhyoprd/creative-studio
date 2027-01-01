@@ -1562,6 +1562,7 @@ mod tests {
 
     fn video(seconds: Rational, size: (u32, u32), short_side: u32) -> JobRequest {
         JobRequest::TextToVideo {
+            audio: None,
             controls: Vec::new(),
             characters: Vec::new(),
             prompt: "A lighthouse at dusk".to_owned(),
@@ -1590,6 +1591,7 @@ mod tests {
             unreachable!("{video:?}");
         };
         JobRequest::ImageToVideo {
+            audio: None,
             controls: Vec::new(),
             characters: Vec::new(),
             first_image: MediaRef {
@@ -2016,6 +2018,7 @@ mod tests {
     #[test]
     fn what_a_model_cannot_make_is_refused_before_it_is_sent() {
         let video = JobRequest::TextToVideo {
+            audio: None,
             controls: Vec::new(),
             characters: Vec::new(),
             prompt: "A lighthouse at dusk".to_owned(),

@@ -81,7 +81,24 @@ impl InputStamp {
         InputStamp::of(&BlobHash::of(&written(&(picture, audio))))
     }
 
-    /// The stamp of what `request` works from, if that is any picture.
+    /// The stamp of frames driven by `audio`, along with any `first_image`,
+    /// `characters` and `maps`.
+    pub fn driven(
+        first_image: Option<&BlobHash>,
+        characters: &[(&str, &[BlobHash])],
+        maps: &[(ControlKind, Option<Millionths>, BlobHash)],
+        audio: &BlobHash,
+    ) -> InputStamp {
+        InputStamp::of(&BlobHash::of(&written(&(
+            first_image,
+            characters,
+            maps,
+            audio,
+        ))))
+    }
+
+    /// The stamp of what `request` works from, if that is any picture or
+    /// driving sound.
     fn of_request(request: &JobRequest) -> Option<InputStamp> {
         let first_image = match request {
             JobRequest::ImageToVideo { first_image, .. } => Some(&first_image.blob),
@@ -93,7 +110,8 @@ impl InputStamp {
             }
             _ => None,
         };
-        if request.characters().is_empty() && request.controls().is_empty() {
+        let audio = request.driving_audio().map(|audio| &audio.blob);
+        if request.characters().is_empty() && request.controls().is_empty() && audio.is_none() {
             return first_image.map(InputStamp::of);
         }
         let images = request.characters().iter().map(|character| {
@@ -109,7 +127,10 @@ impl InputStamp {
         let maps: Vec<_> = maps
             .map(|map| (map.kind, map.strength, map.media.blob))
             .collect();
-        Some(InputStamp::given(first_image, &characters, &maps))
+        Some(match audio {
+            Some(audio) => InputStamp::driven(first_image, &characters, &maps, audio),
+            None => InputStamp::given(first_image, &characters, &maps),
+        })
     }
 
     /// The 64 bits it is drawn from.
@@ -654,6 +675,9 @@ fn content_hash(request: &JobRequest) -> u64 {
     if !request.controls().is_empty() {
         eat(&written(&request.controls()));
     }
+    if let Some(audio) = request.driving_audio() {
+        eat(&written(&audio.blob));
+    }
     let (prompt, time, size, resolution, seed, camera) = match request {
         JobRequest::LipSync { video, audio, seed } => {
             eat(&written(&(video.blob, audio.blob, seed)));
@@ -761,6 +785,7 @@ mod tests {
 
     fn request() -> JobRequest {
         JobRequest::TextToVideo {
+            audio: None,
             controls: Vec::new(),
             characters: Vec::new(),
             prompt: "A lighthouse at dusk".into(),
@@ -803,6 +828,7 @@ mod tests {
             unreachable!("it asks for a video")
         };
         let generated = Frames::new(&JobRequest::TextToVideo {
+            audio: None,
             controls: Vec::new(),
             characters: Vec::new(),
             prompt,
@@ -838,6 +864,7 @@ mod tests {
         };
         let variants = [
             JobRequest::TextToVideo {
+                audio: None,
                 controls: Vec::new(),
                 characters: Vec::new(),
                 prompt: "A lighthouse at dawn".into(),
@@ -849,6 +876,7 @@ mod tests {
                 seed,
             },
             JobRequest::TextToVideo {
+                audio: None,
                 controls: Vec::new(),
                 characters: Vec::new(),
                 prompt: prompt.clone(),
@@ -860,6 +888,7 @@ mod tests {
                 seed,
             },
             JobRequest::TextToVideo {
+                audio: None,
                 controls: Vec::new(),
                 characters: Vec::new(),
                 prompt: prompt.clone(),
@@ -871,6 +900,7 @@ mod tests {
                 seed,
             },
             JobRequest::TextToVideo {
+                audio: None,
                 controls: Vec::new(),
                 characters: Vec::new(),
                 prompt: prompt.clone(),
@@ -882,6 +912,7 @@ mod tests {
                 seed,
             },
             JobRequest::TextToVideo {
+                audio: None,
                 controls: Vec::new(),
                 characters: Vec::new(),
                 prompt: prompt.clone(),
@@ -893,6 +924,7 @@ mod tests {
                 seed: seed + 1,
             },
             JobRequest::TextToVideo {
+                audio: None,
                 controls: Vec::new(),
                 characters: Vec::new(),
                 prompt: prompt.clone(),
@@ -976,6 +1008,7 @@ mod tests {
             unreachable!("it asks for a video")
         };
         let tiny = JobRequest::TextToVideo {
+            audio: None,
             controls: Vec::new(),
             characters: Vec::new(),
             prompt: prompt.clone(),
@@ -987,6 +1020,7 @@ mod tests {
             seed,
         };
         let instant = JobRequest::TextToVideo {
+            audio: None,
             controls: Vec::new(),
             characters: Vec::new(),
             prompt,
@@ -1019,6 +1053,7 @@ mod tests {
     /// A request to animate the image whose bytes are `image`.
     fn animate(image: &[u8]) -> JobRequest {
         JobRequest::ImageToVideo {
+            audio: None,
             controls: Vec::new(),
             characters: Vec::new(),
             first_image: MediaRef {

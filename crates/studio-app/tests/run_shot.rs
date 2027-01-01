@@ -314,6 +314,7 @@ fn provider_output() -> Vec<u8> {
     let provider = TestProvider::new(TestProviderConfig::default());
     let endpoint = provider.endpoints().remove(0);
     let request = JobRequest::TextToVideo {
+        audio: None,
         controls: Vec::new(),
         characters: Vec::new(),
         prompt: "A lighthouse at dusk".to_owned(),

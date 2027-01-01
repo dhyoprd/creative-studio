@@ -51,14 +51,14 @@ use std::time::{Duration, Instant};
 
 use studio_core::{
     Aspect, BlobHash, CameraForm, CancelOutcome, CancelSignal, Capability, CharacterLimits,
-    ControlKind, ControlLimits, Date, Durations, EndpointDescriptor, Extent, FailureKind,
-    FrameRequest, JobFailure, JobHandle, JobId, JobInput, JobOutput, JobPhase, JobRequest,
-    JobStatus, JobWorkspace, KeyReader, Limits, MediaError, MediaKind, MediaReader, MediaRef,
-    MediaSink, Millionths, ModelId, MoveDirection, OutputRights, PictureLimits, PixelFormat, Price,
-    PriceUnit, Provider, ProviderError, ProviderFuture, ProviderId, Rational, RequestPart,
-    Resolution, ResolutionPrice, SamePerson, ShapeRange, SideRange, Similarity, SoundFormat,
-    SpeechLimits, StrengthRange, UsageTerms, Usd, Value, VideoCodec, VideoEncoding, VoiceCloner,
-    VoiceSet, VoiceSource,
+    ControlKind, ControlLimits, Date, DrivingAudio, Durations, EndpointDescriptor, Extent,
+    FailureKind, FrameRequest, JobFailure, JobHandle, JobId, JobInput, JobOutput, JobPhase,
+    JobRequest, JobStatus, JobWorkspace, KeyReader, Limits, MediaError, MediaKind, MediaReader,
+    MediaRef, MediaSink, Millionths, ModelId, MoveDirection, OutputRights, PictureLimits,
+    PixelFormat, Price, PriceUnit, Provider, ProviderError, ProviderFuture, ProviderId, Rational,
+    RequestPart, Resolution, ResolutionPrice, SamePerson, ShapeRange, SideRange, Similarity,
+    SoundFormat, SpeechLimits, StrengthRange, UsageTerms, Usd, Value, VideoCodec, VideoEncoding,
+    VoiceCloner, VoiceSet, VoiceSource,
 };
 
 pub use clones::{ACCOUNT_PERMISSION, BLIND_KEY, UNREACHABLE_KEY, UNVERIFIED_KEY, account_of_key};
@@ -164,6 +164,14 @@ pub const LONGEST_TALKING: i64 = 4;
 /// As width to height: 2:5 and 5:2.
 pub const TALKING_SHAPES: [(u32, u32); 2] = [(2, 5), (5, 2)];
 pub const TALKING_SIDES: [u32; 2] = [MIN_SIDE, 2048];
+/// An Endpoint for `Capability::TextToVideo` and `Capability::ImageToVideo`
+/// that works only from driving audio of [`SHORTEST_DRIVING`] to
+/// [`LONGEST_DRIVING`] seconds, for five cents a second. It follows a Camera
+/// Path and takes up to two Characters, and takes no Control Maps beside
+/// driving audio.
+pub const DRIVING_AUDIO_ENDPOINT: &str = "test/driving-audio";
+pub const SHORTEST_DRIVING: i64 = 2;
+pub const LONGEST_DRIVING: i64 = 8;
 /// An Endpoint that speaks by up to [`SPEECH_REFERENCES`] sounds of a Voice,
 /// for `Capability::TextToSpeech`.
 pub const SPEECH_ENDPOINT: &str = "test/text-to-speech";
@@ -463,6 +471,19 @@ impl TestProvider {
                 reason: format!("{} does not offer {}", ours.id, request.capability()),
             });
         }
+        match (request.driving_audio().is_some(), ours.limits.driving_audio) {
+            (true, DrivingAudio::None) => {
+                return Err(ProviderError::Unsupported {
+                    reason: format!("{} takes no driving audio", ours.id),
+                });
+            }
+            (false, DrivingAudio::Needed) => {
+                return Err(ProviderError::Unsupported {
+                    reason: format!("{} makes nothing without driving audio", ours.id),
+                });
+            }
+            _ => {}
+        }
         let (request, named) = &as_taken(&ours, request);
         match request.capability() {
             _ if makes_sound(request) => {
@@ -472,11 +493,10 @@ impl TestProvider {
             }
             Capability::VoiceClone => can_clone(&ours, request)?,
             _ if analyses(request) => {}
-            Capability::LipSync => {
+            _ => {
                 is_as_long_as_its_video(request)?;
                 drop(Frames::new(request)?);
             }
-            _ => drop(Frames::new(request)?),
         }
         let script = script(prompt(request), &endpoint.id.0);
         if let Some(refused) = scripted(&script, refuse_marker) {
@@ -760,20 +780,31 @@ fn can_clone(endpoint: &EndpointDescriptor, request: &JobRequest) -> Result<(), 
         })
 }
 
-/// Whether the sound that lips are to move to is as long as their video, to a
-/// hundredth of a second.
+/// Whether the sound that lips or a video are driven by is as long as its
+/// video, to a hundredth of a second.
 fn is_as_long_as_its_video(request: &JobRequest) -> Result<(), ProviderError> {
-    let JobRequest::LipSync { video, audio, .. } = request else {
-        return Ok(());
+    let (video_length, audio) = match request {
+        JobRequest::LipSync { video, audio, .. } => (Extent::of(&video.spec).duration, audio),
+        JobRequest::TextToVideo {
+            duration,
+            audio: Some(audio),
+            ..
+        }
+        | JobRequest::ImageToVideo {
+            duration,
+            audio: Some(audio),
+            ..
+        } => (Some(*duration), audio),
+        _ => return Ok(()),
     };
-    let (video, sound) = (Extent::of(&video.spec), Extent::of(&audio.spec));
+    let sound = Extent::of(&audio.spec);
     let near = |one: Rational, other: Rational| {
         let end = Rational::new(1, 100)
             .ok()
             .and_then(|hair| one.checked_add(hair));
         end.is_some_and(|end| end >= other)
     };
-    let lengths = video.duration.zip(sound.duration);
+    let lengths = video_length.zip(sound.duration);
     if lengths.is_some_and(|(video, sound)| near(video, sound) && near(sound, video)) {
         return Ok(());
     }
@@ -959,9 +990,9 @@ fn copy_sound(
 /// The sound that is heard in what `request` makes, if it is sent one for that. A
 /// Job that was picked up again has it no more.
 fn sound_within<'a>(request: &JobRequest, workspace: &'a JobWorkspace) -> Option<&'a JobInput> {
-    let (JobRequest::LipSync { audio, .. } | JobRequest::TalkingVideo { audio, .. }) = request
-    else {
-        return None;
+    let audio = match request {
+        JobRequest::LipSync { audio, .. } | JobRequest::TalkingVideo { audio, .. } => audio,
+        _ => request.driving_audio()?,
     };
     let mut inputs = workspace.inputs.iter();
     inputs.find(|input| input.media == *audio)
@@ -1168,8 +1199,9 @@ fn music_and_foley() -> [EndpointDescriptor; 2] {
     ]
 }
 
-/// The Endpoints that sync lips, and that have a still talk.
-fn moving_lips() -> [EndpointDescriptor; 2] {
+/// The Endpoints that sync lips, have a still talk, or generate video driven
+/// by sound.
+fn moving_lips() -> [EndpointDescriptor; 3] {
     let between = |min, max| Durations::Between {
         min: Rational::whole(min),
         max: Rational::whole(max),
@@ -1215,6 +1247,30 @@ fn moving_lips() -> [EndpointDescriptor; 2] {
                 ..Limits::default()
             },
         ),
+        EndpointDescriptor {
+            capabilities: vec![Capability::TextToVideo, Capability::ImageToVideo],
+            ..limited(
+                DRIVING_AUDIO_ENDPOINT,
+                Capability::TextToVideo,
+                5,
+                Limits {
+                    driving_audio: DrivingAudio::Needed,
+                    sound: between(SHORTEST_DRIVING, LONGEST_DRIVING),
+                    camera: CameraForm::Path { lens: true },
+                    characters: CharacterLimits {
+                        most: 2,
+                        images_each: 3,
+                        images: 4,
+                        fewest_each: 1,
+                        least_side: 0,
+                        longest: None,
+                        needed: false,
+                    },
+                    refuses: vec![[RequestPart::DrivingAudio, RequestPart::ControlMaps]],
+                    ..Limits::default()
+                },
+            )
+        },
     ]
 }
 

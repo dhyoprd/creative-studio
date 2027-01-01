@@ -30,9 +30,9 @@ use studio_media::{Decoding, Reader};
 use studio_ml::loopback::{Fault, Loopback, Recording};
 use studio_ml::test_provider::{
     ALIGNMENT_ENDPOINT, CAMERA_MOVES_ENDPOINT, CAMERA_PATH_ENDPOINT, CHARACTER_VIEWS_ENDPOINT,
-    CHARACTERS_ENDPOINT, CONTROL_MAPS_ENDPOINT, CameraStamp, InputStamp, LAYOUT_ENDPOINT,
-    LIP_SYNC_ENDPOINT, SPEECH_ENDPOINT, VOICE_CLONE_ENDPOINT, VOICES_ENDPOINT, read_camera_stamp,
-    read_input_stamp,
+    CHARACTERS_ENDPOINT, CONTROL_MAPS_ENDPOINT, CameraStamp, DRIVING_AUDIO_ENDPOINT, InputStamp,
+    LAYOUT_ENDPOINT, LIP_SYNC_ENDPOINT, SPEECH_ENDPOINT, VOICE_CLONE_ENDPOINT, VOICES_ENDPOINT,
+    read_camera_stamp, read_input_stamp,
 };
 use studio_ml::weights::fixtures;
 
@@ -906,6 +906,7 @@ macro_rules! control_suite {
 
 fn text_to_video(prompt: &str, seed: u64) -> JobRequest {
     JobRequest::TextToVideo {
+        audio: None,
         controls: Vec::new(),
         characters: Vec::new(),
         prompt: prompt.to_owned(),
@@ -931,6 +932,7 @@ fn text_to_image(prompt: &str, seed: u64) -> JobRequest {
 
 fn image_to_video(first_image: &str, prompt: &str, seed: u64) -> JobRequest {
     JobRequest::ImageToVideo {
+        audio: None,
         controls: Vec::new(),
         characters: Vec::new(),
         first_image: media(&fixture(first_image)),
@@ -1172,6 +1174,7 @@ fn from_text_alone(request: JobRequest) -> JobRequest {
         panic!("{request:?} has no first image");
     };
     JobRequest::TextToVideo {
+        audio: None,
         prompt,
         duration,
         frame_size,
@@ -1626,6 +1629,67 @@ fn syncing_lips() -> Subject {
         .into(),
         failing: vec![(
             lips("harbour.webm", "short.wav", 7),
+            Some(FailureKind::InvalidRequest),
+        )],
+        kept: Some(dir),
+        ..by_id
+    }
+}
+
+/// The test Provider making videos driven by sound.
+fn driving_audio(from_image: bool) -> Subject {
+    let dir = tempfile::tempdir().unwrap();
+    let sound = |name: &str, secs: i64, level: f32| {
+        let path = dir.path().join(name);
+        let samples = vec![level; common::sounds::RATE as usize * secs as usize];
+        common::sounds::write(&path, studio_core::SoundLayout::Mono, &samples);
+        path
+    };
+    let line = sound("line.wav", 2, 0.25);
+    let other = sound("other.wav", 2, 0.45);
+    let short = sound("short.wav", 1, 0.25);
+    let build = |prompt: &str, audio: &Path, seed: u64| {
+        let mut req = if from_image {
+            image_to_video("quadrants.png", prompt, seed)
+        } else {
+            text_to_video(prompt, seed)
+        };
+        match &mut req {
+            JobRequest::TextToVideo {
+                duration,
+                audio: slot,
+                ..
+            }
+            | JobRequest::ImageToVideo {
+                duration,
+                audio: slot,
+                ..
+            } => {
+                *duration = Rational::whole(2);
+                *slot = Some(media(audio));
+            }
+            _ => unreachable!(),
+        }
+        req
+    };
+    let by_id = test_provider(false, text_to_video);
+    let request = build("A lighthouse at dusk", &line, 7);
+    let mut files = vec![line.clone(), other.clone(), short.clone()];
+    if from_image {
+        files.push(fixture("quadrants.png"));
+    }
+    Subject {
+        endpoint: common::local::endpoint(&*by_id.provider, DRIVING_AUDIO_ENDPOINT),
+        request: request.clone(),
+        cancelled: request,
+        others: vec![
+            build("A lighthouse at dusk", &line, 8),
+            build("A lighthouse at dawn", &line, 7),
+            build("A lighthouse at dusk", &other, 7),
+        ],
+        files,
+        failing: vec![(
+            build("A lighthouse at dusk", &short, 7),
             Some(FailureKind::InvalidRequest),
         )],
         kept: Some(dir),
@@ -2118,4 +2182,17 @@ contract_suite!(fal_restyling_from_text, fal_restyling(true));
 input_suite!(fal_given_a_moving_map, fal_restyling(true));
 contract_suite!(fal_mapping_a_video, fal_mapping());
 input_suite!(fal_given_a_video, fal_mapping());
+contract_suite!(
+    the_test_provider_making_video_driven_by_sound,
+    driving_audio(false)
+);
+input_suite!(the_test_provider_given_driving_sound, driving_audio(false));
+contract_suite!(
+    the_test_provider_animating_driven_by_sound,
+    driving_audio(true)
+);
+input_suite!(
+    the_test_provider_given_image_and_driving_sound,
+    driving_audio(true)
+);
 contract_suite!(elevenlabs_making_sounds, elevenlabs_sounds());
