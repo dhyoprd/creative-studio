@@ -5,51 +5,60 @@ use std::io::{self, Read};
 use std::path::Path;
 
 use studio_core::{
-    BoundingBox, Correction, MediaError, MediaSpec, MeshSpec, Millionths, ThreeDFound, ThreeDReader,
+    BoundingBox, MediaError, MediaSpec, MeshSpec, Millionths, SplatSpec, ThreeDReader,
 };
-use studio_render::Gltf;
+use studio_render::ThreeD;
 
 /// The [`ThreeDReader`] over `studio-render`'s decoder.
 #[derive(Debug, Default)]
 pub struct Reader;
 
 impl ThreeDReader for Reader {
-    fn inspect(&self, file: &Path) -> Result<Option<ThreeDFound>, MediaError> {
-        let Some(gltf) = Gltf::open(file)? else {
-            return match foreign(&head(file)?) {
-                Some(format) => Err(MediaError::Unsupported {
-                    reason: format!("it is {format}, and 3D media is read from .glb and .gltf"),
-                }),
-                None => Ok(None),
-            };
+    fn inspect(&self, file: &Path) -> Result<Option<MediaSpec>, MediaError> {
+        let spec = match ThreeD::read(file)? {
+            Some(ThreeD::Mesh(mesh)) => MediaSpec::Mesh(MeshSpec {
+                triangles: mesh.triangles(),
+                materials: mesh.materials() as u32,
+                bounds: exact(mesh.bounds())?,
+                animated: mesh.animated,
+            }),
+            Some(ThreeD::Splat(splat)) => MediaSpec::Splat(SplatSpec {
+                gaussians: splat.gaussians.len() as u64,
+                degree: splat.degree,
+                bounds: exact(splat.bounds())?,
+                upright: splat.upright,
+            }),
+            None => {
+                return match foreign(&head(file)?) {
+                    Some(format) => Err(MediaError::Unsupported {
+                        reason: format!(
+                            "it is {format}, and 3D media is read from .glb, .gltf, .ply and .spz"
+                        ),
+                    }),
+                    None => Ok(None),
+                };
+            }
         };
-        let mesh = gltf.mesh()?;
-        let nothing = || MediaError::Unsupported {
-            reason: "there is nothing in it".to_owned(),
-        };
-        let [from, to] = mesh.bounds().ok_or_else(nothing)?;
-        let exact = |corner: [f32; 3]| {
-            corner.map(|metres| Millionths::new(metres.into()).unwrap_or(Millionths::MAX))
-        };
-        let spec = MeshSpec {
-            triangles: mesh.triangles(),
-            materials: mesh.materials() as u32,
-            bounds: BoundingBox {
-                from: exact(from),
-                to: exact(to),
-            },
-            animated: mesh.animated,
-        };
-        Ok(Some(ThreeDFound {
-            spec: MediaSpec::Mesh(spec),
-            // A glTF is upright and in metres.
-            correction: Correction::NONE,
-        }))
+        Ok(Some(spec))
     }
 
     fn packed(&self, file: &Path) -> Result<Option<Vec<u8>>, MediaError> {
-        Gltf::packed(file)
+        ThreeD::packed(file)
     }
+}
+
+/// What is exactly as large as `corners` are apart.
+fn exact(corners: Option<[[f32; 3]; 2]>) -> Result<BoundingBox, MediaError> {
+    let [from, to] = corners.ok_or_else(|| MediaError::Unsupported {
+        reason: "there is nothing in it".to_owned(),
+    })?;
+    let exact = |corner: [f32; 3]| {
+        corner.map(|metres| Millionths::new(metres.into()).unwrap_or(Millionths::MAX))
+    };
+    Ok(BoundingBox {
+        from: exact(from),
+        to: exact(to),
+    })
 }
 
 /// How much of a file says of what other format it is.

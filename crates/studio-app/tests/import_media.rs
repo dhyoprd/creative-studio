@@ -151,6 +151,41 @@ fn importing_a_mesh_creates_an_asset_with_its_facts() {
     assert_eq!(assets(&root, project), [chair]);
 }
 
+/// Its format says how it is turned, and a glTF's that it isn't.
+#[test]
+fn importing_a_splat_sets_it_upright() {
+    let root = TestRoot::new();
+    let (project, bundle, _) = root.create("Pilot", "");
+    for name in ["splat.ply", "splat.spz", "splat.glb"] {
+        import(&root, project, &in_three_d(name)).unwrap();
+    }
+
+    let splats = assets(&root, project);
+
+    for splat in &splats {
+        let MediaSpec::Splat(spec) = &splat.spec else {
+            panic!("expected a splat, got {:?}", splat.spec);
+        };
+        assert_eq!((spec.gaussians, spec.degree), (5, 3));
+        assert_eq!(splat.correction, spec.upright);
+        // The same one in each, which is 2 m high and stands on the ground.
+        let bounds = spec.bounds.corrected(&splat.correction);
+        assert_eq!(bounds.from[1], Millionths::ZERO, "{}", splat.name);
+        assert_eq!(
+            bounds.to,
+            [0.5, 2.0, 3.0].map(|side| Millionths::new(side).unwrap())
+        );
+    }
+    let is_turned = |splat: &Asset| splat.correction != Correction::NONE;
+    let turned: Vec<bool> = splats.iter().map(is_turned).collect();
+    assert_eq!(turned, [true, true, false]);
+
+    // They are read back as they were.
+    root.send(Command::CloseProject { project }).unwrap();
+    let (project, _) = root.open(&bundle).unwrap();
+    assert_eq!(assets(&root, project), splats);
+}
+
 #[test]
 fn a_gltf_and_its_parts_become_one_blob() {
     let root = TestRoot::new();

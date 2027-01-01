@@ -68,27 +68,25 @@ impl Mesh {
     /// nothing.
     pub fn bounds(&self) -> Option<[[f32; 3]; 2]> {
         let vertices = self.surfaces.iter().flat_map(|surface| &surface.vertices);
-        let positions = vertices.map(|vertex| [vertex.position; 2]);
-        positions.reduce(|[from, to], [position, _]| {
-            [
-                [0, 1, 2].map(|i| from[i].min(position[i])),
-                [0, 1, 2].map(|i| to[i].max(position[i])),
-            ]
-        })
+        super::bounds(vertices.map(|vertex| vertex.position))
     }
 
-    pub(super) fn read(document: &Document<'_>) -> Result<Mesh, MediaError> {
-        let places = places(document)?;
+    /// What `nodes` show of `document`. `places` say where each node is.
+    pub(super) fn read(
+        document: &Document<'_>,
+        nodes: &[Node<'_>],
+        places: &[Matrix],
+    ) -> Result<Mesh, MediaError> {
         let mut reading = Reading {
             document,
-            places: &places,
+            places,
             points: BTreeMap::new(),
             vertices: 0,
             triangles: 0,
         };
         let mut surfaces = Vec::new();
         let mut parts = 0;
-        for node in drawn(document) {
+        for node in nodes {
             let Some(mesh) = node.mesh() else {
                 continue;
             };
@@ -97,7 +95,7 @@ impl Mesh {
             for primitive in mesh.primitives() {
                 parts += 1;
                 within(parts, MAX_SURFACES, "parts")?;
-                surfaces.extend(reading.surface(&primitive, &node, joints.as_deref())?);
+                surfaces.extend(reading.surface(&primitive, node, joints.as_deref())?);
             }
         }
         if surfaces.is_empty() {
@@ -108,59 +106,6 @@ impl Mesh {
             animated: document.animated,
         })
     }
-}
-
-/// Where each node is, by its index.
-fn places(document: &Document<'_>) -> Result<Vec<Matrix>, MediaError> {
-    let nodes: Vec<Node<'_>> = document.gltf.nodes().collect();
-    let mut parents = vec![None; nodes.len()];
-    for node in &nodes {
-        for child in node.children() {
-            if parents[child.index()].replace(node.index()).is_some() {
-                let twice = child.index();
-                return Err(damaged(format!("node {twice} is inside two others")));
-            }
-        }
-    }
-    let own = |node: &Node<'_>| {
-        node.transform()
-            .matrix()
-            .map(|column| column.map(f64::from))
-    };
-    let mut places = vec![None; nodes.len()];
-    let mut next: Vec<usize> = (0..nodes.len()).filter(|i| parents[*i].is_none()).collect();
-    while let Some(index) = next.pop() {
-        let parent = parents[index].and_then(|parent: usize| places[parent]);
-        let place = match parent {
-            Some(parent) => after(&parent, &own(&nodes[index])),
-            None => own(&nodes[index]),
-        };
-        places[index] = Some(place);
-        next.extend(nodes[index].children().map(|child| child.index()));
-    }
-    let places: Option<Vec<Matrix>> = places.into_iter().collect();
-    places.ok_or_else(|| damaged("its nodes are inside one another in a circle"))
-}
-
-/// The nodes that are shown, each once: those of the scene that it opens with,
-/// or of its first, or all of them if it has none.
-fn drawn<'a>(document: &'a Document<'_>) -> Vec<Node<'a>> {
-    let gltf = &document.gltf;
-    let scene = gltf.default_scene().or_else(|| gltf.scenes().next());
-    let Some(scene) = scene else {
-        return gltf.nodes().collect();
-    };
-    let mut seen = BTreeSet::new();
-    let mut drawn = Vec::new();
-    let mut next: Vec<Node<'a>> = scene.nodes().collect();
-    next.reverse();
-    while let Some(node) = next.pop() {
-        if seen.insert(node.index()) {
-            next.extend(node.children());
-            drawn.push(node);
-        }
-    }
-    drawn
 }
 
 /// What one or more primitives take their vertices from.

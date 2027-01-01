@@ -66,6 +66,19 @@ impl MediaSpec {
         }
     }
 
+    /// What makes it upright, by what its format says of its axes. The user may
+    /// know better.
+    pub(crate) fn upright(&self) -> Correction {
+        match self {
+            MediaSpec::Splat(splat) => splat.upright,
+            // A glTF is upright, and nothing else has a way up.
+            MediaSpec::Mesh(_)
+            | MediaSpec::Video(_)
+            | MediaSpec::Image(_)
+            | MediaSpec::Audio(_) => Correction::NONE,
+        }
+    }
+
     /// The sound it is known to have: its own if it is audio, or a video's.
     pub fn sound(&self) -> Option<&AudioSpec> {
         match self {
@@ -209,6 +222,17 @@ pub struct SplatSpec {
     pub degree: u8,
     /// Where the Gaussians' middles are.
     pub bounds: BoundingBox,
+    /// What makes it upright, by what its format says of its axes.
+    pub upright: Correction,
+}
+
+impl SplatSpec {
+    /// Whether it has more Gaussians than are drawn smoothly: one is drawn
+    /// whole, however small it is to be seen. What is heavy is a matter of the
+    /// GPU, and a million leaves some room on one of the middle range.
+    pub fn is_heavy(&self) -> bool {
+        self.gaussians > 1_000_000
+    }
 }
 
 /// What makes a 3D Asset upright and as large as it is, in glTF's axes and in
@@ -220,6 +244,43 @@ pub struct Correction {
     pub rotation: [Millionths; 4],
     /// Above 0.
     pub scale: Millionths,
+}
+
+impl BoundingBox {
+    /// The box in which everything that was in this one lies after `correction`.
+    pub fn corrected(&self, correction: &Correction) -> BoundingBox {
+        let [x, y, z, w] = correction.rotation.map(Millionths::value);
+        let length = x * x + y * y + z * z + w * w;
+        let turn = [
+            [
+                1.0 - 2.0 * (y * y + z * z) / length,
+                2.0 * (x * y - w * z) / length,
+                2.0 * (x * z + w * y) / length,
+            ],
+            [
+                2.0 * (x * y + w * z) / length,
+                1.0 - 2.0 * (x * x + z * z) / length,
+                2.0 * (y * z - w * x) / length,
+            ],
+            [
+                2.0 * (x * z - w * y) / length,
+                2.0 * (y * z + w * x) / length,
+                1.0 - 2.0 * (x * x + y * y) / length,
+            ],
+        ];
+        let side = |row: [f64; 3], pick: fn(f64, f64) -> f64| {
+            let parts = (0..3).map(|axis| {
+                let [from, to] = [self.from[axis], self.to[axis]].map(|side| side.value());
+                pick(row[axis] * from, row[axis] * to)
+            });
+            let side = parts.sum::<f64>() * correction.scale.value();
+            Millionths::new(side).unwrap_or(Millionths::MAX)
+        };
+        BoundingBox {
+            from: turn.map(|row| side(row, f64::min)),
+            to: turn.map(|row| side(row, f64::max)),
+        }
+    }
 }
 
 impl Correction {
@@ -739,23 +800,15 @@ pub trait MediaSink: Send {
     fn finish(self: Box<Self>) -> Result<(), MediaError>;
 }
 
-/// What a [`ThreeDReader`] found in 3D media.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ThreeDFound {
-    /// A mesh's or a splat's.
-    pub spec: MediaSpec,
-    /// As its format usually needs, until the user says otherwise.
-    pub correction: Correction,
-}
-
 /// Says what 3D media is, as [`MediaReader`] does of what is seen and heard.
 /// Drawing it is no part of this: only `studio-render` does, and never through
 /// core (ADR-0025).
 pub trait ThreeDReader: Send + Sync {
-    /// Reads the whole of `file`, and checks it. `None` if it is no 3D media.
+    /// Reads the whole of `file`, and checks it, to say of which mesh or splat it
+    /// is. `None` if it is no 3D media.
     /// Fails with [`MediaError::Unsupported`] if it is, but of a kind that isn't
     /// read, and with [`MediaError::Decode`] if it is damaged.
-    fn inspect(&self, file: &Path) -> Result<Option<ThreeDFound>, MediaError>;
+    fn inspect(&self, file: &Path) -> Result<Option<MediaSpec>, MediaError>;
 
     /// The one file that `file` and those it needs are together, without loss.
     /// `None` if it needs none, whatever it is.
@@ -765,6 +818,27 @@ pub trait ThreeDReader: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Turned by a quarter about x, and made twice as large.
+    #[test]
+    fn a_corrected_box_still_holds_everything() {
+        let corner = |metres: [f64; 3]| metres.map(|side| Millionths::new(side).unwrap());
+        let bounds = BoundingBox {
+            from: corner([-1.0, 0.0, -3.0]),
+            to: corner([1.0, 2.0, 5.0]),
+        };
+        let [half, zero] = [0.5_f64.sqrt(), 0.0].map(|part| Millionths::new(part).unwrap());
+        let correction = Correction {
+            rotation: [half, zero, zero, half],
+            scale: Millionths::whole(2),
+        };
+
+        let corrected = bounds.corrected(&correction);
+
+        assert_eq!(bounds.corrected(&Correction::NONE), bounds);
+        assert_eq!(corrected.from, corner([-2.0, -10.0, 0.0]));
+        assert_eq!(corrected.to, corner([2.0, 6.0, 4.0]));
+    }
 
     /// Bundles store an Asset's spec as this JSON, so what an older project
     /// has must still read, and write back the same.
@@ -784,7 +858,7 @@ mod tests {
                 MediaKind::Mesh,
             ),
             (
-                r#"{"kind":"splat","gaussians":1000,"degree":3,"bounds":{"from":[0,0,0],"to":[1,1,1]}}"#,
+                r#"{"kind":"splat","gaussians":1000,"degree":3,"bounds":{"from":[0,0,0],"to":[1,1,1]},"upright":{"rotation":[0,0,1000000,0],"scale":1000000}}"#,
                 MediaKind::Splat,
             ),
         ] {

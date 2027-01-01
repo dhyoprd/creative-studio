@@ -122,6 +122,26 @@ fn it_lists_a_picture_brighter_than_a_screen_like_any_other() {
 }
 
 #[test]
+fn it_lists_a_splat_with_its_count_degree_and_size_and_warns_of_a_heavy_one() {
+    let mut ui = UiHarness::open();
+    open_project(&mut ui, |root, project| {
+        import(root, project, "../../../studio-3d/tests/fixtures/splat.ply");
+    });
+    for text in ["Splat", "5 Gaussians", "degree 3", "1.50 × 2.00 × 4.50 m"] {
+        assert!(ui.has(text), "{text}");
+    }
+    assert!(!ui.has("Heavy"));
+
+    drop_files(
+        &mut ui,
+        &[fixture("../../../studio-3d/tests/fixtures/splat-heavy.spz")],
+    );
+
+    assert!(ui.has("1,000,001 Gaussians"));
+    assert!(ui.has("Heavy"));
+}
+
+#[test]
 fn it_lists_a_still_with_its_kind_and_size_but_no_duration_or_frame_rate() {
     let mut ui = UiHarness::open();
     open_project(&mut ui, |root, project| {

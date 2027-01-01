@@ -6,12 +6,12 @@
 //! second time half as large and a metre to the right. Damaged ones are made
 //! here, out of good ones.
 
+mod splats;
+
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
-use studio_core::{
-    BoundingBox, Correction, MediaError, MediaSpec, MeshSpec, Millionths, ThreeDReader,
-};
+use studio_core::{BoundingBox, MediaError, MediaSpec, MeshSpec, Millionths, ThreeDReader};
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -37,8 +37,7 @@ fn chair() -> MeshSpec {
 
 fn mesh(reader: &dyn ThreeDReader, file: &Path) -> MeshSpec {
     let found = reader.inspect(file).unwrap().expect("it is 3D media");
-    assert_eq!(found.correction, Correction::NONE);
-    match found.spec {
+    match found {
         MediaSpec::Mesh(mesh) => mesh,
         other => panic!("expected a mesh, got {other:?}"),
     }
@@ -231,7 +230,10 @@ fn other_formats_are_refused_with_what_works(reader: &dyn ThreeDReader) {
         assert!(matches!(refusal, MediaError::Unsupported { .. }));
         let reason = reason(&refusal);
         assert!(reason.contains(format), "{format}: {reason}");
-        assert!(reason.contains(".glb and .gltf"), "{format}: {reason}");
+        assert!(
+            reason.contains(".glb, .gltf, .ply and .spz"),
+            "{format}: {reason}"
+        );
     }
 }
 
@@ -556,12 +558,13 @@ fn a_part_outside_or_missing_is_refused_by_name(reader: &dyn ThreeDReader) {
 }
 
 macro_rules! contract_suite {
-    ($name:ident, $reader:expr, [$($check:ident),* $(,)?]) => {
+    ($name:ident, $reader:expr, $checks:path, [$($check:ident),* $(,)?]) => {
         mod $name {
+            use $checks as checks;
             $(
                 #[test]
                 fn $check() {
-                    super::$check(&$reader);
+                    checks::$check(&$reader);
                 }
             )*
         }
@@ -571,6 +574,7 @@ macro_rules! contract_suite {
 contract_suite!(
     studio_3d_reader,
     studio_3d::Reader,
+    crate,
     [
         every_accepted_form_is_described,
         every_way_to_write_a_triangle_counts,
@@ -591,5 +595,22 @@ contract_suite!(
         nothing_said_of_a_part_is_lost,
         a_bare_name_has_a_folder_too,
         a_part_outside_or_missing_is_refused_by_name,
+    ]
+);
+
+contract_suite!(
+    studio_3d_reader_of_splats,
+    studio_3d::Reader,
+    crate::splats,
+    [
+        every_form_is_described_and_stands_upright,
+        what_is_no_splat_is_refused_with_what_it_is,
+        versions_and_kernels_that_are_not_read_are_named,
+        what_is_cut_short_is_damaged,
+        a_changed_byte_does_no_harm,
+        counts_that_lie_are_refused,
+        what_unpacks_to_more_than_it_says_is_refused,
+        gaussians_that_make_no_sense_are_left_out,
+        other_compressed_files_are_left_to_others,
     ]
 );

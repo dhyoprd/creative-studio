@@ -14,6 +14,7 @@ use studio_core::{
 
 use crate::Panel;
 use crate::drift::{self, Scores};
+use crate::legible;
 use crate::rows::{self, action};
 
 /// What one frame of the panel asks for.
@@ -141,7 +142,7 @@ fn what(ui: &mut Ui, asset: &Asset) {
         MediaSpec::Mesh(mesh) => {
             ui.label(count_text(mesh.triangles, "triangle"));
             ui.label(count_text(mesh.materials.into(), "material"));
-            ui.label(size_text_3d(&mesh.bounds));
+            ui.label(size_text_3d(&mesh.bounds.corrected(&asset.correction)));
             if mesh.animated {
                 ui.weak("Doesn't move here")
                     .on_hover_text("Its animation is ignored");
@@ -151,7 +152,14 @@ fn what(ui: &mut Ui, asset: &Asset) {
             ui.label(count_text(splat.gaussians, "Gaussian"));
             ui.label(format!("degree {}", splat.degree))
                 .on_hover_text("How finely its colour changes with the side it is seen from");
-            ui.label(size_text_3d(&splat.bounds));
+            ui.label(size_text_3d(&splat.bounds.corrected(&asset.correction)));
+            if splat.is_heavy() {
+                ui.colored_label(legible::warning(ui.visuals()), "Heavy")
+                    .on_hover_text(
+                        "It has more than a million Gaussians, and a Set with it may be slow to \
+                         draw. Fewer are made by programs that edit splats",
+                    );
+            }
         }
     }
 }

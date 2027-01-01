@@ -4,11 +4,15 @@ this runs only to change them: `python make.py`, with Node.js for `npx`.
 
 Everything is built here from nothing but the numbers below. Draco and meshopt
 are packed by their makers' own encoders, through glTF Transform, so that what
-the app reads wasn't packed by what reads it.
+the app reads wasn't packed by what reads it. So are splats, by PlayCanvas' and
+Niantic's.
 """
 
 import base64
+import gzip
 import json
+import math
+import os
 import struct
 import subprocess
 import sys
@@ -18,6 +22,8 @@ from pathlib import Path
 
 HERE = Path(__file__).parent
 GLTF_TRANSFORM = "@gltf-transform/cli@4.5.1"
+SPLAT_TRANSFORM = "@playcanvas/splat-transform@3.13.1"
+SPZ = "@adobe/spz@0.3.2"
 
 
 def png(width, height, color):
@@ -222,6 +228,81 @@ def embedded(asset):
     return json.dumps(parts).encode()
 
 
+def gaussians():
+    """Five Gaussians of the third degree, as training writes them: y is down and
+    z forwards. Each is unlike the others in all that it has."""
+    places = [(0, 0, 0), (1, 0, 0), (0, -2, 0), (0, 0, 3), (-0.5, -0.25, -1.5)]
+    axes = [(1, 2, 2), (2, -1, 2), (-2, 2, 1), (0, 0, 3), (3, 0, 0)]
+    for nth, (place, axis) in enumerate(zip(places, axes)):
+        half = 0.3 + nth * 0.5
+        # Not of length 1, as it seldom is.
+        turn = [2 * math.sin(half) * x / 3 for x in axis] + [2 * math.cos(half)]
+        yield {
+            "positions": place,
+            "colors": [(nth * 2 + i) % 5 * 0.4 - 0.8 for i in range(3)],
+            # Red, green and blue of each harmonic in turn.
+            "sh": [((nth * 7 + i * 5) % 11 - 5) / 10 for i in range(45)],
+            "alphas": [math.log((nth + 1) / (5.5 - nth))],
+            "scales": [math.log(0.01 * (1 + (nth + i) % 4)) for i in range(3)],
+            "rotations": turn,
+        }
+
+
+def ply(rows):
+    numbers = ["x", "y", "z", "nx", "ny", "nz"]
+    numbers += [f"f_dc_{i}" for i in range(3)]
+    numbers += [f"f_rest_{i}" for i in range(45)]
+    numbers += ["opacity", "scale_0", "scale_1", "scale_2"]
+    numbers += [f"rot_{i}" for i in range(4)]
+    header = ["ply", "format binary_little_endian 1.0", "comment made by make.py"]
+    header += [f"element vertex {len(rows)}"]
+    header += [f"property float {name}" for name in numbers]
+    data = ("\n".join([*header, "end_header"]) + "\n").encode()
+    for row in rows:
+        # All that is red comes first, and w does.
+        rest = [x for channel in range(3) for x in row["sh"][channel::3]]
+        *turn, w = row["rotations"]
+        numbers = [*row["positions"], 0, 0, 0, *row["colors"], *rest]
+        numbers += [*row["alphas"], *row["scales"], w, *turn]
+        data += struct.pack(f"<{len(numbers)}f", *numbers)
+    return data
+
+
+def heavy():
+    """A `.spz` of more Gaussians than are drawn smoothly, all alike."""
+    count = 1_000_001
+    header = struct.pack("<4sIIBBBB", b"NGSP", 2, count, 0, 12, 0, 0)
+    return gzip.compress(header + bytes(count * (9 + 1 + 3 + 3 + 3)), 9, mtime=0)
+
+
+def splats():
+    """The same splat in each format, and a few of lower degrees. PlayCanvas'
+    `.spz` isn't used: it has the axes of a `.ply` and doesn't say so."""
+    rows = list(gaussians())
+    source = HERE / "splat.ply"
+    source.write_bytes(ply(rows))
+    (HERE / "splat-heavy.spz").write_bytes(heavy())
+    on_windows = sys.platform == "win32"
+    for steps in (
+        ["splat.glb"],
+        ["--filter-harmonics", "0", "splat-degree-0.ply"],
+        ["--filter-harmonics", "2", "splat-degree-2.glb"],
+        ["splat.compressed.ply"],
+    ):
+        npx = ["npx", "--yes", SPLAT_TRANSFORM, "--overwrite", str(source)]
+        command = [*npx, *steps[:-1], str(HERE / steps[-1])]
+        subprocess.run(command, check=True, shell=on_windows)
+    with tempfile.TemporaryDirectory() as folder:
+        install = ["npm", "install", "--ignore-scripts", "--prefix", folder, SPZ]
+        subprocess.run(install, check=True, shell=on_windows)
+        numbers = Path(folder) / "splat.json"
+        columns = {name: [x for row in rows for x in row[name]] for name in rows[0]}
+        numbers.write_text(json.dumps({"count": len(rows), **columns}))
+        modules = os.environ | {"NODE_PATH": str(Path(folder) / "node_modules")}
+        script = ["node", str(HERE / "make-spz.cjs"), str(numbers), str(HERE)]
+        subprocess.run(script, check=True, env=modules)
+
+
 def transformed(*steps, source, target):
     for command in steps:
         npx = ["npx", "--yes", GLTF_TRANSFORM, command[0], str(source), str(target)]
@@ -236,6 +317,7 @@ def main():
     in_parts(made, HERE / "chair")
     (HERE / "character.glb").write_bytes(character().glb())
     (HERE / "shapes.glb").write_bytes(shapes().glb())
+    splats()
     source = HERE / "chair.glb"
     transformed(("draco",), source=source, target=HERE / "chair-draco.glb")
     transformed(

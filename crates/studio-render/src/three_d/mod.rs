@@ -8,20 +8,26 @@ mod document;
 mod draco;
 mod mesh;
 mod meshopt;
+mod nodes;
 mod pack;
+mod splat;
 
 use std::fmt;
 use std::fs::File;
-use std::io::{self, Read};
-use std::panic::catch_unwind;
+use std::io::{self, Read, Seek};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
+use gltf::Node;
 pub use mesh::{Mesh, Surface, Vertex};
+pub use splat::{Gaussian, Splat};
 use studio_core::MediaError;
 
 use document::{Document, Outline};
 
-/// The largest 3D Asset, in bytes.
+/// How much of a file shows what format it is of, in bytes.
+const HEAD: u64 = 64;
+/// The largest 3D Asset that is read as a whole, in bytes.
 const MAX_FILE: u64 = 1 << 30;
 /// The most triangles, and the most vertices, that one is drawn with.
 const MAX_TRIANGLES: u64 = 10_000_000;
@@ -29,19 +35,41 @@ const MAX_VERTICES: u64 = 10_000_000;
 /// The furthest that anything in one is from its origin, in metres.
 const REACH: f32 = 1e6;
 
-/// A glTF Asset of one piece, `.glb` or `.gltf`.
-pub struct Gltf(Vec<u8>);
+/// Everything that is drawn of a 3D Asset.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ThreeD {
+    Mesh(Mesh),
+    Splat(Splat),
+}
 
-impl Gltf {
-    /// Reads `file`. `None` if it is no glTF.
-    pub fn open(file: &Path) -> Result<Option<Gltf>, MediaError> {
-        let Some(bytes) = read(file)? else {
-            return Ok(None);
+impl ThreeD {
+    /// Reads `file`, whatever its name is, and checks it to its last number.
+    /// `None` if it is of no 3D format that is read.
+    pub fn read(file: &Path) -> Result<Option<ThreeD>, MediaError> {
+        let (file, head) = opened(file)?;
+        let read = || {
+            let is_line = |rest: &[u8]| rest.starts_with(b"\n") || rest.starts_with(b"\r\n");
+            if head.strip_prefix(splat::PLY).is_some_and(is_line) {
+                return splat::of_ply(file).map(|splat| Some(ThreeD::Splat(splat)));
+            }
+            if head.starts_with(splat::GZIP) || head.starts_with(splat::SPZ) {
+                return splat::of_spz(file).map(|splat| splat.map(ThreeD::Splat));
+            }
+            match gltf(file, &head)? {
+                // A `.glb` says so itself. Other JSON may be anything.
+                Some(bytes)
+                    if head.starts_with(container::MAGIC)
+                        || Outline::of(container::open(&bytes)?.json)?.is_some() =>
+                {
+                    of_gltf(&bytes).map(Some)
+                }
+                _ => Ok(None),
+            }
         };
-        // A `.glb` says so itself. Other JSON may be anything.
-        let is_gltf = bytes.starts_with(container::MAGIC)
-            || Outline::of(container::open(&bytes)?.json)?.is_some();
-        Ok(is_gltf.then_some(Gltf(bytes)))
+        // The crates that this rests on give up on some of what anybody may
+        // have written, and that must not stop the app.
+        catch_unwind(AssertUnwindSafe(read))
+            .unwrap_or_else(|_| Err(damaged("what it says makes no sense")))
     }
 
     /// The `.glb` that the glTF at `file` is together with the files that it
@@ -49,47 +77,56 @@ impl Gltf {
     pub fn packed(file: &Path) -> Result<Option<Vec<u8>>, MediaError> {
         pack::packed(file)
     }
-
-    /// Everything that is drawn of it, checked to the last vertex.
-    pub fn mesh(&self) -> Result<Mesh, MediaError> {
-        let read = || {
-            let document = Document::open(&self.0)?;
-            document.check_pictures()?;
-            Mesh::read(&document)
-        };
-        // The crates that this rests on give up on some of what anybody may
-        // have written, and that must not stop the app.
-        catch_unwind(read).unwrap_or_else(|_| Err(damaged("what it says makes no sense")))
-    }
 }
 
-/// The bytes of `file`, or `None` if it begins like no glTF.
-fn read(file: &Path) -> Result<Option<Vec<u8>>, MediaError> {
-    let mut file = File::open(file).map_err(unreadable)?;
-    let mut head = [0; 64];
-    let mut bytes = Vec::new();
-    while bytes.len() < head.len() {
-        match file.read(&mut head[bytes.len()..]) {
-            Ok(0) => break,
-            Ok(more) => {
-                let from = bytes.len();
-                bytes.extend_from_slice(&head[from..from + more]);
-            }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(unreadable(error)),
-        }
+fn of_gltf(bytes: &[u8]) -> Result<ThreeD, MediaError> {
+    let document = Document::open(bytes)?;
+    let (nodes, places) = (nodes::drawn(&document), nodes::places(&document)?);
+    let is_splat = nodes.iter().filter_map(Node::mesh).any(|mesh| {
+        let mut parts = document.splattings.keys();
+        parts.any(|(of, _)| *of == mesh.index())
+    });
+    if is_splat {
+        return splat::of_gltf(&document, &nodes, &places).map(ThreeD::Splat);
     }
-    let is_json = (container::text(&bytes).trim_ascii_start()).starts_with(b"{");
-    if !is_json && !bytes.starts_with(container::MAGIC) {
+    document.check_pictures()?;
+    Mesh::read(&document, &nodes, &places).map(ThreeD::Mesh)
+}
+
+/// `file`, and what it begins with.
+fn opened(file: &Path) -> Result<(File, Vec<u8>), MediaError> {
+    let mut file = File::open(file).map_err(unreadable)?;
+    let mut head = Vec::new();
+    let begins = file.by_ref().take(HEAD).read_to_end(&mut head);
+    begins.and_then(|_| file.rewind()).map_err(unreadable)?;
+    Ok((file, head))
+}
+
+/// The bytes of `file`, or `None` if its `head` is of no glTF.
+fn gltf(file: File, head: &[u8]) -> Result<Option<Vec<u8>>, MediaError> {
+    let is_json = (container::text(head).trim_ascii_start()).starts_with(b"{");
+    if !is_json && !head.starts_with(container::MAGIC) {
         return Ok(None);
     }
     if file.metadata().map_err(unreadable)?.len() > MAX_FILE {
         return Err(too_large());
     }
-    file.take(MAX_FILE)
-        .read_to_end(&mut bytes)
-        .map_err(unreadable)?;
+    let mut bytes = Vec::new();
+    let read = file.take(MAX_FILE).read_to_end(&mut bytes);
+    read.map_err(unreadable)?;
     Ok(Some(bytes))
+}
+
+/// The corners with the least and the most x, y and z of `positions`. `None` if
+/// there are none.
+fn bounds(positions: impl Iterator<Item = [f32; 3]>) -> Option<[[f32; 3]; 2]> {
+    let corners = positions.map(|position| [position; 2]);
+    corners.reduce(|[from, to], [position, _]| {
+        [
+            [0, 1, 2].map(|i| from[i].min(position[i])),
+            [0, 1, 2].map(|i| to[i].max(position[i])),
+        ]
+    })
 }
 
 fn too_large() -> MediaError {

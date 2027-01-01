@@ -17389,12 +17389,17 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "upright": {
+          "$ref": "#/$defs/Correction",
+          "description": "What makes it upright, by what its format says of its axes."
         }
       },
       "required": [
         "gaussians",
         "degree",
-        "bounds"
+        "bounds",
+        "upright"
       ],
       "type": "object"
     },
