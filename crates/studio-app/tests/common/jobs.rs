@@ -51,6 +51,16 @@ impl MediaWriter for RecordingWriter {
         Writer::new().create(file, encoding)
     }
 
+    fn create_with_sound(
+        &self,
+        file: &Path,
+        encoding: &VideoEncoding,
+        sound: SoundFormat,
+    ) -> Result<Box<dyn MediaSink>, MediaError> {
+        self.created.lock().unwrap().push(file.to_owned());
+        Writer::new().create_with_sound(file, encoding, sound)
+    }
+
     fn create_timed(
         &self,
         file: &Path,

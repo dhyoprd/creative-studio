@@ -8,8 +8,9 @@ use std::path::Path;
 
 use common::TestRoot;
 use common::film::Film;
-use common::headless::Headless;
-use common::sounds::{RATE, compiled, refusals, write};
+use common::sounds::{
+    RATE, compiled, in_process_from_the_cloud, over_json_rpc_from_the_cloud, refusals, write,
+};
 use common::spoken::{
     agreeing_to, cast, half_seconds, in_16_bits, line, needs, recorded, recording, refer, speech,
 };
@@ -27,21 +28,6 @@ use studio_ml::test_provider::{
 
 const LINE: &str = "Nobody has lit the lamp for years.";
 const ANSWER: &str = "Then who lit it tonight?";
-
-/// Speech from the test Provider, as if it were in the cloud.
-fn in_process(check: fn(&mut dyn Studio, &Path)) {
-    let root = TestRoot::with_config(|config| {
-        config.providers.test_provider.sounds = true;
-        config.providers.test_provider.cloud = true;
-    });
-    check(&mut InProcess::new(&root.engine), root.bundles());
-}
-
-fn over_json_rpc(check: fn(&mut dyn Studio, &Path)) {
-    let flags = ["--test-provider-sounds", "--test-provider-cloud"];
-    let engine = Headless::start_with(tempfile::tempdir().unwrap(), &flags);
-    check(&mut engine.client(), &engine.bundles());
-}
 
 /// Ana goes by a recording of the user's, and Bo by a voice of the Provider's
 /// own. Each speaks in their own Cue.
@@ -134,12 +120,12 @@ fn two_characters_speak(studio: &mut dyn Studio, bundles: &Path) {
 
 #[test]
 fn two_characters_speak_in_process() {
-    in_process(two_characters_speak);
+    in_process_from_the_cloud(two_characters_speak);
 }
 
 #[test]
 fn two_characters_speak_over_json_rpc() {
-    over_json_rpc(two_characters_speak);
+    over_json_rpc_from_the_cloud(two_characters_speak);
 }
 
 /// What is told of the Voice decides whether a line is made again.
@@ -184,12 +170,12 @@ fn a_line_is_made_again_only_when_its_voice_changed(studio: &mut dyn Studio, bun
 
 #[test]
 fn a_line_is_made_again_only_when_its_voice_changed_in_process() {
-    in_process(a_line_is_made_again_only_when_its_voice_changed);
+    in_process_from_the_cloud(a_line_is_made_again_only_when_its_voice_changed);
 }
 
 #[test]
 fn a_line_is_made_again_only_when_its_voice_changed_over_json_rpc() {
-    over_json_rpc(a_line_is_made_again_only_when_its_voice_changed);
+    over_json_rpc_from_the_cloud(a_line_is_made_again_only_when_its_voice_changed);
 }
 
 fn a_line_nobody_can_say_is_refused_with_the_reason(studio: &mut dyn Studio, bundles: &Path) {
@@ -258,12 +244,12 @@ fn a_line_nobody_can_say_is_refused_with_the_reason(studio: &mut dyn Studio, bun
 
 #[test]
 fn a_line_nobody_can_say_is_refused_with_the_reason_in_process() {
-    in_process(a_line_nobody_can_say_is_refused_with_the_reason);
+    in_process_from_the_cloud(a_line_nobody_can_say_is_refused_with_the_reason);
 }
 
 #[test]
 fn a_line_nobody_can_say_is_refused_with_the_reason_over_json_rpc() {
-    over_json_rpc(a_line_nobody_can_say_is_refused_with_the_reason);
+    over_json_rpc_from_the_cloud(a_line_nobody_can_say_is_refused_with_the_reason);
 }
 
 /// The Endpoint chosen goes down. One that would speak in another way doesn't

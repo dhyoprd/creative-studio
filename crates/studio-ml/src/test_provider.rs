@@ -10,7 +10,8 @@
 //! [`TestProviderConfig::faces`] it finds [`MadeUpFace`]s and embeds them, and
 //! with [`TestProviderConfig::sounds`] it makes [`Tone`]s for sound effects and
 //! speech, which says whose it is, as [`SpokenStamp::read`] reads it, and finds
-//! the words of a text in any sound. With [`TestProviderConfig::accounts`] it
+//! the words of a text in any sound. It syncs lips in a video too, as far as
+//! stamping it goes. With [`TestProviderConfig::accounts`] it
 //! takes a Provider Key, which says whose account it is for, and clones Voices
 //! there. With
 //! [`TestProviderConfig::cloud`] they all pass for cloud ones.
@@ -18,7 +19,8 @@
 //! A Job writes the [`Frames`] of its request, and of its inputs if it has
 //! any, through the workspace's `MediaWriter`: a video as FFV1 in Matroska
 //! and an image as a lossless still, so decoded frames match
-//! [`Frames::frame`] bit for bit. Those made from images say which, as
+//! [`Frames::frame`] bit for bit. Only a video with sound is VP9 in WebM. Those
+//! made from images say which, as
 //! [`read_input_stamp`] reads it, and those that follow a Camera Path say
 //! where the camera is, or which Move it was told, as [`read_camera_stamp`]
 //! does. Its first
@@ -41,7 +43,7 @@ mod tones;
 use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -49,13 +51,13 @@ use std::time::{Duration, Instant};
 
 use studio_core::{
     Aspect, BlobHash, CameraForm, CancelOutcome, CancelSignal, Capability, CharacterLimits,
-    ControlKind, ControlLimits, Date, Durations, EndpointDescriptor, FailureKind, FrameRequest,
-    JobFailure, JobHandle, JobId, JobInput, JobOutput, JobPhase, JobRequest, JobStatus,
-    JobWorkspace, KeyReader, Limits, MediaError, MediaKind, MediaReader, MediaRef, Millionths,
-    ModelId, MoveDirection, OutputRights, PixelFormat, Price, PriceUnit, Provider, ProviderError,
-    ProviderFuture, ProviderId, Rational, RequestPart, Resolution, ResolutionPrice, SamePerson,
-    Similarity, SoundFormat, SpeechLimits, StrengthRange, UsageTerms, Usd, Value, VoiceCloner,
-    VoiceSet, VoiceSource,
+    ControlKind, ControlLimits, Date, Durations, EndpointDescriptor, Extent, FailureKind,
+    FrameRequest, JobFailure, JobHandle, JobId, JobInput, JobOutput, JobPhase, JobRequest,
+    JobStatus, JobWorkspace, KeyReader, Limits, MediaError, MediaKind, MediaReader, MediaRef,
+    MediaSink, Millionths, ModelId, MoveDirection, OutputRights, PixelFormat, Price, PriceUnit,
+    Provider, ProviderError, ProviderFuture, ProviderId, Rational, RequestPart, Resolution,
+    ResolutionPrice, SamePerson, Similarity, SoundFormat, SpeechLimits, StrengthRange, UsageTerms,
+    Usd, Value, VideoCodec, VideoEncoding, VoiceCloner, VoiceSet, VoiceSource,
 };
 
 pub use clones::{ACCOUNT_PERMISSION, BLIND_KEY, UNREACHABLE_KEY, UNVERIFIED_KEY, account_of_key};
@@ -141,6 +143,15 @@ pub const LONGEST_MUSIC: i64 = 300;
 /// second.
 pub const FOLEY_ENDPOINT: &str = "test/video-to-audio";
 pub const LONGEST_FOLEY: i64 = 5;
+/// Its Endpoint for `Capability::LipSync`, for five cents a second. It makes as
+/// many frames as the video has, at its size and rate, each with the
+/// [`InputStamp::synced`] of both it was given, and puts the sound it was given
+/// into the video. It takes up to [`LONGEST_LIP_SYNC`] seconds of video and from
+/// [`SHORTEST_LIP_SYNC_SOUND`] to [`LONGEST_LIP_SYNC_SOUND`] of sound.
+pub const LIP_SYNC_ENDPOINT: &str = "test/lip-sync";
+pub const LONGEST_LIP_SYNC: i64 = 10;
+pub const SHORTEST_LIP_SYNC_SOUND: i64 = 1;
+pub const LONGEST_LIP_SYNC_SOUND: i64 = 8;
 /// An Endpoint that speaks by up to [`SPEECH_REFERENCES`] sounds of a Voice,
 /// for `Capability::TextToSpeech`.
 pub const SPEECH_ENDPOINT: &str = "test/text-to-speech";
@@ -320,7 +331,8 @@ fn prompt(request: &JobRequest) -> &str {
         | JobRequest::Alignment { text: prompt, .. } => prompt,
         JobRequest::VideoToAudio { prompt, .. } => prompt.as_deref().unwrap_or_default(),
         // It has none.
-        JobRequest::DepthEstimation { .. }
+        JobRequest::LipSync { .. }
+        | JobRequest::DepthEstimation { .. }
         | JobRequest::FaceDetection { .. }
         | JobRequest::FaceEmbedding { .. }
         | JobRequest::PoseEstimation { .. } => "",
@@ -446,6 +458,10 @@ impl TestProvider {
             }
             Capability::VoiceClone => can_clone(&ours, request)?,
             _ if analyses(request) => {}
+            Capability::LipSync => {
+                is_as_long_as_its_video(request)?;
+                drop(Frames::new(request)?);
+            }
             _ => drop(Frames::new(request)?),
         }
         let script = script(prompt(request), &endpoint.id.0);
@@ -730,6 +746,30 @@ fn can_clone(endpoint: &EndpointDescriptor, request: &JobRequest) -> Result<(), 
         })
 }
 
+/// Whether the sound that lips are to move to is as long as their video, to a
+/// hundredth of a second.
+fn is_as_long_as_its_video(request: &JobRequest) -> Result<(), ProviderError> {
+    let JobRequest::LipSync { video, audio, .. } = request else {
+        return Ok(());
+    };
+    let (video, sound) = (Extent::of(&video.spec), Extent::of(&audio.spec));
+    let near = |one: Rational, other: Rational| {
+        let end = Rational::new(1, 100)
+            .ok()
+            .and_then(|hair| one.checked_add(hair));
+        end.is_some_and(|end| end >= other)
+    };
+    let lengths = video.duration.zip(sound.duration);
+    if lengths.is_some_and(|(video, sound)| near(video, sound) && near(sound, video)) {
+        return Ok(());
+    }
+    let reason = format!("the video and its sound are {lengths:?} seconds long");
+    Err(ProviderError::Failed(JobFailure::new(
+        FailureKind::InvalidRequest,
+        reason,
+    )))
+}
+
 /// The Word Timings of `text`, said over `length` seconds, as `script` has them.
 fn timed(text: &str, length: Rational, script: &str) -> JobOutput {
     let mut words = tones::words(text, length);
@@ -820,7 +860,13 @@ fn write(job: &Job, workspace: &JobWorkspace, file: PathBuf) -> JobStatus {
         workspace.previews.push(stream, &generated.frame(0));
     }
     workspace.phases.enter(JobPhase::Saving);
-    let file = file.with_extension(if generated.is_still() { "png" } else { "mkv" });
+    let sound = sound_within(request, workspace);
+    let file = file.with_extension(match sound {
+        _ if generated.is_still() => "png",
+        // What FFV1 is written in takes no sound.
+        Some(_) => "webm",
+        None => "mkv",
+    });
     let written: Result<bool, MediaError> = (|| {
         if generated.is_still() {
             if job.is_cancelled(workspace) {
@@ -832,15 +878,16 @@ fn write(job: &Job, workspace: &JobWorkspace, file: PathBuf) -> JobStatus {
                 .write_still(&file, &still)
                 .map(|()| true);
         }
-        let mut sink = workspace
-            .media_writer
-            .create(&file, &generated.encoding())?;
+        let mut sink = open_sink(workspace, &file, &generated, sound.is_some())?;
         for frame in generated.iter() {
             if job.is_cancelled(workspace) {
                 // Dropped unfinished, the sink leaves no file.
                 return Ok(false);
             }
             sink.write_frame(&frame)?;
+        }
+        if let Some(sound) = sound {
+            copy_sound(workspace, sound, &mut *sink)?;
         }
         sink.finish()?;
         Ok(true)
@@ -857,6 +904,52 @@ fn write(job: &Job, workspace: &JobWorkspace, file: PathBuf) -> JobStatus {
         Ok(false) => JobStatus::Cancelled,
         Err(error) => unwritten(&error),
     }
+}
+
+/// What the frames `generated` are written to in `file`, and the project's sound
+/// format with them if it `has_sound`.
+fn open_sink(
+    workspace: &JobWorkspace,
+    file: &Path,
+    generated: &Frames,
+    has_sound: bool,
+) -> Result<Box<dyn MediaSink>, MediaError> {
+    let writer = &workspace.media_writer;
+    if !has_sound {
+        return writer.create(file, &generated.encoding());
+    }
+    let encoding = VideoEncoding {
+        codec: VideoCodec::Vp9,
+        ..generated.encoding()
+    };
+    writer.create_with_sound(file, &encoding, SoundFormat::PROJECT)
+}
+
+/// Writes all of `sound` into `sink`.
+fn copy_sound(
+    workspace: &JobWorkspace,
+    sound: &JobInput,
+    sink: &mut dyn MediaSink,
+) -> Result<(), MediaError> {
+    let reader = &workspace.media_reader;
+    let mut sound = reader.open_sound(&sound.file, SoundFormat::PROJECT)?;
+    let samples = &mut [0.0; 2 * 1024];
+    loop {
+        match sound.read(samples)? {
+            0 => return Ok(()),
+            read => sink.write_sound(&samples[..2 * read])?,
+        }
+    }
+}
+
+/// The sound that is heard in what `request` makes, if it is sent one for that. A
+/// Job that was picked up again has it no more.
+fn sound_within<'a>(request: &JobRequest, workspace: &'a JobWorkspace) -> Option<&'a JobInput> {
+    let JobRequest::LipSync { audio, .. } = request else {
+        return None;
+    };
+    let mut inputs = workspace.inputs.iter();
+    inputs.find(|input| input.media == *audio)
 }
 
 fn unwritten(error: &MediaError) -> JobStatus {
@@ -1060,6 +1153,28 @@ fn music_and_foley() -> [EndpointDescriptor; 2] {
     ]
 }
 
+/// The Endpoint that syncs lips.
+fn syncing_lips() -> EndpointDescriptor {
+    let between = |min, max| Durations::Between {
+        min: Rational::whole(min),
+        max: Rational::whole(max),
+        step: None,
+    };
+    EndpointDescriptor {
+        limits: Limits {
+            durations: between(0, LONGEST_LIP_SYNC),
+            sound: between(SHORTEST_LIP_SYNC_SOUND, LONGEST_LIP_SYNC_SOUND),
+            ..Limits::default()
+        },
+        price: Some(Price::new(
+            Usd::from_cents(5),
+            PriceUnit::OutputSecond,
+            PRICED_ON,
+        )),
+        ..endpoint(LIP_SYNC_ENDPOINT, Capability::LipSync)
+    }
+}
+
 /// The Endpoints that speak, without the one of another Model.
 fn speaking() -> [EndpointDescriptor; 2] {
     let limited = |id, speech| EndpointDescriptor {
@@ -1151,6 +1266,7 @@ impl Provider for TestProvider {
                 Capability::TextToSoundEffect,
             ));
             endpoints.extend(music_and_foley());
+            endpoints.push(syncing_lips());
             endpoints.extend(speaking());
             endpoints.push(EndpointDescriptor {
                 price: Some(Price::new(

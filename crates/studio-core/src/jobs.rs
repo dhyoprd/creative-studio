@@ -127,6 +127,15 @@ pub enum JobRequest {
         prompt: Option<String>,
         seed: u64,
     },
+    /// `video` again, as large and as long and at the same rate, with the lips
+    /// of whoever is seen in it moving to `audio`.
+    LipSync {
+        /// By reference, as every input is.
+        video: MediaRef,
+        /// What is to be seen said, which is as long as the video.
+        audio: MediaRef,
+        seed: u64,
+    },
     /// `text` said aloud, word for word, in one Voice. After the sound comes
     /// a [`JobOutput::Words`], if the Endpoint gives any.
     TextToSpeech {
@@ -219,6 +228,7 @@ impl JobRequest {
             JobRequest::TextToSoundEffect { .. } => Capability::TextToSoundEffect,
             JobRequest::TextToMusic { .. } => Capability::TextToMusic,
             JobRequest::VideoToAudio { .. } => Capability::VideoToAudio,
+            JobRequest::LipSync { .. } => Capability::LipSync,
             JobRequest::TextToSpeech { .. } => Capability::TextToSpeech,
             JobRequest::VoiceClone { .. } => Capability::VoiceClone,
             JobRequest::Alignment { .. } => Capability::Alignment,
@@ -238,6 +248,7 @@ impl JobRequest {
             JobRequest::TextToSoundEffect { .. }
             | JobRequest::TextToMusic { .. }
             | JobRequest::VideoToAudio { .. }
+            | JobRequest::LipSync { .. }
             | JobRequest::TextToSpeech { .. }
             | JobRequest::VoiceClone { .. }
             | JobRequest::Alignment { .. }
@@ -257,6 +268,7 @@ impl JobRequest {
             JobRequest::TextToSoundEffect { .. }
             | JobRequest::TextToMusic { .. }
             | JobRequest::VideoToAudio { .. }
+            | JobRequest::LipSync { .. }
             | JobRequest::TextToSpeech { .. }
             | JobRequest::VoiceClone { .. }
             | JobRequest::Alignment { .. }
@@ -270,7 +282,8 @@ impl JobRequest {
     /// The media this request works from, by reference. The Job layer puts
     /// each in the Job's [`JobWorkspace`] as a [`JobInput`], in this order: a
     /// first image, then the images of each Character, and then the Control
-    /// Maps. Speech and cloning work from the sounds of their Voice.
+    /// Maps. A video comes before its sound. Speech and cloning work from the
+    /// sounds of their Voice.
     pub fn inputs(&self) -> Vec<&MediaRef> {
         let first = match self {
             JobRequest::ImageToVideo { first_image, .. } => Some(first_image),
@@ -279,6 +292,7 @@ impl JobRequest {
         match self {
             JobRequest::TextToSoundEffect { .. } | JobRequest::TextToMusic { .. } => Vec::new(),
             JobRequest::VideoToAudio { video, .. } => vec![video],
+            JobRequest::LipSync { video, audio, .. } => vec![video, audio],
             JobRequest::TextToSpeech { voice, .. } => match voice {
                 VoiceSource::Id(_) => Vec::new(),
                 VoiceSource::References(sounds) => sounds.iter().collect(),

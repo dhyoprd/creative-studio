@@ -282,6 +282,15 @@ pub struct ModelChoice {
 }
 
 impl RejectionReason {
+    /// What the user can do about the Endpoint that Routing chose, once this
+    /// rules it out.
+    pub(crate) fn way_out(&self) -> &'static str {
+        match self.yields_to_a_pin() {
+            true => "Pin it to that one to use it all the same, or to another",
+            false => "Pin it to another",
+        }
+    }
+
     /// Whether a pin wins over it: it says what the project would rather
     /// have, not what is possible.
     fn yields_to_a_pin(&self) -> bool {
@@ -553,6 +562,24 @@ impl<'a> Router<'a> {
             .judge(endpoint, wishes, true)
             .map_err(|reason| RoutingError::PinRuledOut(pin.clone(), reason))?;
         Ok(self.keep_pin(candidate, Vec::new(), capability, wishes))
+    }
+
+    /// The Endpoint `chosen` before, as `wishes` ask by now, or what rules it out
+    /// for them. What yields to a pin doesn't if it is `accepted`. Warnings were
+    /// given when it was chosen.
+    pub(crate) fn hold(
+        &self,
+        chosen: &EndpointDescriptor,
+        accepted: bool,
+        wishes: &Wishes,
+    ) -> Result<Routed, RejectionReason> {
+        let Candidate { quote, .. } = self.judge(chosen, wishes, accepted)?;
+        Ok(Routed {
+            endpoint: chosen.clone(),
+            quote,
+            warnings: Vec::new(),
+            rejected: Vec::new(),
+        })
     }
 
     /// The choice of `candidate`, which a pin covers, with a warning for each

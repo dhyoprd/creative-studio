@@ -25,7 +25,7 @@ use crate::cache::{NodeCache, Tier};
 use crate::character::Crop;
 use crate::character_lock::{self, TakeCharacter};
 use crate::cloning::{Clonings, Plan};
-use crate::compile::{CacheKey, DagNode, ExecutionDag, RunPlan};
+use crate::compile::{CacheKey, DagNode, Earlier, ExecutionDag, RunPlan};
 use crate::consents::Consent;
 use crate::control_map;
 use crate::crop;
@@ -54,10 +54,11 @@ use crate::owner::Owner;
 use crate::pool::WorkerPool;
 use crate::preview::PreviewSink;
 use crate::pricing::Estimate;
-use crate::providers::{EndpointId, ProviderId};
+use crate::providers::{EndpointId, ProviderId, ProviderRegistry};
 use crate::reuse::{Reuse, Standing};
-use crate::routing::RejectionReason;
+use crate::routing::{Circumstances, RejectionReason};
 use crate::services::Services;
+use crate::sound_fill;
 use crate::sound_io::SoundIo;
 use crate::sounds::measure_values;
 use crate::speech::{DagVoice, DagVoiceReference, ToldVoice, insists_on_words};
@@ -397,6 +398,40 @@ pub(crate) fn node_cache(services: &Services, writer: &WriterClient) -> NodeCach
     )
 }
 
+/// What `cache` has for `node`, if a Run whose Nodes ask Routing for `asks`
+/// would take it.
+fn cached(
+    node_types: &NodeRegistry,
+    cache: &NodeCache,
+    node: &DagNode,
+    asks: &Asks,
+) -> Option<NodeOutputs> {
+    let descriptor = node_types.get(&node.node_type)?;
+    let outputs = cache.peek(&node.key, descriptor.cost)?;
+    let is_whole = unfilled_port(descriptor, node, &outputs.values).is_none();
+    (is_whole && asks.take(&outputs.fallbacks)).then_some(outputs)
+}
+
+/// What a graph is compiled in: the registries, what Routing goes by, and what
+/// was made before.
+pub(crate) struct Surroundings {
+    pub(crate) node_types: Arc<NodeRegistry>,
+    pub(crate) providers: Arc<ProviderRegistry>,
+    pub(crate) circumstances: Circumstances,
+    pub(crate) cache: NodeCache,
+}
+
+impl Surroundings {
+    /// What the cache has for `node`, if it has anything that a Run would take.
+    pub(crate) fn made_before(&self, node: &DagNode, asks: &Asks) -> Option<Earlier> {
+        let outputs = cached(&self.node_types, &self.cache, node, asks)?;
+        let media = outputs.values.values().find_map(Value::as_media);
+        Some(Earlier {
+            media: media.map(|media| media.spec.clone()),
+        })
+    }
+}
+
 /// Which results of `dag`, of a Shot or a Cue of `writer`'s project, a Run started now
 /// would find cached or join. Without a `runner` there is nothing to join.
 pub(crate) fn reuse(
@@ -407,16 +442,7 @@ pub(crate) fn reuse(
     runner: Option<&Runner>,
 ) -> Reuse {
     let cache = node_cache(services, writer);
-    let is_cached = |node: &DagNode| {
-        let Some(descriptor) = services.node_types.get(&node.node_type) else {
-            return false;
-        };
-        let outputs = cache.peek(&node.key, descriptor.cost);
-        outputs.is_some_and(|outputs| {
-            unfilled_port(descriptor, node, &outputs.values).is_none()
-                && asks.take(&outputs.fallbacks)
-        })
-    };
+    let is_cached = |node: &DagNode| cached(&services.node_types, &cache, node, asks).is_some();
     Reuse::of(dag, |node| {
         // In this order: a result is cached before it stops being in flight.
         if runner.is_some_and(|runner| runner.is_making(&node.key)) {
@@ -625,6 +651,20 @@ impl NodeEnv {
     ) -> Result<MediaRef, ExecError> {
         self.once(excerpt::key(&sound.blob, range), || {
             excerpt::cut_out(&self.sound_io(), supervisor, sound, range)
+        })
+    }
+
+    /// Fills `sound` up with silence to `length` seconds, or finds it as it was
+    /// filled up before. Stops between blocks once the `supervisor` is
+    /// cancelled.
+    pub(crate) fn filled_up(
+        &self,
+        sound: &MediaRef,
+        length: Rational,
+        supervisor: &dyn Supervisor,
+    ) -> Result<MediaRef, ExecError> {
+        self.once(sound_fill::key(&sound.blob, length), || {
+            sound_fill::fill_up(&self.sound_io(), supervisor, sound, length)
         })
     }
 

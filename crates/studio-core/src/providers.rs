@@ -36,6 +36,8 @@ pub enum Capability {
     /// The effects and ambience that go with a video, as a sound of its own
     /// that is as long.
     VideoToAudio,
+    /// A video again, with the lips of whoever is seen in it moving to a sound.
+    LipSync,
     /// A text said in a Voice. An Endpoint that makes video with sound of its
     /// own doesn't offer it: what is said there is in nobody's Voice.
     TextToSpeech,
@@ -63,6 +65,28 @@ impl Capability {
             | Capability::TextToImage
             | Capability::ImageToVideo
             | Capability::VideoToAudio
+            | Capability::LipSync
+            | Capability::TextToSpeech
+            | Capability::VoiceClone
+            | Capability::Alignment
+            | Capability::DepthEstimation
+            | Capability::FaceDetection
+            | Capability::FaceEmbedding
+            | Capability::PoseEstimation => false,
+        }
+    }
+
+    /// Whether what is made for it is as long as the video it is given, and the
+    /// sound it is given along with that is filled up with silence to its end.
+    pub(crate) fn fills_up_its_sound(self) -> bool {
+        match self {
+            Capability::LipSync => true,
+            Capability::TextToVideo
+            | Capability::TextToImage
+            | Capability::ImageToVideo
+            | Capability::TextToSoundEffect
+            | Capability::TextToMusic
+            | Capability::VideoToAudio
             | Capability::TextToSpeech
             | Capability::VoiceClone
             | Capability::Alignment
@@ -83,6 +107,7 @@ impl Capability {
             | Capability::TextToSoundEffect
             | Capability::TextToMusic
             | Capability::VideoToAudio
+            | Capability::LipSync
             | Capability::TextToSpeech => true,
             Capability::VoiceClone
             | Capability::Alignment
@@ -103,6 +128,7 @@ impl fmt::Display for Capability {
             Capability::TextToSoundEffect => "text_to_sound_effect",
             Capability::TextToMusic => "text_to_music",
             Capability::VideoToAudio => "video_to_audio",
+            Capability::LipSync => "lip_sync",
             Capability::TextToSpeech => "text_to_speech",
             Capability::VoiceClone => "voice_clone",
             Capability::Alignment => "alignment",

@@ -39,6 +39,10 @@ pub struct Limits {
     /// makes is as long.
     #[serde(default, skip_serializing_if = "Durations::is_any")]
     pub durations: Durations,
+    /// The lengths of the sound it takes along with a picture, as it is sent:
+    /// with the silence that fills it up.
+    #[serde(default, skip_serializing_if = "Durations::is_any")]
+    pub sound: Durations,
     /// How many Frames it makes, if it makes video at whatever rate it is
     /// asked for. `durations` then counts for nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -104,7 +108,13 @@ impl FrameCounts {
     }
 }
 
-/// The lengths of video or audio an Endpoint makes, in seconds.
+/// The end of some [`Durations`] that a length goes past.
+enum Past {
+    Shortest(Rational),
+    Longest(Rational),
+}
+
+/// The lengths of video or audio an Endpoint makes, or takes, in seconds.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Durations {
@@ -142,6 +152,23 @@ impl Durations {
             Durations::Any => None,
             Durations::OneOf(offered) => offered.iter().copied().min(),
             Durations::Between { min, .. } => Some(*min),
+        }
+    }
+
+    /// Whether `given` is no longer than the longest of them, give or take what
+    /// containers round their times by, and else what that is.
+    fn reach(&self, given: Rational) -> Result<(), Rational> {
+        let longest = self.longest().filter(|&longest| is_short(longest, given));
+        longest.map_or(Ok(()), Err)
+    }
+
+    /// Whether `given` lies between the shortest and the longest of them, give or
+    /// take what containers round their times by.
+    fn hold(&self, given: Rational) -> Result<(), Past> {
+        self.reach(given).map_err(Past::Longest)?;
+        match self.shortest() {
+            Some(shortest) if is_short(given, shortest) => Err(Past::Shortest(shortest)),
+            _ => Ok(()),
         }
     }
 
@@ -322,6 +349,17 @@ impl fmt::Display for ResolutionChoice {
     }
 }
 
+/// How many seconds of sound are sent along with a picture, filled up with
+/// silence to the end of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SoundWish {
+    /// As many as the picture is long.
+    Lasts(Rational),
+    /// The sound has this many before it is filled up. It isn't known how long
+    /// the picture is, but it can't be shorter.
+    AtLeast(Rational),
+}
+
 /// What a Node asks of whichever Endpoint takes its Job.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Wishes {
@@ -342,6 +380,9 @@ pub struct Wishes {
     /// How large and long that media is, for what `frame_size` and
     /// `duration` leave to it.
     pub source: Extent,
+    /// How long the sound is that is sent along with a picture, as far as that
+    /// is known. It isn't part of `source`.
+    pub sound: Option<SoundWish>,
     /// How the camera is to move, if a Set is wired in.
     pub camera: Option<CameraWish>,
     /// Who is to be recognisable in what is made, in order.
@@ -428,6 +469,12 @@ pub enum LimitUnmet {
     /// makes nothing that short.
     #[error("it makes at least {}, not {}", seconds(*shortest), seconds(*given))]
     SourceTooShort { given: Rational, shortest: Rational },
+    /// The sound it would be sent along with a picture is too long.
+    #[error("it takes at most {} of sound, not {}", seconds(*longest), seconds(*given))]
+    SoundTooLong { given: Rational, longest: Rational },
+    /// The sound it would be sent along with a picture is too short.
+    #[error("it takes at least {} of sound, not {}", seconds(*shortest), seconds(*given))]
+    SoundTooShort { given: Rational, shortest: Rational },
     /// The video it would work from has too many Frames.
     #[error("it takes a video of at most {most} Frames, not {given}")]
     SourceFrames { given: u64, most: u64 },
@@ -614,6 +661,19 @@ impl Limits {
                 None
             }
         };
+        match wishes.sound {
+            Some(SoundWish::Lasts(given)) => self.take_sound(given)?,
+            Some(SoundWish::AtLeast(given)) => {
+                let too_long = |longest| LimitUnmet::Duration {
+                    asked: given,
+                    longest,
+                };
+                self.durations.reach(given).map_err(too_long)?;
+                let too_long = |longest| LimitUnmet::SoundTooLong { given, longest };
+                self.sound.reach(given).map_err(too_long)?;
+            }
+            None => {}
+        }
         let frames = duration.zip(counted).and_then(|(duration, (_, rate))| {
             let rate = Rational::new(i64::from(rate.num()), rate.den()).ok()?;
             let frames = duration.checked_mul(rate)?;
@@ -650,17 +710,22 @@ impl Limits {
     /// Whether it takes media of `given` seconds, for something as long. What
     /// was asked to be just as long as it takes may be a Frame more or less.
     pub fn take_length(&self, given: Rational) -> Result<(), LimitUnmet> {
-        let (shortest, longest) = (self.durations.shortest(), self.durations.longest());
-        if let Some(longest) = longest.filter(|&longest| is_short(longest, given)) {
-            let asked = given;
-            return Err(LimitUnmet::Duration { asked, longest });
-        }
-        match shortest {
-            Some(shortest) if is_short(given, shortest) => {
-                Err(LimitUnmet::SourceTooShort { given, shortest })
-            }
-            _ => Ok(()),
-        }
+        self.durations.hold(given).map_err(|past| match past {
+            Past::Longest(longest) => LimitUnmet::Duration {
+                asked: given,
+                longest,
+            },
+            Past::Shortest(shortest) => LimitUnmet::SourceTooShort { given, shortest },
+        })
+    }
+
+    /// Whether it takes `given` seconds of sound along with a picture, give or
+    /// take what containers round their times by.
+    pub fn take_sound(&self, given: Rational) -> Result<(), LimitUnmet> {
+        self.sound.hold(given).map_err(|past| match past {
+            Past::Longest(longest) => LimitUnmet::SoundTooLong { given, longest },
+            Past::Shortest(shortest) => LimitUnmet::SoundTooShort { given, shortest },
+        })
     }
 
     /// Which of the shapes offered `size` has, if these limits name any. An

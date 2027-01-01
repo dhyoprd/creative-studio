@@ -420,6 +420,12 @@ impl Attempt {
         result
     }
 
+    /// Notes that no Job was submitted, for a reason that may not hold for
+    /// other Endpoints.
+    pub(crate) fn bar(&self, why: WhyMissed) {
+        *self.came_to() = Some(Err(Cause::Barred(Box::new(why))));
+    }
+
     /// The Node's outputs, now that its executor put out `values`.
     pub(crate) fn made(self, values: Values) -> NodeOutputs {
         let came_to = self.came_to().take();
@@ -733,6 +739,7 @@ fn changed(
 pub(crate) mod tests {
     use super::*;
     use crate::blobs::BlobHash;
+    use crate::fitting::LimitUnmet;
     use crate::model::Resolution;
     use crate::time::Rational;
 
@@ -834,6 +841,22 @@ pub(crate) mod tests {
         assert!(asks(|ask| ask.allow_other_models = true).take(&other));
         assert!(asks(|_| {}).take(&same));
         assert!(!asks(|_| {}).take(&other));
+    }
+
+    #[test]
+    fn a_node_that_submitted_nothing_says_whether_others_may_do_it() {
+        let attempt = || Attempt::new(Fallbacks::new(), Estimate::default(), None);
+        assert_eq!(attempt().cause(), Cause::Other);
+
+        let barred = attempt();
+        let unmet = LimitUnmet::SoundTooLong {
+            given: Rational::whole(9),
+            longest: Rational::whole(8),
+        };
+        let reason = RejectionReason::LimitUnmet { unmet };
+        let why = WhyMissed::RuledOut { reason };
+        barred.bar(why.clone());
+        assert_eq!(barred.cause(), Cause::Barred(Box::new(why)));
     }
 
     #[test]

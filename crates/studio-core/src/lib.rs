@@ -77,6 +77,7 @@ mod samples;
 mod secrets;
 mod seed;
 mod services;
+mod sound_fill;
 mod sound_io;
 mod sounds;
 mod speech;

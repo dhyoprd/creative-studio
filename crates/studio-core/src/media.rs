@@ -279,6 +279,17 @@ impl SoundFormat {
         layout: SoundLayout::Stereo,
     };
 
+    /// That of `sound` itself, or two channels if it has more.
+    pub fn of(sound: &AudioSpec) -> SoundFormat {
+        SoundFormat {
+            sample_rate: sound.sample_rate,
+            layout: match sound.channels {
+                1 => SoundLayout::Mono,
+                _ => SoundLayout::Stereo,
+            },
+        }
+    }
+
     /// How long `samples` samples are. `None` if that can't be held exactly.
     pub fn time_of(self, samples: u64) -> Option<Rational> {
         Rational::new(i64::try_from(samples).ok()?, self.sample_rate).ok()

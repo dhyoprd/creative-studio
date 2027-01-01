@@ -756,6 +756,11 @@
           "type": "string"
         },
         {
+          "const": "lip_sync",
+          "description": "A video again, with the lips of whoever is seen in it moving to a sound.",
+          "type": "string"
+        },
+        {
           "const": "text_to_speech",
           "description": "A text said in a Voice. An Endpoint that makes video with sound of its\nown doesn't offer it: what is said there is in nobody's Voice.",
           "type": "string"
@@ -2053,6 +2058,31 @@
           "type": "object"
         },
         {
+          "description": "The sound that is to go with a video goes on after the video has ended.",
+          "properties": {
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "problem": {
+              "const": "sound_outlasts_video",
+              "type": "string"
+            },
+            "sound": {
+              "$ref": "#/$defs/Rational"
+            },
+            "video": {
+              "$ref": "#/$defs/Rational"
+            }
+          },
+          "required": [
+            "problem",
+            "node",
+            "sound",
+            "video"
+          ],
+          "type": "object"
+        },
+        {
           "description": "No Endpoint can fulfil the Capability the Node asks for: either none\noffers it, or every one that does was ruled out.",
           "properties": {
             "capability": {
@@ -2169,6 +2199,31 @@
             },
             "problem": {
               "const": "pin_ruled_out",
+              "type": "string"
+            },
+            "reason": {
+              "$ref": "#/$defs/RejectionReason"
+            }
+          },
+          "required": [
+            "problem",
+            "node",
+            "endpoint",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Endpoint chosen for the Node, before it was known how long what it\nworks from is, can't be used for that. No other is chosen for it, as the\nsame graph has to ask for the same whether or not that was made before.",
+          "properties": {
+            "endpoint": {
+              "$ref": "#/$defs/EndpointId"
+            },
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "problem": {
+              "const": "chosen_ruled_out",
               "type": "string"
             },
             "reason": {
@@ -3563,7 +3618,7 @@
       ]
     },
     "Durations": {
-      "description": "The lengths of video or audio an Endpoint makes, in seconds.",
+      "description": "The lengths of video or audio an Endpoint makes, or takes, in seconds.",
       "oneOf": [
         {
           "const": "any",
@@ -7724,6 +7779,48 @@
           "type": "object"
         },
         {
+          "description": "The sound it would be sent along with a picture is too long.",
+          "properties": {
+            "given": {
+              "$ref": "#/$defs/Rational"
+            },
+            "limit": {
+              "const": "sound_too_long",
+              "type": "string"
+            },
+            "longest": {
+              "$ref": "#/$defs/Rational"
+            }
+          },
+          "required": [
+            "limit",
+            "given",
+            "longest"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The sound it would be sent along with a picture is too short.",
+          "properties": {
+            "given": {
+              "$ref": "#/$defs/Rational"
+            },
+            "limit": {
+              "const": "sound_too_short",
+              "type": "string"
+            },
+            "shortest": {
+              "$ref": "#/$defs/Rational"
+            }
+          },
+          "required": [
+            "limit",
+            "given",
+            "shortest"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The video it would work from has too many Frames.",
           "properties": {
             "given": {
@@ -8260,6 +8357,10 @@
             "$ref": "#/$defs/Resolution"
           },
           "type": "array"
+        },
+        "sound": {
+          "$ref": "#/$defs/Durations",
+          "description": "The lengths of the sound it takes along with a picture, as it is sent:\nwith the silence that fills it up."
         },
         "source_frames": {
           "description": "The most Frames of a video it works from. Without it, any number.",
