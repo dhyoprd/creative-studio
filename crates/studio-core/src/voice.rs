@@ -429,7 +429,7 @@ mod tests {
             range: near,
             duration: Rational::whole(10),
         };
-        let told = "the range of Asset 1, from 0 s to 10001/1000 s, is not inside its 10 s";
+        let told = "the range of Asset 1, from 0 s to 10.001 s, is not inside its 10 s";
         assert_eq!(problem.to_string(), told);
     }
 

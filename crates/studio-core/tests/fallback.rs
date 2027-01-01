@@ -223,6 +223,7 @@ impl Provider for Line {
             .map(|(name, number)| EndpointDescriptor {
                 est_cost_usd: 0.01 * f32::from(number),
                 quality: 0.5,
+                takes_seed: true,
                 ..EndpointDescriptor::new(
                     name,
                     self.id,

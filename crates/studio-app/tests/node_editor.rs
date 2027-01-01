@@ -225,6 +225,7 @@ fn a_client_sees_which_inputs_are_optional_over_both_transports() {
                 ("text_to_video", "pose"),
                 ("text_to_video", "edges"),
                 ("text_to_video", "style"),
+                ("video_to_audio", "prompt"),
             ]
         );
     }

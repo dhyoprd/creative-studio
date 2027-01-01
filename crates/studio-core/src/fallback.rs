@@ -316,8 +316,28 @@ pub(crate) struct Ask {
     /// How large and long what it makes was compiled to be.
     pub(crate) made: Extent,
     /// The first Node whose Job is as large or as long as what this one
-    /// makes, so was costed for `made`.
-    pub(crate) feeds: Option<NodeId>,
+    /// makes, so was costed for `made`. One that goes by the picture counts
+    /// before one that goes by the length alone.
+    pub(crate) feeds: Option<Fed>,
+}
+
+/// A Node whose Job goes by how large or long what it is fed is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Fed {
+    pub(crate) node: NodeId,
+    /// Whether it goes by the picture too, and not by the length alone.
+    pub(crate) by_picture: bool,
+}
+
+impl Fed {
+    /// Whether it could as well be fed `other` as the `one` it was compiled
+    /// for.
+    fn takes_either(self, one: Extent, other: Extent) -> bool {
+        match self.by_picture {
+            true => is_alike(one, other),
+            false => one.duration == other.duration,
+        }
+    }
 }
 
 impl Ask {
@@ -657,8 +677,8 @@ fn unfit(
         return Some(WhyMissed::LessThanAsked { asked, made });
     }
     ask.feeds
-        .filter(|_| !is_alike(quote.made, ask.made))
-        .map(|node| WhyMissed::OtherExtent { node })
+        .filter(|fed| !fed.takes_either(quote.made, ask.made))
+        .map(|fed| WhyMissed::OtherExtent { node: fed.node })
 }
 
 /// The form `taken`, if it follows a camera less closely than `compiled`.
@@ -849,14 +869,29 @@ pub(crate) mod tests {
         let smallest = size(854, 480);
         assert_eq!(why(&already_small, smallest, 4), less(smallest));
 
-        let feeding = Ask {
-            feeds: Some(NodeId(3)),
+        let to = |by_picture| Ask {
+            feeds: Some(Fed {
+                node: NodeId(3),
+                by_picture,
+            }),
             ..ask("film")
         };
+        let feeding = to(true);
         assert_eq!(why(&feeding, full, 4), None);
         let node = NodeId(3);
         assert_eq!(
             why(&feeding, full, 8),
+            Some(WhyMissed::OtherExtent { node })
+        );
+        let larger = size(3840, 2160);
+        assert_eq!(
+            why(&feeding, larger, 4),
+            Some(WhyMissed::OtherExtent { node })
+        );
+        // What is only heard has no size.
+        assert_eq!(why(&to(false), larger, 4), None);
+        assert_eq!(
+            why(&to(false), full, 8),
             Some(WhyMissed::OtherExtent { node })
         );
     }

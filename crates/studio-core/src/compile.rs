@@ -19,7 +19,7 @@ use crate::control::{ControlKind, ControlWish, Strength, is_short};
 use crate::date::Date;
 use crate::error::Error;
 use crate::exec::{MediaRef, SoundLengths};
-use crate::fallback::{Ask, Asks};
+use crate::fallback::{self, Ask, Asks};
 use crate::fitting::{Aspect, Fitted, LimitUnmet, ResolutionChoice, Wishes, seconds};
 use crate::graph::{Node, NodeGraph, NodeId, NodePin, ParamKind, ParamValue, PortRef};
 use crate::ledger::LastResult;
@@ -76,6 +76,9 @@ pub const LANGUAGE_PARAM: &str = "language";
 /// The param with which a Node that speaks insists on Word Timings, which rules
 /// out the Endpoints that give none. Without it they come when they are given.
 pub const WORDS_PARAM: &str = "word_timings";
+/// The param of a Node that makes music that says whether nobody may sing in
+/// it: a [`ParamValue::Bool`].
+pub const INSTRUMENTAL_PARAM: &str = "instrumental";
 /// The resolved param compile gives each generation Node that makes video:
 /// the Edit Rate.
 pub const EDIT_RATE_PARAM: &str = "edit_rate";
@@ -490,6 +493,9 @@ pub enum CompileWarning {
         #[serde(flatten)]
         gap: CloneGap,
     },
+    /// The Endpoint takes no seed, so that of the Node has no effect. Another
+    /// one still makes a new Take.
+    SeedWithoutEffect,
 }
 
 /// That `provider` lists more than was known, for a Job that would cost
@@ -500,6 +506,17 @@ pub(crate) fn price_in_doubt(provider: &ProviderId, known: Usd, listed: Usd) -> 
          not ${known}",
         provider.0
     )
+}
+
+impl CompileWarning {
+    /// Whether it is good to know and no reason to worry: a result is as good
+    /// with it as without.
+    pub fn is_a_remark(&self) -> bool {
+        matches!(
+            self,
+            CompileWarning::PinAgainstScore { .. } | CompileWarning::SeedWithoutEffect
+        )
+    }
 }
 
 impl fmt::Display for CompileWarning {
@@ -515,6 +532,9 @@ impl fmt::Display for CompileWarning {
                 seconds(*made),
                 seconds(*asked)
             ),
+            CompileWarning::SeedWithoutEffect => {
+                f.write_str("the Endpoint takes no seed: the Node's has no effect")
+            }
             CompileWarning::PinAgainstPolicy { rule } => {
                 write!(f, "the pin goes against the Routing Policy: {rule}")
             }
@@ -1232,11 +1252,13 @@ impl<'a> Compiler<'a> {
             self.ask(node, capability, wishes, &routed.quote, &inputs);
             self.made.insert(node.id, routed.quote.made);
             self.resolve(capability, &routed.quote.fitted, &mut params);
+            let seedless = capability.goes_by_seed() && !routed.endpoint.takes_seed;
             endpoint = Some(routed.endpoint);
             cost = Some(routed.quote.cost);
             camera = routed.quote.fitted.camera;
             warnings = routed.quote.fitted.warnings;
             warnings.extend(of_voice.into_iter().flatten());
+            warnings.extend(seedless.then_some(CompileWarning::SeedWithoutEffect));
             warnings.extend(routed.warnings);
             rejected = routed.rejected;
         }
@@ -1461,7 +1483,14 @@ impl<'a> Compiler<'a> {
         if is_as_large || is_as_long {
             for input in inputs {
                 if let Some(ask) = self.asks.0.get_mut(&input.from.node) {
-                    ask.feeds.get_or_insert(node.id);
+                    let fed = fallback::Fed {
+                        node: node.id,
+                        by_picture: is_as_large,
+                    };
+                    let known = ask.feeds.get_or_insert(fed);
+                    if fed.by_picture && !known.by_picture {
+                        *known = fed;
+                    }
                 }
             }
         }
@@ -1493,6 +1522,8 @@ impl<'a> Compiler<'a> {
             Capability::TextToVideo | Capability::ImageToVideo => Some(self.project.edit_rate),
             Capability::TextToImage
             | Capability::TextToSoundEffect
+            | Capability::TextToMusic
+            | Capability::VideoToAudio
             | Capability::TextToSpeech
             | Capability::VoiceClone
             | Capability::Alignment
@@ -1558,12 +1589,16 @@ impl<'a> Compiler<'a> {
         let timed = media.iter().filter(|(port, _)| *port != PortType::Image);
         // Unknown as soon as one of them is.
         let lengths: Option<Vec<Rational>> = timed.map(|(_, made)| made.duration).collect();
-        let source = Extent {
+        let mut source = Extent {
             frame_size: picture.and_then(|(_, made)| made.frame_size),
             duration: lengths.and_then(|lengths| lengths.into_iter().max()),
             frames: media.iter().filter_map(|(_, made)| made.frames).max(),
             text_length: self.text(inputs).map(text_length),
         };
+        if capability == Capability::VideoToAudio {
+            // It makes no picture, whatever that of its video is like.
+            (source.frame_size, source.frames) = (None, None);
+        }
         let duration = match params.get(DURATION_PARAM) {
             Some(ParamValue::Rational(duration)) => Some(*duration),
             _ => None,
@@ -1576,8 +1611,7 @@ impl<'a> Compiler<'a> {
             },
             opens_on_an_image: capability == Capability::ImageToVideo,
         });
-        let any_duration =
-            capability == Capability::TextToSoundEffect && duration == Some(Rational::ZERO);
+        let any_duration = capability.leaves_length_open() && duration == Some(Rational::ZERO);
         Wishes {
             frame_size: asked_size(self.project, capability),
             resolution: match params.get(RESOLUTION_PARAM) {
@@ -1598,6 +1632,7 @@ impl<'a> Compiler<'a> {
                 language: spoken_language(params).map(str::to_owned),
                 words: insists_on_words(params),
             }),
+            instrumental: params.get(INSTRUMENTAL_PARAM) == Some(&ParamValue::Bool(true)),
         }
     }
 
@@ -1616,6 +1651,7 @@ impl<'a> Compiler<'a> {
         let reason = match capability {
             Capability::TextToSpeech => "has no text to speak",
             Capability::Alignment => "has no text to find in the sound",
+            Capability::TextToMusic => "has no text to make music from",
             _ => return,
         };
         if self.text(inputs).is_some_and(|text| text.trim().is_empty()) {
@@ -1891,6 +1927,8 @@ fn asked_size(project: &Project, capability: Capability) -> Option<Format> {
             Some(project.primary_format)
         }
         Capability::TextToSoundEffect
+        | Capability::TextToMusic
+        | Capability::VideoToAudio
         | Capability::TextToSpeech
         | Capability::VoiceClone
         | Capability::Alignment => None,
@@ -2307,6 +2345,16 @@ mod tests {
                 &[("audio", PortType::Audio)],
                 &[("duration", ParamValue::Rational(Rational::ZERO))],
                 Some(Capability::TextToSoundEffect),
+            ),
+            node_type(
+                "text_to_music",
+                &[("prompt", PortType::Text)],
+                &[("audio", PortType::Audio)],
+                &[
+                    ("duration", ParamValue::Rational(Rational::ZERO)),
+                    (INSTRUMENTAL_PARAM, ParamValue::Bool(false)),
+                ],
+                Some(Capability::TextToMusic),
             ),
             node_type(
                 "listen",
@@ -3153,6 +3201,73 @@ mod tests {
             (duration(Rational::ZERO), "$0.30".to_owned()),
             "the Model decides, and it may be its longest"
         );
+    }
+
+    #[test]
+    fn music_that_is_to_be_instrumental_goes_where_that_is_promised() {
+        let sings = endpoint("sings", &[Capability::TextToMusic]);
+        let promises = EndpointDescriptor {
+            limits: Limits {
+                instrumental: true,
+                ..Limits::default()
+            },
+            // The last choice otherwise.
+            quality: 0.1,
+            ..endpoint("promises", &[Capability::TextToMusic])
+        };
+        let compiled = |instrumental, endpoints: &[EndpointDescriptor]| {
+            let mut graph = Graph::default();
+            let prompt = graph.add("prompt");
+            let music = graph.add("text_to_music");
+            graph.connect(prompt, "text", music, "prompt");
+            graph.output(music);
+            let instrumental = ParamValue::Bool(instrumental);
+            graph.set(music, INSTRUMENTAL_PARAM, instrumental);
+            compile_with(graph, endpoints)
+        };
+        let chosen = |instrumental, endpoints: &[EndpointDescriptor]| {
+            let dag = compiled(instrumental, endpoints).unwrap();
+            dag.nodes[1].endpoint.clone().unwrap().id.0
+        };
+        let both = [sings.clone(), promises];
+
+        assert_eq!(chosen(false, &both), "sings");
+        assert_eq!(chosen(true, &both), "promises");
+        let refused = errors(compiled(true, &[sings]));
+        let unmet = LimitUnmet::Instrumental;
+        assert_eq!(
+            refused[0].rejected()[0].reason,
+            RejectionReason::LimitUnmet { unmet }
+        );
+    }
+
+    /// It isn't ruled out for that, and what has no seed to begin with isn't
+    /// told of.
+    #[test]
+    fn a_node_is_told_if_its_endpoint_takes_no_seed() {
+        let warnings = |takes_seed| {
+            let mut graph = Graph::default();
+            let prompt = graph.add("prompt");
+            let sound = graph.add("sound_effect");
+            graph.connect(prompt, "text", sound, "prompt");
+            graph.output(sound);
+            graph.set(sound, "duration", ParamValue::Rational(Rational::whole(5)));
+            let sounds = EndpointDescriptor {
+                takes_seed,
+                ..endpoint("sounds", &[Capability::TextToSoundEffect])
+            };
+            let dag = compile_with(graph, &[sounds]).unwrap();
+            dag.nodes[1].warnings.clone()
+        };
+
+        assert_eq!(warnings(true), []);
+        let seedless = warnings(false);
+        assert_eq!(seedless, [CompileWarning::SeedWithoutEffect]);
+        assert_eq!(
+            seedless[0].to_string(),
+            "the Endpoint takes no seed: the Node's has no effect"
+        );
+        assert!(!Capability::Alignment.goes_by_seed());
     }
 
     /// An Endpoint for `capability` that charges `amount` for each `per`.

@@ -193,6 +193,8 @@ impl Frames {
                 ..
             } => (frame_size, seed, (*duration, rate_of(*rate))),
             JobRequest::TextToSoundEffect { .. }
+            | JobRequest::TextToMusic { .. }
+            | JobRequest::VideoToAudio { .. }
             | JobRequest::TextToSpeech { .. }
             | JobRequest::VoiceClone { .. } => {
                 return Err(unsupported("a sound has no frames".to_owned()));
@@ -626,6 +628,8 @@ fn content_hash(request: &JobRequest) -> u64 {
             )
         }
         JobRequest::TextToSoundEffect { .. }
+        | JobRequest::TextToMusic { .. }
+        | JobRequest::VideoToAudio { .. }
         | JobRequest::TextToSpeech { .. }
         | JobRequest::VoiceClone { .. } => unreachable!("a sound has no frames"),
         JobRequest::DepthEstimation { .. }

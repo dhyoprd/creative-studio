@@ -17,7 +17,8 @@ use common::secrecy::{KEY, clear, set};
 use common::ui::UiHarness;
 use common::weights::{depth_shot, host, id, manifest};
 use egui::Key;
-use egui_kittest::kittest::Queryable;
+use egui::accesskit::Role;
+use egui_kittest::kittest::{NodeT, Queryable};
 use studio_core::api::{Command, Reply};
 use studio_core::{
     CancelOutcome, Capability, Date, EndpointChoice, EndpointDescriptor, EndpointId, JobHandle,
@@ -589,6 +590,7 @@ fn a_sound_effect_shows_its_price_and_that_a_duration_of_0_is_the_models_choice(
     assert!(ui.has("Its Job costs $0.06"));
     assert!(ui.has("0 s: the Model decides how long it is"));
     assert!(ui.has("New cost $0.06"));
+    assert!(ui.has("The Endpoint takes no seed: the Node's has no effect."));
 
     write(&mut ui, "Param duration", "5");
     ui.wait_until("the price of 5 s", |ui| ui.has("Its Job costs $0.04"));
@@ -627,6 +629,69 @@ fn a_sound_effect_shows_its_price_and_that_a_duration_of_0_is_the_models_choice(
     ] {
         assert!(shows(&ui, text), "{text}");
     }
+}
+
+fn with_sounds() -> TestRoot {
+    TestRoot::with_config(|config| config.providers.test_provider.sounds = true)
+}
+
+#[test]
+fn music_is_priced_by_its_length_and_kept_instrumental() {
+    let mut ui = selected(with_sounds(), "text_to_music");
+    let prompt = Command::SetParam {
+        project: ui.engine_project().0,
+        owner: shot_id(&ui).into(),
+        node: NodeId(1),
+        name: "text".to_owned(),
+        value: Some(ParamValue::Text("Slow strings".to_owned())),
+    };
+    ui.root.apply(prompt).unwrap();
+    let title = ui.painted_at("Text to music #2")[0].center();
+    ui.click_at(title);
+
+    assert!(ui.has("Goes to test/text-to-music"));
+    assert!(ui.has("0 s: the Model decides how long it is"));
+    assert!(ui.has("Its Job costs $0.50"));
+    assert!(!ui.mentions("takes no seed"));
+    write(&mut ui, "Param duration", "90");
+    ui.wait_until("the price of two started minutes", |ui| {
+        ui.has("Its Job costs $0.20")
+    });
+    let is_checkbox =
+        |node: &egui_kittest::Node<'_>| node.accesskit_node().role() == Role::CheckBox;
+    let named = ui.harness.query_all_by_label("instrumental");
+    let checkboxes: Vec<_> = named.filter(is_checkbox).collect();
+    checkboxes[0].click();
+    drop(checkboxes);
+    ui.settle();
+    let instrumental = ParamValue::Bool(true);
+    assert_eq!(node(&ui).params.get("instrumental"), Some(&instrumental));
+}
+
+/// The last in a menu that is higher than the window.
+#[test]
+fn foley_is_added_from_the_end_of_the_menu() {
+    let mut ui = selected(with_sounds(), "text_to_music");
+
+    ui.click("Add Node");
+    click(&mut ui, "Video to audio");
+    ui.harness.run_steps(5);
+    ui.settle();
+
+    let project = ui.engine_project().1.project;
+    let shot = project.storyboard.shot(shot_id(&ui)).unwrap();
+    let added = shot.graph.node(NodeId(3)).expect("a third Node");
+    assert_eq!(added.node_type.0, "video_to_audio");
+}
+
+#[test]
+fn a_foley_node_without_a_video_says_so() {
+    let mut ui = selected(with_sounds(), "video_to_audio");
+    let title = ui.painted_at("Video to audio #2")[0].center();
+    ui.click_at(title);
+    assert!(ui.has("Video to audio (Node 2)"));
+    // On the Node, in the Inspector and as a problem of the graph.
+    assert!(shows(&ui, "Node 2's input \"video\" is not connected"));
 }
 
 /// The Endpoints of a real catalogue, whose Jobs nobody runs here.

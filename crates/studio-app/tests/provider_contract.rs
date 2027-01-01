@@ -183,13 +183,19 @@ fn is_of_the_shape_asked(made: &MediaSpec, request: &JobRequest) {
             frame_size,
             ..
         } => (frame_size, Some(duration)),
-        JobRequest::TextToSoundEffect { duration, .. } => {
-            let MediaSpec::Audio(sound) = made else {
-                panic!("{request:?} made {made:?}");
-            };
+        JobRequest::TextToSoundEffect { .. }
+        | JobRequest::TextToMusic { .. }
+        | JobRequest::VideoToAudio { .. } => {
             // Compressed sound comes in blocks of some hundredths of a second.
-            let made = sound.duration.checked_add(Rational::new(1, 10).unwrap());
-            assert!(duration.is_none_or(|asked| made.unwrap() >= asked));
+            let made = length_of_sound(made).checked_add(Rational::new(1, 10).unwrap());
+            let (made, asked) = (made.unwrap(), length_asked(request));
+            assert!(asked.is_none_or(|asked| made >= asked));
+            if let JobRequest::VideoToAudio { .. } = request {
+                // As long as the video, and not only long enough.
+                let slack = Rational::new(1, 5).unwrap();
+                let most = asked.unwrap().checked_add(slack).unwrap();
+                assert!(made <= most, "{made} is longer than the video");
+            }
             return;
         }
         JobRequest::TextToSpeech { .. } => return is_speech(made),
@@ -239,11 +245,11 @@ fn is_as_asked(made: &MediaSpec, request: &JobRequest) {
         | JobRequest::VoiceClone { .. } => {
             panic!("{request:?} makes no media")
         }
-        JobRequest::TextToSoundEffect { duration, .. } => {
-            let MediaSpec::Audio(sound) = made else {
-                panic!("{request:?} made {made:?}");
-            };
-            assert!(duration.is_none_or(|asked| sound.duration == asked));
+        JobRequest::TextToSoundEffect { .. }
+        | JobRequest::TextToMusic { .. }
+        | JobRequest::VideoToAudio { .. } => {
+            let made = length_of_sound(made);
+            assert!(length_asked(request).is_none_or(|asked| made == asked));
             return;
         }
         JobRequest::TextToSpeech { .. } => return is_speech(made),
@@ -262,13 +268,31 @@ fn is_as_asked(made: &MediaSpec, request: &JobRequest) {
     }
 }
 
+/// How long `made` is, which is to be a sound and nothing else.
+fn length_of_sound(made: &MediaSpec) -> Rational {
+    match made {
+        MediaSpec::Audio(sound) => sound.duration,
+        other => panic!("the sound is {other:?}"),
+    }
+}
+
+/// How long the sound that `request` asks for is to be, if it says.
+fn length_asked(request: &JobRequest) -> Option<Rational> {
+    match request {
+        JobRequest::TextToSoundEffect { duration, .. }
+        | JobRequest::TextToMusic { duration, .. } => *duration,
+        JobRequest::VideoToAudio { video, .. } => match &video.spec {
+            MediaSpec::Video(video) => Some(video.duration),
+            other => panic!("the video is {other:?}"),
+        },
+        other => panic!("{other:?} asks for no length of sound"),
+    }
+}
+
 /// Whether `made` is a sound of some length: how long a text takes to say is up
 /// to the Model.
 fn is_speech(made: &MediaSpec) {
-    let MediaSpec::Audio(sound) = made else {
-        panic!("speech is {made:?}");
-    };
-    assert!(sound.duration > Rational::ZERO, "{sound:?}");
+    assert!(length_of_sound(made) > Rational::ZERO, "{made:?}");
 }
 
 /// Whether `made` is as large as `source`, and a video with as many Frames
@@ -1468,6 +1492,48 @@ fn speaking_by_sounds() -> Subject {
     subject
 }
 
+/// The test Provider making music of a second and a half, instrumental or not.
+fn making_music() -> Subject {
+    let music = |duration, instrumental| JobRequest::TextToMusic {
+        prompt: "A lighthouse at dusk".to_owned(),
+        duration,
+        instrumental,
+        seed: 7,
+    };
+    let length = Rational::new(3, 2).ok();
+    let mut subject = test_provider(false, |prompt, seed| JobRequest::TextToMusic {
+        prompt: prompt.to_owned(),
+        duration: Rational::new(3, 2).ok(),
+        instrumental: true,
+        seed,
+    });
+    subject
+        .others
+        .extend([music(length, false), music(Some(Rational::whole(2)), true)]);
+    subject
+}
+
+/// The test Provider making the sound that goes with a video.
+fn making_foley() -> Subject {
+    let foley = |file: &str, prompt: Option<&str>, seed| JobRequest::VideoToAudio {
+        video: media(&fixture(file)),
+        prompt: prompt.map(str::to_owned),
+        seed,
+    };
+    let mut subject = test_provider(false, |prompt, seed| JobRequest::VideoToAudio {
+        video: media(&fixture("counter-vp9.webm")),
+        prompt: Some(prompt.to_owned()),
+        seed,
+    });
+    subject.others.extend([
+        foley("counter-vp9.webm", None, 7),
+        foley("counter-h264.mp4", Some("A lighthouse at dusk"), 7),
+    ]);
+    let files = ["counter-vp9.webm", "counter-h264.mp4"];
+    subject.files = files.map(fixture).into();
+    subject
+}
+
 /// The user's only Provider Key.
 struct TestKey;
 
@@ -1742,6 +1808,9 @@ contract_suite!(
         seed,
     })
 );
+contract_suite!(the_test_provider_making_music, making_music());
+contract_suite!(the_test_provider_making_foley, making_foley());
+input_suite!(the_test_provider_given_a_video_to_hear, making_foley());
 contract_suite!(the_test_provider_speaking_by_id, speaking_by_id());
 contract_suite!(the_test_provider_speaking_by_sounds, speaking_by_sounds());
 input_suite!(

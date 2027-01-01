@@ -32,6 +32,10 @@ pub enum Capability {
     TextToImage,
     ImageToVideo,
     TextToSoundEffect,
+    TextToMusic,
+    /// The effects and ambience that go with a video, as a sound of its own
+    /// that is as long.
+    VideoToAudio,
     /// A text said in a Voice. An Endpoint that makes video with sound of its
     /// own doesn't offer it: what is said there is in nobody's Voice.
     TextToSpeech,
@@ -50,6 +54,46 @@ pub enum Capability {
     PoseEstimation,
 }
 
+impl Capability {
+    /// Whether a `duration` of 0 leaves the length of what is made to the Model.
+    pub fn leaves_length_open(self) -> bool {
+        match self {
+            Capability::TextToSoundEffect | Capability::TextToMusic => true,
+            Capability::TextToVideo
+            | Capability::TextToImage
+            | Capability::ImageToVideo
+            | Capability::VideoToAudio
+            | Capability::TextToSpeech
+            | Capability::VoiceClone
+            | Capability::Alignment
+            | Capability::DepthEstimation
+            | Capability::FaceDetection
+            | Capability::FaceEmbedding
+            | Capability::PoseEstimation => false,
+        }
+    }
+
+    /// Whether what is made for it goes by a seed, if the Endpoint takes one.
+    /// What is found in media, and a voice made from sounds, has none.
+    pub(crate) fn goes_by_seed(self) -> bool {
+        match self {
+            Capability::TextToVideo
+            | Capability::TextToImage
+            | Capability::ImageToVideo
+            | Capability::TextToSoundEffect
+            | Capability::TextToMusic
+            | Capability::VideoToAudio
+            | Capability::TextToSpeech => true,
+            Capability::VoiceClone
+            | Capability::Alignment
+            | Capability::DepthEstimation
+            | Capability::FaceDetection
+            | Capability::FaceEmbedding
+            | Capability::PoseEstimation => false,
+        }
+    }
+}
+
 impl fmt::Display for Capability {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -57,6 +101,8 @@ impl fmt::Display for Capability {
             Capability::TextToImage => "text_to_image",
             Capability::ImageToVideo => "image_to_video",
             Capability::TextToSoundEffect => "text_to_sound_effect",
+            Capability::TextToMusic => "text_to_music",
+            Capability::VideoToAudio => "video_to_audio",
             Capability::TextToSpeech => "text_to_speech",
             Capability::VoiceClone => "voice_clone",
             Capability::Alignment => "alignment",

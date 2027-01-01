@@ -49,6 +49,8 @@ pub enum PriceUnit {
     /// is also for a Provider that doesn't say how it bills a part of a
     /// second, so that the estimate isn't lower than the bill.
     StartedSecond,
+    /// Each minute of video or audio made, a started one as a whole one.
+    StartedMinute,
     /// Each million pixels of a picture.
     Megapixel,
     /// Each million pixels of a picture for each second it is made for.
@@ -137,6 +139,7 @@ impl Price {
             PriceUnit::Job => Some((1, 1)),
             PriceUnit::OutputSecond => seconds,
             PriceUnit::StartedSecond => seconds.map(|(num, den)| (num.div_ceil(den), 1)),
+            PriceUnit::StartedMinute => seconds.map(|(num, den)| (num.div_ceil(60 * den), 1)),
             PriceUnit::Megapixel => megapixels,
             PriceUnit::SecondMegapixel => seconds.zip(megapixels).map(|(s, m)| {
                 // At most 2^63 by 2^64, and 2^32 by 10^6.
@@ -305,6 +308,26 @@ mod tests {
             ((1, 1), "0.04"),
             ((1001, 1000), "0.08"),
             ((19, 2), "0.40"),
+        ] {
+            assert_eq!(
+                price.estimate(&made(None, Some(length)), None),
+                exactly(cost),
+                "{length:?}"
+            );
+        }
+        assert_eq!(price.estimate(&made(None, None), None), AT_LEAST_NOTHING);
+    }
+
+    #[test]
+    fn a_started_minute_costs_as_much_as_a_whole_one() {
+        let price = price("0.15", PriceUnit::StartedMinute);
+
+        for (length, cost) in [
+            ((0, 1), "0"),
+            ((1, 2), "0.15"),
+            ((60, 1), "0.15"),
+            ((60_001, 1000), "0.30"),
+            ((150, 1), "0.45"),
         ] {
             assert_eq!(
                 price.estimate(&made(None, Some(length)), None),

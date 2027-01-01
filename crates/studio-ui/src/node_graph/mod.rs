@@ -289,6 +289,11 @@ fn run_cost(ui: &mut Ui, compiled: &Compiled) {
     }
 }
 
+/// How far the menu of Node types stays from the bottom of the window.
+const MENU_MARGIN: f32 = 16.0;
+/// How high it is at least, if it scrolls. egui moves it up if need be.
+const MENU_LEAST_HEIGHT: f32 = 240.0;
+
 /// One button per Node type that the graph of `owned` may have, each adding a
 /// Node of that type.
 fn node_type_buttons(
@@ -301,12 +306,20 @@ fn node_type_buttons(
         ui.weak("No Node types are registered");
     }
     let fits = |node_type: &&NodeTypeDescriptor| owned.set.is_some() || !node_type.reads_set;
-    for node_type in types.iter().filter(fits) {
-        if ui.button(type_title(&node_type.id)).clicked() {
-            out.edits.push(Edit::AddNode(node_type.id.clone()));
-            ui.close();
-        }
-    }
+    // There are more of them than a small window is high.
+    let room = ui.ctx().content_rect().bottom() - ui.cursor().top() - MENU_MARGIN;
+    let height = room.max(MENU_LEAST_HEIGHT);
+    egui::ScrollArea::vertical()
+        .max_height(height)
+        .min_scrolled_height(height)
+        .show(ui, |ui| {
+            for node_type in types.iter().filter(fits) {
+                if ui.button(type_title(&node_type.id)).clicked() {
+                    out.edits.push(Edit::AddNode(node_type.id.clone()));
+                    ui.close();
+                }
+            }
+        });
 }
 
 /// A Node type's name as the user reads it: `text_to_video` is "Text to

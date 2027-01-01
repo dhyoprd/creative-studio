@@ -175,16 +175,16 @@ pub struct ControlWish {
     pub length: Option<Rational>,
 }
 
-/// A video map may be this much shorter than its clip: containers
-/// round their times, and a rate rarely divides a length. Its last Frame is
+/// Media may be this much shorter than it has to be: containers round their
+/// times, and a rate rarely divides a length. The last Frame of a video map is
 /// then shown for a moment longer.
 const SLACK_MILLIS: i64 = 50;
 
-/// Whether a map of `length` seconds ends before a clip of `clip` seconds.
-pub(crate) fn is_short(length: Rational, clip: Rational) -> bool {
+/// Whether `length` seconds of media end before `wanted` seconds do.
+pub(crate) fn is_short(length: Rational, wanted: Rational) -> bool {
     let slack = Rational::new(SLACK_MILLIS, 1000).unwrap_or(Rational::ZERO);
     let covered = length.checked_add(slack);
-    covered.is_some_and(|covered| covered < clip)
+    covered.is_some_and(|covered| covered < wanted)
 }
 
 /// The strength of a Control Map as an Endpoint is asked for it.

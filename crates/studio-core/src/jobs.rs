@@ -107,6 +107,26 @@ pub enum JobRequest {
         duration: Option<Rational>,
         seed: u64,
     },
+    /// Music from a text prompt.
+    TextToMusic {
+        prompt: String,
+        /// Seconds. Without them the Model decides, by the prompt.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration: Option<Rational>,
+        /// Whether nobody may sing in it. Otherwise that is up to the prompt.
+        instrumental: bool,
+        seed: u64,
+    },
+    /// The effects and ambience that go with `video`, as a sound that is as
+    /// long. The one output is that sound alone.
+    VideoToAudio {
+        /// By reference, as every input is.
+        video: MediaRef,
+        /// What is to be heard. Without it the Model goes by the picture.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt: Option<String>,
+        seed: u64,
+    },
     /// `text` said aloud, word for word, in one Voice. After the sound comes
     /// a [`JobOutput::Words`], if the Endpoint gives any.
     TextToSpeech {
@@ -197,6 +217,8 @@ impl JobRequest {
             JobRequest::TextToImage { .. } => Capability::TextToImage,
             JobRequest::ImageToVideo { .. } => Capability::ImageToVideo,
             JobRequest::TextToSoundEffect { .. } => Capability::TextToSoundEffect,
+            JobRequest::TextToMusic { .. } => Capability::TextToMusic,
+            JobRequest::VideoToAudio { .. } => Capability::VideoToAudio,
             JobRequest::TextToSpeech { .. } => Capability::TextToSpeech,
             JobRequest::VoiceClone { .. } => Capability::VoiceClone,
             JobRequest::Alignment { .. } => Capability::Alignment,
@@ -214,6 +236,8 @@ impl JobRequest {
             | JobRequest::TextToImage { characters, .. }
             | JobRequest::ImageToVideo { characters, .. } => characters,
             JobRequest::TextToSoundEffect { .. }
+            | JobRequest::TextToMusic { .. }
+            | JobRequest::VideoToAudio { .. }
             | JobRequest::TextToSpeech { .. }
             | JobRequest::VoiceClone { .. }
             | JobRequest::Alignment { .. }
@@ -231,6 +255,8 @@ impl JobRequest {
             | JobRequest::TextToImage { controls, .. }
             | JobRequest::ImageToVideo { controls, .. } => controls,
             JobRequest::TextToSoundEffect { .. }
+            | JobRequest::TextToMusic { .. }
+            | JobRequest::VideoToAudio { .. }
             | JobRequest::TextToSpeech { .. }
             | JobRequest::VoiceClone { .. }
             | JobRequest::Alignment { .. }
@@ -251,7 +277,8 @@ impl JobRequest {
             _ => None,
         };
         match self {
-            JobRequest::TextToSoundEffect { .. } => Vec::new(),
+            JobRequest::TextToSoundEffect { .. } | JobRequest::TextToMusic { .. } => Vec::new(),
+            JobRequest::VideoToAudio { video, .. } => vec![video],
             JobRequest::TextToSpeech { voice, .. } => match voice {
                 VoiceSource::Id(_) => Vec::new(),
                 VoiceSource::References(sounds) => sounds.iter().collect(),

@@ -4,8 +4,8 @@
 use std::path::Path;
 
 use studio_core::{
-    JobRequest, MediaError, MediaWriter, ProviderError, Rational, SampleDepth, SoundFormat,
-    SoundLayout, VoiceSource, Word, text_length,
+    BlobHash, JobRequest, MediaError, MediaSpec, MediaWriter, ProviderError, Rational, SampleDepth,
+    SoundFormat, SoundLayout, VoiceSource, Word, text_length,
 };
 
 use super::frames::{FOLD_START, fold};
@@ -78,19 +78,67 @@ impl SpokenStamp {
     /// Reads it from the `samples` of one channel of all of the speech, or
     /// `None` if they are no such tones.
     pub fn read(samples: &[f32]) -> Option<SpokenStamp> {
-        let mut tones = samples
-            .chunks_exact((samples.len() / 3).max(1))
-            .map(|tone| {
-                let turns = tone.iter().position(|sample| *sample < 0.0)?;
-                u64::try_from(turns).ok().filter(|turns| *turns > 0)
-            });
-        let mut next = || tones.next().flatten();
-        Some(SpokenStamp {
-            text: next()?,
-            voice: next()?,
-            seed: next()?,
-        })
+        let [text, voice, seed] = read_three(samples)?;
+        Some(SpokenStamp { text, voice, seed })
     }
+}
+
+/// What a test hears in music and foley: three tones of about the same length,
+/// one after another, by their half periods. The first stands for the prompt
+/// and the third for the seed. The second stands for the rest it was made by:
+/// of foley the video, and of music whether it is instrumental.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SoundStamp {
+    pub prompt: u64,
+    pub rest: u64,
+    pub seed: u64,
+}
+
+impl SoundStamp {
+    /// That of music.
+    pub fn music(prompt: &str, instrumental: bool, seed: u64) -> SoundStamp {
+        SoundStamp::new(prompt, &[u8::from(instrumental)], seed)
+    }
+
+    /// That of the foley of `video`, without words if `prompt` is blank.
+    pub fn foley(prompt: &str, video: BlobHash, seed: u64) -> SoundStamp {
+        SoundStamp::new(prompt, video.to_hex().as_bytes(), seed)
+    }
+
+    fn new(prompt: &str, rest: &[u8], seed: u64) -> SoundStamp {
+        SoundStamp {
+            prompt: pitch(fold(FOLD_START, prompt.as_bytes())),
+            rest: pitch(fold(FOLD_START, rest)),
+            seed: pitch(fold(FOLD_START, &seed.to_le_bytes())),
+        }
+    }
+
+    /// Reads it from the `samples` of one channel of all of the sound, or
+    /// `None` if they are no such tones.
+    pub fn read(samples: &[f32]) -> Option<SoundStamp> {
+        let [prompt, rest, seed] = read_three(samples)?;
+        Some(SoundStamp { prompt, rest, seed })
+    }
+
+    /// Its tones, over `duration` seconds in all.
+    fn tones(self, duration: Rational) -> Tones {
+        let samples = SoundFormat::PROJECT.first_sample(duration);
+        let stamp = [self.prompt, self.rest, self.seed];
+        Tones::in_thirds(stamp, samples, SoundLayout::Stereo)
+    }
+}
+
+/// The half periods of three tones of the same length, one after another, or
+/// `None` if `samples` are no such tones.
+fn read_three(samples: &[f32]) -> Option<[u64; 3]> {
+    let mut tones = samples
+        .chunks_exact((samples.len() / 3).max(1))
+        .map(|tone| {
+            let turns = tone.iter().position(|sample| *sample < 0.0)?;
+            u64::try_from(turns).ok().filter(|turns| *turns > 0)
+        });
+    let mut next = || tones.next().flatten();
+    Some([next()?, next()?, next()?])
 }
 
 /// When each word of `text` is said if every character of it takes as long, over
@@ -125,6 +173,20 @@ pub(super) struct Tones {
 }
 
 impl Tones {
+    /// Tones of three `half_periods` that share `samples` alike, as far as
+    /// those go into three.
+    fn in_thirds(half_periods: [u64; 3], samples: u64, layout: SoundLayout) -> Tones {
+        let mut tones = half_periods.map(|half_period| Tone {
+            half_period,
+            samples: samples / 3,
+        });
+        tones[2].samples += samples % 3;
+        Tones {
+            tones: tones.into(),
+            layout,
+        }
+    }
+
     /// The sound of `request`, whose inputs, if it has any, have this `digest`.
     pub(super) fn new(request: &JobRequest, digest: Option<u64>) -> Result<Tones, ProviderError> {
         match request {
@@ -145,6 +207,28 @@ impl Tones {
                     layout: SoundLayout::Stereo,
                 })
             }
+            JobRequest::TextToMusic {
+                prompt,
+                duration,
+                instrumental,
+                seed,
+            } => {
+                let duration = duration.unwrap_or(Rational::whole(1));
+                Ok(SoundStamp::music(prompt, *instrumental, *seed).tones(duration))
+            }
+            JobRequest::VideoToAudio {
+                video,
+                prompt,
+                seed,
+            } => {
+                let MediaSpec::Video(spec) = &video.spec else {
+                    return Err(ProviderError::Unsupported {
+                        reason: "only a video has foley".to_owned(),
+                    });
+                };
+                let prompt = prompt.as_deref().unwrap_or_default();
+                Ok(SoundStamp::foley(prompt, video.blob, *seed).tones(spec.duration))
+            }
             JobRequest::TextToSpeech {
                 text, voice, seed, ..
             } => {
@@ -155,14 +239,9 @@ impl Tones {
                     }
                 };
                 let characters = u64::from(text_length(text).max(SHORTEST));
-                let tone = |half_period| Tone {
-                    half_period,
-                    samples: characters * SAMPLES_PER_CHARACTER / 3,
-                };
-                Ok(Tones {
-                    tones: [stamp.text, stamp.voice, stamp.seed].map(tone).into(),
-                    layout: SoundLayout::Mono,
-                })
+                let samples = characters * SAMPLES_PER_CHARACTER;
+                let stamp = [stamp.text, stamp.voice, stamp.seed];
+                Ok(Tones::in_thirds(stamp, samples, SoundLayout::Mono))
             }
             other => Err(ProviderError::Unsupported {
                 reason: format!("{} makes no sound", other.capability()),

@@ -19,8 +19,8 @@ use egui_snarl::ui::{PinInfo, SnarlPin, SnarlStyle, SnarlViewer, SnarlWidget};
 use egui_snarl::{InPin, InPinId, NodeId as SnarlId, OutPin, OutPinId, Snarl};
 use studio_core::api::NodeOutcome;
 use studio_core::{
-    Asset, CompileWarning, EditorPosition, Node, NodeEditor, NodeGraph, NodeId, NodeTypeDescriptor,
-    NodeTypeId, Owned, Owner, PortDecl, PortRef, PortType,
+    Asset, EditorPosition, Node, NodeEditor, NodeGraph, NodeId, NodeTypeDescriptor, NodeTypeId,
+    Owned, Owner, PortDecl, PortRef, PortType,
 };
 
 use super::{Edit, Outcome, node_type_buttons, port_color, position_of, type_title, warning};
@@ -762,8 +762,8 @@ fn routing(ui: &mut Ui, compiled: &Compiled, node: NodeId) {
 fn remarks(ui: &mut Ui, compiled: &Compiled, node: NodeId) {
     let warnings = compiled.node(node).map_or(&[][..], |node| &node.warnings);
     for each in warnings {
-        // The Inspector says it: the pin is as the user chose, and all is well.
-        if !matches!(each, CompileWarning::PinAgainstScore { .. }) {
+        // The Inspector says the others.
+        if !each.is_a_remark() {
             warning(ui, each);
         }
     }
@@ -857,7 +857,8 @@ mod tests {
     use crate::legible::tests::assert_legible_everywhere;
     use crate::runs::UnderWay;
     use studio_core::{
-        Capability, CompileError, EndpointId, Reach, Rejection, RejectionReason, ShotId,
+        Capability, CompileError, CompileWarning, EndpointId, Reach, Rejection, RejectionReason,
+        ShotId,
     };
 
     #[test]

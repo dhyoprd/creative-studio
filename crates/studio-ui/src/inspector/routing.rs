@@ -167,8 +167,7 @@ fn chosen(
     ui.label(why(project, node, endpoint, choices));
     for each in &routed.warnings {
         match each {
-            // It is what the user chose, and no reason to worry.
-            CompileWarning::PinAgainstScore { .. } => ui.label(sentence(&each.to_string())),
+            remark if remark.is_a_remark() => ui.label(sentence(&remark.to_string())),
             // Said where the camera is.
             CompileWarning::CameraLoss { .. } => continue,
             // Said where the Characters are.
