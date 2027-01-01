@@ -15,7 +15,8 @@ use crate::asset::AssetId;
 use crate::camera::{CameraKey, CameraSample, CameraTimes};
 use crate::camera_moves::{CameraMove, CameraReading};
 use crate::character::{CharacterId, CharacterReference};
-use crate::compile::ExecutionDag;
+use crate::cloning::{CloneStanding, CloningOutcome, VoiceClone};
+use crate::compile::{CompileWarning, ExecutionDag};
 use crate::cue::CueId;
 use crate::cue_fit::{CueFit, FitOfCue, UnplacedCue};
 use crate::drift::DriftSource;
@@ -276,7 +277,8 @@ pub enum Command {
         name: String,
     },
     /// Deletes a Voice, even one that Characters speak in, who then have none.
-    /// Undo gives it back to them.
+    /// Undo gives it back to them. Its clones stay with their Providers, and
+    /// the reply names them: `remove_clone` is for those.
     DeleteVoice {
         project: ProjectId,
         voice: VoiceId,
@@ -298,9 +300,10 @@ pub enum Command {
     },
     /// Has a Voice speak with one of a Provider's ready-made voices. It holds for
     /// every Endpoint of the Provider that has the same set of voices, and takes
-    /// the place of another ready-made voice from that set. Neither the Provider
-    /// nor its voice is checked, since a project may come from somebody who has
-    /// Providers that aren't here.
+    /// the place of another ready-made voice from that set. One of the project's
+    /// clones is bound as that again. Neither the Provider nor its voice is
+    /// checked, since a project may come from somebody who has Providers that
+    /// aren't here.
     AddVoiceBinding {
         project: ProjectId,
         voice: VoiceId,
@@ -609,7 +612,7 @@ pub enum Command {
         cue: CueId,
     },
     /// The project's Voices, in the order they were made, each with the Characters
-    /// that speak in it.
+    /// that speak in it, and the clones that were made of them.
     ListVoices {
         project: ProjectId,
     },
@@ -865,6 +868,35 @@ pub enum Command {
         project: ProjectId,
         analysis: AnalysisId,
     },
+    /// Has a Provider make a voice of its own from a Voice's references, and
+    /// binds the Voice to it, as one step to undo. It is a Job outside any Run,
+    /// priced, in the ledger and held to the budget like others. The clone
+    /// stays in the user's account with the Provider whatever is undone, and
+    /// speaks only with a Provider Key for that account.
+    ///
+    /// It is refused like a `run`, once, with all it needs the user to agree
+    /// to. A `voice_cloning_finished` event says how it ended.
+    CloneVoice {
+        project: ProjectId,
+        voice: VoiceId,
+        /// Whose Endpoint is to clone it. Without one Routing chooses among
+        /// all that can.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider: Option<ProviderId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        acceptance: Option<RunAcceptance>,
+    },
+    /// Removes a clone from the user's account with its Provider, for good:
+    /// undo doesn't bring it back. Whatever is bound to it no longer is. It is
+    /// refused once, for the user to agree, and needs a Provider Key for the
+    /// account that has the clone.
+    RemoveClone {
+        project: ProjectId,
+        #[serde(flatten)]
+        clone: ProviderVoice,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        acceptance: Option<RunAcceptance>,
+    },
 
     // Provider Key commands: keys are per user, so these target no project
     // and bump no revision. Each change is a `provider_updated` engine event.
@@ -990,6 +1022,19 @@ pub enum Reply {
         revision: Revision,
         voice: VoiceId,
     },
+    /// `delete_voice` was applied; the project is now at `revision`.
+    VoiceDeleted {
+        revision: Revision,
+        /// The clones it was bound to, which the user's accounts still have.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        clones_left: Vec<VoiceClone>,
+    },
+    /// The Provider has deleted the clone; the project is now at `revision`.
+    CloneRemoved {
+        revision: Revision,
+        #[serde(flatten)]
+        clone: ProviderVoice,
+    },
     /// `add_track` was applied; the project is now at `revision`.
     TrackAdded {
         revision: Revision,
@@ -1099,6 +1144,12 @@ pub enum Reply {
     /// The project's Voices.
     Voices {
         voices: Vec<SpokenVoice>,
+        /// Every clone that was made of them and not removed, those of Voices
+        /// deleted since included. Which account a Provider Key is for is
+        /// learned in the background: a `provider_updated` engine event says
+        /// that this may read otherwise by now.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        clones: Vec<CloneStanding>,
     },
     /// A Shot's or a Cue's Takes, oldest first.
     Takes {
@@ -1199,6 +1250,15 @@ pub enum Reply {
     /// The analysis will stop. An `analysis_finished` event follows.
     AnalysisCancelRequested {
         analysis: AnalysisId,
+    },
+    /// `voice` is being cloned at `endpoint`. A `voice_cloning_finished` event
+    /// follows.
+    VoiceCloningStarted {
+        voice: VoiceId,
+        endpoint: EndpointId,
+        /// What the user should know of how the Endpoint does it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        warnings: Vec<CompileWarning>,
     },
     /// Every Provider: those that take a key, then the others.
     Providers {
@@ -1382,6 +1442,13 @@ pub enum Event {
         analysis: AnalysisId,
         outcome: AnalysisOutcome,
     },
+    /// Cloning a Voice is over. If it came to a clone, a `changed` event was
+    /// before this.
+    VoiceCloningFinished {
+        project: ProjectId,
+        voice: VoiceId,
+        outcome: CloningOutcome,
+    },
     /// A playback started on `stream`. Its position and stop events follow.
     PlaybackStarted {
         project: ProjectId,
@@ -1439,6 +1506,7 @@ impl Event {
             | Event::AnalysisStarted { project, .. }
             | Event::AnalysisProgress { project, .. }
             | Event::AnalysisFinished { project, .. }
+            | Event::VoiceCloningFinished { project, .. }
             | Event::PlaybackStarted { project, .. }
             | Event::PlaybackPosition { project, .. }
             | Event::PlaybackSound { project, .. }
@@ -1570,6 +1638,14 @@ pub enum Mutation {
     SetVoiceReferences,
     AddVoiceBinding,
     RemoveVoiceBinding,
+    /// A Provider made a clone, and its Voice is bound to it if that is still
+    /// wanted. Undo takes back only the binding.
+    AddClone,
+    /// A clone may be used by now. Undo doesn't take it back.
+    VerifyClone,
+    /// A clone was removed from its account, and its bindings with it. Undo
+    /// doesn't take it back.
+    RemoveClone,
     // Node Graph mutations, each on one Shot's or Cue's.
     AddNode,
     RemoveNode,

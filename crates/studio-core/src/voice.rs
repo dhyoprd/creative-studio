@@ -7,8 +7,10 @@ use std::fmt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::accounts::AccountHash;
 use crate::asset::{Asset, AssetId};
 use crate::character::CharacterId;
+use crate::cloning::VoiceClone;
 use crate::error::Error;
 use crate::fitting::seconds;
 use crate::media::MediaSpec;
@@ -43,7 +45,8 @@ pub struct Voice {
     /// ones.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub references: Vec<VoiceReference>,
-    /// The voices that Providers have for it, in the order they were added.
+    /// The voices that Providers have for it. Of those in one set the first
+    /// that can be used is, which the last one added is put before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bindings: Vec<VoiceBinding>,
 }
@@ -97,6 +100,9 @@ impl fmt::Display for ProviderVoice {
 pub enum VoiceMade {
     /// The Provider offers it, to every account.
     ReadyMade,
+    /// The Provider made it from the sounds of the Voice, for `account` alone.
+    /// The project's `clones` say whether it is still there.
+    Cloned { account: AccountHash },
 }
 
 /// A Voice, and which Characters speak in it, if any does.
@@ -171,7 +177,7 @@ impl VoiceReference {
 
 impl ProviderVoice {
     /// As it is kept: without the spaces that come along when an id is pasted.
-    fn kept(self) -> Result<ProviderVoice, VoiceProblem> {
+    pub(crate) fn kept(self) -> Result<ProviderVoice, VoiceProblem> {
         let trimmed = |text: String| text.trim().to_owned();
         let kept = ProviderVoice {
             provider: ProviderId(trimmed(self.provider.0)),
@@ -209,28 +215,35 @@ impl Project {
         own.map(|character| character.id).collect()
     }
 
-    /// The bindings of the Voice `id` once `voice` is one, as a ready-made voice.
-    /// A Voice has one such in each set, so it takes the place of another.
+    /// The bindings of the Voice `id` once `voice` is one: to a clone if the
+    /// project has it as that, and else to a ready-made voice. Of each set a
+    /// Voice has one ready-made voice and one clone for each account, so it
+    /// takes the place of another such. It goes before all others of its set.
     pub(crate) fn bindings_with(
         &self,
         id: VoiceId,
         voice: ProviderVoice,
     ) -> Result<Vec<VoiceBinding>, Error> {
         let voice = voice.kept()?;
+        let clone = self.clones.iter().find(|clone| clone.voice == voice);
+        let made = clone.map_or(VoiceMade::ReadyMade, |clone| VoiceMade::Cloned {
+            account: clone.account,
+        });
         let mut bindings = self.voice(id)?.bindings.clone();
-        let is_replaced = |b: &VoiceBinding| {
-            matches!(b.made, VoiceMade::ReadyMade) && b.voice.is_in_the_set_of(&voice)
-        };
-        let place = bindings.iter().position(is_replaced);
-        let binding = VoiceBinding {
-            voice,
-            made: VoiceMade::ReadyMade,
-        };
-        match place {
-            Some(place) => bindings[place] = binding,
-            None => bindings.push(binding),
-        }
+        let is_rival = |b: &VoiceBinding| b.voice.is_in_the_set_of(&voice);
+        let place = bindings.iter().position(is_rival);
+        bindings.retain(|b| !(is_rival(b) && b.made == made));
+        let place = place.unwrap_or(bindings.len());
+        bindings.insert(place, VoiceBinding { voice, made });
         Ok(bindings)
+    }
+
+    /// The clones that the Voice `id` is bound to and that there are.
+    pub(crate) fn clones_of(&self, id: VoiceId) -> Vec<VoiceClone> {
+        let bindings = self.voice(id).map(|voice| &*voice.bindings);
+        let bindings = bindings.unwrap_or_default();
+        let is_bound = |clone: &&VoiceClone| bindings.iter().any(|b| b.voice == clone.voice);
+        self.clones.iter().filter(is_bound).cloned().collect()
     }
 
     /// The bindings of the Voice `id` without that to `voice`.

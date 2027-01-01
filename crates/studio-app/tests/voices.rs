@@ -70,7 +70,7 @@ fn create(film: &mut Film<'_>, name: &str) -> VoiceId {
 fn listed(film: &mut Film<'_>) -> Vec<SpokenVoice> {
     let project = film.project;
     match film.send(Command::ListVoices { project }) {
-        Reply::Voices { voices } => voices,
+        Reply::Voices { voices, .. } => voices,
         other => panic!("expected Voices, got {other:?}"),
     }
 }

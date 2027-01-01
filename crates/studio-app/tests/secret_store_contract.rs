@@ -150,7 +150,11 @@ contract_suite!(
 fn headless_subject() -> Subject {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("private").join("provider-keys.json");
-    let store = HeadlessStore::new(path.clone(), &studio_ml::keyed_providers(), |_| None);
+    let store = HeadlessStore::new(
+        path.clone(),
+        &studio_ml::keyed_providers(&Default::default()),
+        |_| None,
+    );
     Subject::new(store, KeySource::File { path }, dir)
 }
 

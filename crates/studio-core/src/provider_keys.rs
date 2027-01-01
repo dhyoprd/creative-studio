@@ -5,17 +5,22 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use crate::accounts::{AccountError, AccountId, KeyAccount, KnownAccounts};
 use crate::api::EngineEvent;
 use crate::error::Error;
 use crate::events::EventBus;
 use crate::job_layer::JobLayer;
 use crate::job_slots::{JobSlots, MOST_JOBS};
-use crate::providers::{KeyedProvider, ProviderId, ProviderRegistry};
+use crate::providers::{KeyedProvider, Provider, ProviderId, ProviderRegistry};
 use crate::routing::KeyGap;
 use crate::secrets::{
     KeyCheck, KeyChecker, KeyMark, KeySource, KeyStatus, ProviderKey, ProviderStatus, SecretError,
     SecretStore,
 };
+
+/// How many keys in a row it asks for the account of, if each is changed before
+/// the answer is there.
+const KEY_CHANGES: usize = 3;
 
 pub(crate) struct ProviderKeys {
     providers: Arc<ProviderRegistry>,
@@ -39,6 +44,9 @@ pub(crate) struct ProviderKeys {
     /// changed outside the engine. Setting, clearing or checking a key and
     /// listing the Providers ask again too.
     gaps: Mutex<BTreeMap<ProviderId, Option<KeyGap>>>,
+    /// What is known of each Provider's account, and the key it was asked for
+    /// with. One whose key is another by now is dropped as soon as that shows.
+    accounts: Mutex<BTreeMap<ProviderId, (Identity, KeyAccount)>>,
 }
 
 /// What checks found, and what ties each to the key it was about.
@@ -81,6 +89,7 @@ impl ProviderKeys {
             changing: Mutex::new(()),
             checks: Mutex::default(),
             gaps: Mutex::default(),
+            accounts: Mutex::default(),
         }
     }
 
@@ -124,6 +133,63 @@ impl ProviderKeys {
         // What it finds is remembered, a failure included.
         let _ = self.identity(&provider.id);
         self.known_gaps().get(&provider.id).cloned().flatten()
+    }
+
+    /// Which accounts the Provider Keys are for, as far as that is known. Ask
+    /// for the `gaps` first, which looks for keys that were changed.
+    pub(crate) fn accounts(&self) -> KnownAccounts {
+        let known = self.known_accounts();
+        let accounts = known
+            .iter()
+            .map(|(id, (_, known))| (id.clone(), known.clone()));
+        accounts.collect()
+    }
+
+    /// Learns which account the key of `provider` is for from what `ask` hears
+    /// from it, and publishes the Provider if that is news. If the key changes
+    /// meanwhile it asks again. `None` says that nobody waits for the answer
+    /// any more.
+    pub(crate) fn learn_account(
+        &self,
+        provider: &ProviderId,
+        mut ask: impl FnMut(Arc<dyn Provider>) -> Option<Result<AccountId, AccountError>>,
+    ) -> Result<KeyAccount, AccountError> {
+        let unanswered = |reason: &str| AccountError::Unanswered {
+            reason: reason.to_owned(),
+        };
+        let asked = self.providers.provider(provider);
+        let asked = asked.ok_or_else(|| unanswered("this engine doesn't have the Provider"))?;
+        let keyed = self.keyed(provider);
+        let keyed = keyed.map_err(|_| unanswered("the Provider has no accounts"))?;
+        for _ in 0..KEY_CHANGES {
+            let key = {
+                let _changing = self.changing();
+                self.identity(provider)
+            };
+            let key = key.map_err(|error| unanswered(&error.to_string()))?;
+            let key = key.ok_or_else(|| unanswered("it has no Provider Key"))?;
+            let answer = ask(asked.clone());
+            let account = match answer.ok_or_else(|| unanswered("the engine is closing"))? {
+                Ok(account) => KeyAccount::As {
+                    account: account.hash(provider),
+                },
+                Err(AccountError::NotAllowed { permission }) => {
+                    KeyAccount::NotAllowed { permission }
+                }
+                Err(error) => return Err(error),
+            };
+            let _changing = self.changing();
+            let now = self.identity(provider);
+            if now.is_ok_and(|now| now.as_ref() == Some(&key)) {
+                let learned = (key, account.clone());
+                let before = self.known_accounts().insert(provider.clone(), learned);
+                if before.is_none_or(|(_, before)| before != account) {
+                    self.publish(self.status(keyed));
+                }
+                return Ok(account);
+            }
+        }
+        Err(unanswered("its Provider Key keeps changing"))
     }
 
     /// Keeps `key` as `provider`'s and publishes its new status.
@@ -304,7 +370,8 @@ impl ProviderKeys {
     }
 
     /// Which key `provider` has now, if it has one. Compile then goes by what
-    /// the store said too. Only called holding `changing`.
+    /// the store said too, and the account of another key is forgotten. Only
+    /// called holding `changing`.
     fn identity(&self, provider: &ProviderId) -> Result<Option<Identity>, SecretError> {
         let key = self.store.has(provider).map(|source| {
             source.map(|source| Identity {
@@ -327,6 +394,13 @@ impl ProviderKeys {
             }),
         };
         self.known_gaps().insert(provider.clone(), gap);
+        let mut accounts = self.known_accounts();
+        if let Some((of, _)) = accounts.get(provider)
+            && !matches!(&key, Ok(Some(now)) if now == of)
+        {
+            accounts.remove(provider);
+        }
+        drop(accounts);
         key
     }
 
@@ -349,6 +423,11 @@ impl ProviderKeys {
     fn known_gaps(&self) -> MutexGuard<'_, BTreeMap<ProviderId, Option<KeyGap>>> {
         // Every update is a single insert or a clear.
         self.gaps.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn known_accounts(&self) -> MutexGuard<'_, BTreeMap<ProviderId, (Identity, KeyAccount)>> {
+        // Every update is a single insert or remove.
+        self.accounts.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn checks(&self) -> MutexGuard<'_, Checks> {

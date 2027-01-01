@@ -29,7 +29,6 @@ use crate::preview::FrameStreamId;
 use crate::pricing::Estimate;
 use crate::providers::EndpointId;
 use crate::run::{NodeEnv, RunId};
-use crate::speech::{DagVoiceReference, ToldVoice};
 use crate::time::Rational;
 use crate::words::WordTimings;
 
@@ -290,17 +289,7 @@ impl ExecCtx<'_> {
     pub fn voice(&self) -> Result<VoiceSource, ExecError> {
         let voice = self.node.voice.as_ref();
         let voice = voice.ok_or_else(|| ExecError::failed("the Node has no Voice"))?;
-        let sound = |sent: &DagVoiceReference| match sent.range {
-            Some(range) => self.env.excerpt(&sent.media, range, self.supervisor),
-            None => Ok(sent.media.clone()),
-        };
-        match &voice.told {
-            ToldVoice::Bound { bound_to } => Ok(VoiceSource::Id(bound_to.voice_id.clone())),
-            ToldVoice::References { sent, .. } => {
-                let sounds = sent.iter().map(sound).collect::<Result<_, _>>()?;
-                Ok(VoiceSource::References(sounds))
-            }
-        }
+        self.env.told_voice(voice, self.supervisor)
     }
 
     /// The Control Maps on the Node's `inputs`, each as strong as compile

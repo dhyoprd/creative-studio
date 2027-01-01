@@ -25,10 +25,14 @@ impl Place {
 
     /// A store here, in an environment with `variables`.
     fn store(&self, variables: &[(&str, &str)]) -> HeadlessStore {
-        HeadlessStore::new(self.file(), &studio_ml::keyed_providers(), |name| {
-            let set = variables.iter().find(|(variable, _)| *variable == name);
-            set.map(|(_, value)| OsString::from(value))
-        })
+        HeadlessStore::new(
+            self.file(),
+            &studio_ml::keyed_providers(&Default::default()),
+            |name| {
+                let set = variables.iter().find(|(variable, _)| *variable == name);
+                set.map(|(_, value)| OsString::from(value))
+            },
+        )
     }
 }
 
@@ -198,7 +202,11 @@ fn the_file_and_its_folder_are_for_this_user_only() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("private").join("provider-keys.json");
-    let store = HeadlessStore::new(file.clone(), &studio_ml::keyed_providers(), |_| None);
+    let store = HeadlessStore::new(
+        file.clone(),
+        &studio_ml::keyed_providers(&Default::default()),
+        |_| None,
+    );
 
     store.set(&fal(), &key("not-a-real-key")).unwrap();
     store.set(&fal(), &key("nor-is-this-one")).unwrap();

@@ -114,6 +114,7 @@ mod tests {
             cue_fits: Vec::new(),
             revision: Revision(revision),
             project: Project {
+                clones: Vec::new(),
                 voices: Vec::new(),
                 cues: Vec::new(),
                 characters: Vec::new(),

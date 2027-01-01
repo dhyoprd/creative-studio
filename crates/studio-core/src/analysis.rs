@@ -189,7 +189,7 @@ fn hashed(keyed: &impl Serialize) -> CacheKey {
 fn node(expert: &EndpointDescriptor, asked: &impl Serialize) -> DagNode {
     DagNode {
         voice: None,
-        id: NodeId(0),
+        id: NodeId::NONE,
         node_type: NodeTypeId::new("analysis"),
         version: NodeVersion::Native(1),
         params: BTreeMap::new(),

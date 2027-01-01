@@ -39,6 +39,7 @@ fn names(events: &[Event]) -> Vec<String> {
             Event::PlaybackSound { .. } => "playback_sound".to_owned(),
             Event::PlaybackPaused { .. } => "playback_paused".to_owned(),
             Event::PlaybackStopped { .. } => "playback_stopped".to_owned(),
+            Event::VoiceCloningFinished { .. } => "voice_cloning_finished".to_owned(),
         })
         .collect()
 }

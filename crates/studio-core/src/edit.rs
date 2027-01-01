@@ -9,6 +9,7 @@ use crate::asset::{Asset, AssetId, Ingested};
 use crate::camera::CameraPath;
 use crate::camera_moves::CameraMove;
 use crate::character::{self, Character, CharacterId, CharacterReference};
+use crate::cloning::VoiceClone;
 use crate::cue::{self, Cue, CueId};
 use crate::cue_fit::UnplacedCue;
 use crate::error::Error;
@@ -267,6 +268,10 @@ pub(crate) enum Report {
     Cue(CueId),
     Character(CharacterId),
     Voice(VoiceId),
+    /// A Voice is deleted, and these clones of it stay with their Providers.
+    VoiceDeleted {
+        clones: Vec<VoiceClone>,
+    },
     Node(NodeId),
     Asset(AssetId),
     Take(TakeId),
@@ -452,7 +457,13 @@ impl Change {
                 (edit, Some(Report::Voice(id)))
             }
             Change::RenameVoice { voice, name } => (Edit::RenameVoice { voice, name }, None),
-            Change::DeleteVoice { voice } => (Edit::RemoveVoice { voice }, None),
+            Change::DeleteVoice { voice } => {
+                let clones = state.project.clones_of(voice);
+                (
+                    Edit::RemoveVoice { voice },
+                    Some(Report::VoiceDeleted { clones }),
+                )
+            }
             Change::SetVoiceDescription { voice, description } => {
                 (Edit::SetVoiceDescription { voice, description }, None)
             }

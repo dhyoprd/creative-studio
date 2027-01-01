@@ -11,6 +11,7 @@ use crate::api::ProtocolVersion;
 use crate::asset::AssetId;
 use crate::camera::CameraProblem;
 use crate::character::{CharacterId, CharacterProblem};
+use crate::cloning::CloneRefusal;
 use crate::compile::{CompileError, reasons};
 use crate::cue::CueId;
 use crate::export::ExportId;
@@ -27,7 +28,7 @@ use crate::run::RunId;
 use crate::storyboard::{SceneId, ShotId};
 use crate::take::TakeId;
 use crate::timeline::{ClipId, TrackId};
-use crate::voice::{VoiceId, VoiceProblem};
+use crate::voice::{ProviderVoice, VoiceId, VoiceProblem};
 use crate::weights::{Licence, WeightFailure};
 
 /// Every way a request can fail. The variant name (the `error` tag on the
@@ -132,6 +133,17 @@ pub enum Error {
     /// No Voice can be as asked.
     #[error("the Voice can't be that: {problem}")]
     VoiceRefused { problem: VoiceProblem },
+
+    /// The Voice can't be cloned, or the clone not be removed.
+    #[error("that can't be done: {why}")]
+    CloneRefused {
+        #[serde(flatten)]
+        why: CloneRefusal,
+    },
+
+    /// The project has no clone by this.
+    #[error("the project has no clone {:?} with {}", clone.voice_id, clone.provider.0)]
+    CloneNotFound { clone: ProviderVoice },
 
     /// The Node Graph has no Node with this id.
     #[error("Node {node} does not exist")]
@@ -486,6 +498,8 @@ impl Error {
             Error::CueNotFound { .. } => 1405,
             Error::VoiceNotFound { .. } => 1406,
             Error::VoiceRefused { .. } => 1407,
+            Error::CloneRefused { .. } => 1408,
+            Error::CloneNotFound { .. } => 1409,
             Error::NodeNotFound { .. } => 1500,
             Error::ConnectionNotFound { .. } => 1501,
             Error::InputAlreadyConnected { .. } => 1502,
@@ -682,6 +696,24 @@ mod tests {
                 },
                 1407,
                 "voice_refused",
+            ),
+            (
+                Error::CloneRefused {
+                    why: CloneRefusal::NoReferences,
+                },
+                1408,
+                "clone_refused",
+            ),
+            (
+                Error::CloneNotFound {
+                    clone: ProviderVoice {
+                        provider: ProviderId("test".to_owned()),
+                        set: None,
+                        voice_id: "clone-1".to_owned(),
+                    },
+                },
+                1409,
+                "clone_not_found",
             ),
             (
                 Error::CameraRefused {

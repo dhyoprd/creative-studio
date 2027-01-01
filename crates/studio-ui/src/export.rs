@@ -571,6 +571,7 @@ mod tests {
 
     fn project() -> Project {
         Project {
+            clones: Vec::new(),
             voices: Vec::new(),
             cues: Vec::new(),
             characters: Vec::new(),

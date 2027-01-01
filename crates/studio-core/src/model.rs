@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::asset::{Asset, AssetId};
 use crate::character::{Character, CharacterId};
+use crate::cloning::VoiceClone;
 use crate::cue::{Cue, CueId};
 use crate::error::Error;
 use crate::routing::RoutingPolicy;
@@ -232,6 +233,10 @@ pub struct Project {
     /// The project's Voices, in the order they were made.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub voices: Vec<Voice>,
+    /// The clones that were made of its Voices and not removed since, in the
+    /// order they were made. Undo changes nothing about them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clones: Vec<VoiceClone>,
     /// The imported media, by id.
     pub assets: Vec<Asset>,
     pub timeline: Timeline,
@@ -456,6 +461,7 @@ mod tests {
             characters: Vec::new(),
         }];
         let project = Project {
+            clones: Vec::new(),
             voices: vec![Voice {
                 id: VoiceId(2),
                 name: "Mara".into(),

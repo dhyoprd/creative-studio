@@ -119,9 +119,9 @@ impl Launch {
     /// [--test-provider-cloud] [--test-provider-metered]
     /// [--test-provider-other-model] [--test-provider-steered]
     /// [--test-provider-faces] [--test-provider-sounds]
-    /// [--test-z-image]`, `--test-loopback-port` to send what is for a cloud
-    /// Provider to this machine, and `--test-z-image` to make pictures with
-    /// fixture weights too. A headless engine downloads weights for a Job only
+    /// [--test-provider-accounts] [--test-z-image]`, `--test-loopback-port` to
+    /// send what is for a cloud Provider to this machine, and `--test-z-image`
+    /// to make pictures with fixture weights too. A headless engine downloads weights for a Job only
     /// with `--allow-model-downloads`. With `--no-price-refresh`, cloud
     /// Providers aren't asked what they charge now, and the prices last known
     /// are gone by. `--cpu-only` rules out the local Models that need a GPU.
@@ -185,6 +185,9 @@ impl Launch {
                 Some("--test-provider-sounds") if studio_ml::HAS_TEST_PROVIDER => {
                     providers.test_provider.sounds = true;
                 }
+                Some("--test-provider-accounts") if studio_ml::HAS_TEST_PROVIDER => {
+                    providers.test_provider.accounts = true;
+                }
                 Some("--test-z-image") if studio_ml::HAS_TEST_PROVIDER => {
                     providers.test_z_image = true;
                 }
@@ -201,6 +204,7 @@ impl Launch {
                     | "--test-provider-steered"
                     | "--test-provider-faces"
                     | "--test-provider-sounds"
+                    | "--test-provider-accounts"
                     | "--test-z-image"
                     | "--test-loopback-port"),
                 ) => require_test_build(flag)?,
@@ -503,6 +507,7 @@ mod tests {
             "--test-provider-steered",
             "--test-provider-faces",
             "--test-provider-sounds",
+            "--test-provider-accounts",
             "--test-z-image",
             "--test-loopback-port",
             "4000",
@@ -521,6 +526,7 @@ mod tests {
         assert!(test_provider.steered);
         assert!(test_provider.faces);
         assert!(test_provider.sounds);
+        assert!(test_provider.accounts);
     }
 
     #[test]

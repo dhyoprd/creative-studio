@@ -327,13 +327,17 @@ const MIGRATIONS: &[&str] = &[
     // 26: When each word is said in what an Output Node made, in its serde
     // form, which nobody knows of what was made before.
     "ALTER TABLE take_output ADD COLUMN words TEXT;",
+    // 27: The clones that were made of the project's Voices, and what each Job
+    // clones, if it does, both in their serde form.
+    "ALTER TABLE project ADD COLUMN clones TEXT NOT NULL DEFAULT '[]';
+     ALTER TABLE job ADD COLUMN cloning TEXT;",
 ];
 
 /// The columns [`Bundle::job_record`] reads, in its order.
 const JOB_RECORD: &str = "id, shot, node, cache_key, endpoint, ran_on, state, handle, \
                           est_cost, actual_cost, created_at, submitted_at, \
                           finished_at, error, dismissed, cancel_requested_at, \
-                          est_cost_is_minimum, fallbacks, analysis, cue";
+                          est_cost_is_minimum, fallbacks, analysis, cue, cloning";
 
 /// `owner` as the columns `shot` and `cue`, of which it fills one.
 fn owner_columns(owner: Owner) -> Result<[Option<i64>; 2], Error> {
@@ -501,13 +505,14 @@ impl Bundle {
             next_character,
             next_cue,
             next_voice,
+            clones,
         ) = self
             .conn
             .query_row(
                 "SELECT name, script, edit_rate_num, edit_rate_den,
                         format_width, format_height, revision, next_scene, next_shot,
                         next_asset, next_take, next_track, next_clip, routing_policy, next_character,
-                        next_cue, next_voice
+                        next_cue, next_voice, clones
                  FROM project WHERE id = 1",
                 [],
                 |row| {
@@ -529,6 +534,7 @@ impl Bundle {
                         unsigned(row, 14)?,
                         unsigned(row, 15)?,
                         unsigned(row, 16)?,
+                        row.get::<_, String>(17)?,
                     ))
                 },
             )
@@ -550,6 +556,8 @@ impl Bundle {
             storyboard,
             characters: self.load_characters()?,
             voices: self.load_voices()?,
+            clones: serde_json::from_str(&clones)
+                .map_err(|error| self.damaged(format!("its clones are damaged: {error}")))?,
             assets,
             timeline: Timeline::default(),
             routing_policy: serde_json::from_str(&routing_policy)
@@ -1114,8 +1122,9 @@ impl Bundle {
             .execute(
                 "INSERT INTO job (shot, node, cache_key, endpoint, ran_on, provider, local,
                                   request, ports, state, est_cost, est_cost_is_minimum,
-                                  created_at, fallbacks, analysis, cue)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                                  created_at, fallbacks, analysis, cue, cloning)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
+                         ?16, ?17)",
                 params![
                     shot,
                     job.node.map(|n| stored(n.0)).transpose()?,
@@ -1133,6 +1142,7 @@ impl Bundle {
                     json(&job.fallbacks)?,
                     job.analysis.as_ref().map(json).transpose()?,
                     cue,
+                    job.cloning.as_ref().map(json).transpose()?,
                 ],
             )
             .map_err(Error::storage)?;
@@ -1197,7 +1207,7 @@ impl Bundle {
         let going = params![word(JobState::Submitting)?, word(JobState::Submitted)?];
         self.job_rows("WHERE state IN (?1, ?2) ORDER BY id", going, |row| {
             let record = self.job_record(row)?;
-            let request: String = self.job_column(row, 23)?;
+            let request: String = self.job_column(row, 24)?;
             // Nothing else of it is needed, so one from a time that asked in
             // another form does no harm.
             let request = serde_json::from_str::<JobRequest>(&request);
@@ -1209,9 +1219,9 @@ impl Bundle {
                     .ok()
                     .and_then(|request| request.passed_on().cloned()),
                 fallbacks: self.job_json(row, 17)?,
-                provider: ProviderId(self.job_column(row, 20)?),
-                local: self.job_column(row, 21)?,
-                ports: self.job_json(row, 22)?,
+                provider: ProviderId(self.job_column(row, 21)?),
+                local: self.job_column(row, 22)?,
+                ports: self.job_json(row, 23)?,
                 handle: self.optional_job_json(row, 7)?,
                 record,
             })
@@ -1222,11 +1232,12 @@ impl Bundle {
     /// `key` names, would repeat without anybody knowing their fate, oldest
     /// first: those `unknown` and not dismissed that made the same or were
     /// for the same Node, whatever it asked for then. Once a later Job of the
-    /// same key or Node has succeeded, the user has gone past them.
+    /// same key or Node has succeeded, the user has gone past them. A Job that
+    /// is for no Node repeats only what made the same.
     pub(crate) fn unknown_jobs(
         &self,
-        owner: Owner,
-        node: NodeId,
+        owner: Option<Owner>,
+        node: Option<NodeId>,
         key: &CacheKey,
     ) -> Result<Vec<JobRecordId>, Error> {
         let mut statement = self
@@ -1243,11 +1254,11 @@ impl Bundle {
                  ORDER BY id",
             )
             .map_err(Error::storage)?;
-        let [shot, cue] = owner_columns(owner)?;
+        let [shot, cue] = owner.map_or(Ok([None, None]), owner_columns)?;
         let of = params![
             key.0.to_hex(),
             shot,
-            stored(node.0)?,
+            node.map(|node| stored(node.0)).transpose()?,
             word(JobState::Unknown)?,
             word(JobState::Succeeded)?,
             cue,
@@ -1330,6 +1341,7 @@ impl Bundle {
                 .map_err(|why| self.damaged(format!("Job {id} {why}")))?,
             node: optional(2)?.map(NodeId),
             analysis: self.optional_job_json(row, 18)?,
+            cloning: self.optional_job_json(row, 20)?,
             key: CacheKey(key),
             endpoint: EndpointId(self.job_column(row, 4)?),
             ran_on: EndpointId(self.job_column(row, 5)?),
@@ -1382,7 +1394,8 @@ impl Bundle {
             "UPDATE project SET script = ?1, revision = ?2, next_scene = ?3, next_shot = ?4,
                                 next_asset = ?5, next_take = ?6, next_track = ?7,
                                 next_clip = ?8, routing_policy = ?9,
-                                next_character = ?10, next_cue = ?11, next_voice = ?12
+                                next_character = ?10, next_cue = ?11, next_voice = ?12,
+                                clones = ?13
              WHERE id = 1",
             params![
                 project.script,
@@ -1397,6 +1410,7 @@ impl Bundle {
                 stored(state.next_ids.character.0)?,
                 stored(state.next_ids.cue.0)?,
                 stored(state.next_ids.voice.0)?,
+                json(&project.clones)?,
             ],
         )
         .map_err(Error::storage)?;
@@ -2024,6 +2038,7 @@ mod tests {
 
     fn a_new_job() -> NewJob {
         NewJob {
+            cloning: None,
             analysis: None,
             owner: Some(Owner::Shot(ShotId(1))),
             node: Some(NodeId(2)),
@@ -2086,7 +2101,7 @@ mod tests {
         let repeats = |bundle: &Bundle, shot, node, makes: &str| {
             let key = CacheKey(BlobHash::of(makes.as_bytes()));
             bundle
-                .unknown_jobs(Owner::Shot(ShotId(shot)), NodeId(node), &key)
+                .unknown_jobs(Some(Owner::Shot(ShotId(shot))), Some(NodeId(node)), &key)
                 .unwrap()
         };
 
@@ -2562,8 +2577,14 @@ mod tests {
         bundle.change_job(lost, &unknown, Timestamp(7)).unwrap();
         let other = CacheKey(BlobHash::of(b"another line"));
         let node = NodeId(2);
-        assert_eq!(bundle.unknown_jobs(cue, node, &other).unwrap(), [lost]);
-        assert_eq!(bundle.unknown_jobs(shot, node, &other).unwrap(), []);
+        assert_eq!(
+            bundle.unknown_jobs(Some(cue), Some(node), &other).unwrap(),
+            [lost]
+        );
+        assert_eq!(
+            bundle.unknown_jobs(Some(shot), Some(node), &other).unwrap(),
+            []
+        );
     }
 
     #[test]

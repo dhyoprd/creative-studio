@@ -8,16 +8,19 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::accounts::KnownAccounts;
 use crate::asset::AssetId;
 use crate::blobs::BlobHash;
 use crate::character::CharacterId;
+use crate::cloning::CloneGap;
 use crate::compile::{CompileWarning, LANGUAGE_PARAM, WORDS_PARAM};
 use crate::exec::MediaRef;
 use crate::fitting::LimitUnmet;
 use crate::graph::ParamValue;
+use crate::model::Project;
 use crate::providers::ProviderId;
 use crate::time::TimeRange;
-use crate::voice::{ProviderVoice, VoiceId};
+use crate::voice::{ProviderVoice, Voice, VoiceId};
 
 /// Who speaks: a Voice, or whichever one a Character has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -33,10 +36,12 @@ pub enum VoiceChoice {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 pub struct SpeechLimits {
     /// The set of its Provider's voices that it speaks in, for a Voice that is
-    /// bound to one of them. `None` if it has none of its own.
+    /// bound to one of them. `None` if it has none of its own. Of one that
+    /// clones voices it is the set that the clone goes into.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub own_voices: Option<VoiceSet>,
-    /// The most sounds of a Voice that it takes to go by. 0 if it takes none.
+    /// The most sounds of a Voice that it takes to go by, or to clone. 0 if it
+    /// takes none.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub references: u32,
     /// The languages it speaks, each a tag such as `en` or `pt-BR`. Empty if
@@ -82,11 +87,20 @@ pub struct VoiceWish {
     pub name: String,
     /// The Providers' voices that may be used for it.
     pub bindings: Vec<ProviderVoice>,
+    /// Those that can't be used, and why.
+    pub absent: Vec<AbsentClone>,
     /// How many sounds there are of it.
     pub references: u32,
     /// Whether `bindings` and `references` are what an Endpoint was already
     /// chosen by, and not all there is: another may only speak in the same.
     pub settled: bool,
+}
+
+/// A clone that a Voice is bound to and that counts as if there were none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AbsentClone {
+    pub voice: ProviderVoice,
+    pub gap: CloneGap,
 }
 
 /// How an Endpoint would speak in a Voice.
@@ -99,9 +113,7 @@ pub enum FittedVoice {
 }
 
 /// Why an Endpoint can't speak in a Voice.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, thiserror::Error, Serialize, Deserialize, JsonSchema,
-)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum VoiceGap {
     /// It speaks only in its Provider's own voices.
@@ -113,10 +125,21 @@ pub enum VoiceGap {
     /// It could do either.
     #[error("the Voice isn't bound to one of its Provider's voices, and has no recording")]
     Neither,
+    /// The Voice is bound to a clone that its Provider made, which can't be
+    /// used now, and the Endpoint takes no recording or there is none.
+    #[error("the Voice's clone there can't be used: {gap}{}", remedy(.gap))]
+    CloneAbsent { gap: CloneGap },
     /// The Voice was already settled to be told in a way that it doesn't
     /// take. It may be able to speak in it, but it wouldn't sound the same.
     #[error("it would speak in another voice than the one chosen")]
     OtherVoice,
+}
+
+fn remedy(gap: &CloneGap) -> &'static str {
+    match gap.needs_another_clone() {
+        true => ". Clone the Voice again to speak there",
+        false => "",
+    }
 }
 
 impl VoiceWish {
@@ -124,6 +147,7 @@ impl VoiceWish {
     /// the cache key covers, so another Endpoint may use nothing else.
     pub(crate) fn settle(&mut self, chosen: &FittedVoice) {
         self.settled = true;
+        self.absent = Vec::new();
         (self.bindings, self.references) = match chosen {
             FittedVoice::Bound(voice) => (vec![voice.clone()], 0),
             FittedVoice::References(sent) => (Vec::new(), *sent),
@@ -171,25 +195,27 @@ impl SpeechLimits {
     }
 
     fn speak_in(&self, provider: &ProviderId, wish: &VoiceWish) -> Result<FittedVoice, LimitUnmet> {
-        let own = self.own_voices.as_ref().and_then(|set| {
-            let mut bindings = wish.bindings.iter();
-            bindings.find(|bound| bound.provider == *provider && bound.set == set.name)
-        });
-        if let Some(bound) = own {
+        let is_own = |voice: &ProviderVoice| {
+            let set = self.own_voices.as_ref();
+            set.is_some_and(|set| voice.provider == *provider && voice.set == set.name)
+        };
+        if let Some(bound) = wish.bindings.iter().find(|bound| is_own(bound)) {
             return Ok(FittedVoice::Bound(bound.clone()));
         }
         let sent = wish.references.min(self.references);
         if sent > 0 {
             return Ok(FittedVoice::References(sent));
         }
+        let absent = wish.absent.iter().find(|absent| is_own(&absent.voice));
         Err(LimitUnmet::Voice {
             voice: wish.voice,
             name: wish.name.clone(),
-            why: match (&self.own_voices, self.references) {
+            why: match (&self.own_voices, self.references, absent) {
                 _ if wish.settled => VoiceGap::OtherVoice,
-                (Some(_), 0) => VoiceGap::NotBound,
-                (Some(_), _) => VoiceGap::Neither,
-                (None, _) => VoiceGap::NoReferences,
+                (_, _, Some(AbsentClone { gap, .. })) => VoiceGap::CloneAbsent { gap: gap.clone() },
+                (Some(_), 0, None) => VoiceGap::NotBound,
+                (Some(_), _, None) => VoiceGap::Neither,
+                (None, _, None) => VoiceGap::NoReferences,
             },
         })
     }
@@ -302,8 +328,12 @@ impl DagVoice {
     }
 
     /// What the user should know of how it is told, where the Voice is bound
-    /// to a voice of `bindings`.
-    fn warnings(&self, bindings: &[ProviderVoice]) -> Vec<CompileWarning> {
+    /// to a voice of `bindings`, and to those `absent`.
+    fn warnings(
+        &self,
+        bindings: &[ProviderVoice],
+        absent: Vec<AbsentClone>,
+    ) -> Vec<CompileWarning> {
         let ToldVoice::References { sent, left_out } = &self.told else {
             return Vec::new();
         };
@@ -319,7 +349,15 @@ impl DagVoice {
             sent: count(sent),
             left_out: count(left_out),
         });
-        unlike.into_iter().chain(short).collect()
+        let absent = absent
+            .into_iter()
+            .map(|absent| CompileWarning::CloneAbsent {
+                voice,
+                name: name.clone(),
+                clone: absent.voice,
+                gap: absent.gap,
+            });
+        unlike.into_iter().chain(absent).chain(short).collect()
     }
 
     /// Has it told as `fitted` to another Endpoint, which takes it in the same
@@ -343,7 +381,48 @@ pub(crate) struct VoiceOnOffer {
     pub(crate) name: String,
     pub(crate) character: Option<CharacterId>,
     pub(crate) bindings: Vec<ProviderVoice>,
+    pub(crate) absent: Vec<AbsentClone>,
     pub(crate) references: Vec<DagVoiceReference>,
+}
+
+impl Project {
+    /// All there is to tell an Endpoint of `voice`, one of this project's,
+    /// where this is known of the `accounts`. The error is a reference that
+    /// the project lacks.
+    pub(crate) fn voice_on_offer(
+        &self,
+        voice: &Voice,
+        accounts: &KnownAccounts,
+    ) -> Result<VoiceOnOffer, AssetId> {
+        let references = voice.references.iter().map(|reference| {
+            let (asset, range) = (reference.asset, reference.range);
+            let found = self.asset(asset).map_err(|_| asset)?;
+            Ok(DagVoiceReference {
+                asset,
+                range,
+                media: MediaRef {
+                    blob: found.blob,
+                    spec: found.spec.clone(),
+                },
+            })
+        });
+        let (mut bindings, mut absent) = (Vec::new(), Vec::new());
+        for binding in &voice.bindings {
+            let voice = binding.voice.clone();
+            match CloneGap::of(binding, &self.clones, accounts) {
+                None => bindings.push(voice),
+                Some(gap) => absent.push(AbsentClone { voice, gap }),
+            }
+        }
+        Ok(VoiceOnOffer {
+            voice: voice.id,
+            name: voice.name.clone(),
+            character: None,
+            bindings,
+            absent,
+            references: references.collect::<Result<_, _>>()?,
+        })
+    }
 }
 
 impl VoiceOnOffer {
@@ -352,6 +431,7 @@ impl VoiceOnOffer {
             voice: self.voice,
             name: self.name.clone(),
             bindings: self.bindings.clone(),
+            absent: self.absent.clone(),
             references: u32::try_from(self.references.len()).unwrap_or(u32::MAX),
             settled: false,
         }
@@ -375,7 +455,7 @@ impl VoiceOnOffer {
             },
         };
         voice.tell(fitted);
-        let warnings = voice.warnings(&self.bindings);
+        let warnings = voice.warnings(&self.bindings, self.absent);
         (voice, warnings)
     }
 }
@@ -401,6 +481,7 @@ mod tests {
             voice: VoiceId(1),
             name: "Mara".to_owned(),
             bindings: bindings.to_vec(),
+            absent: Vec::new(),
             references,
             settled: false,
         }

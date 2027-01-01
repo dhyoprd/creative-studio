@@ -559,7 +559,7 @@ fn closing_the_app_waits_for_a_key_that_is_being_saved() {
 fn a_key_from_the_environment_or_a_file_says_so() {
     let folder = tempfile::tempdir().unwrap();
     let file = folder.path().join("keys.json");
-    let keyed = studio_ml::keyed_providers();
+    let keyed = studio_ml::keyed_providers(&Default::default());
     let store = HeadlessStore::new(file.clone(), &keyed, |variable| {
         (variable == "FAL_KEY").then(|| KEY.into())
     });

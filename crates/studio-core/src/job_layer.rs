@@ -27,8 +27,9 @@ use crate::models::WeightNews;
 use crate::money::Usd;
 use crate::node_types::PortDecl;
 use crate::pricing::Estimate;
-use crate::providers::{EndpointDescriptor, Provider, ProviderError, ProviderId, ProviderRegistry};
+use crate::providers::{EndpointDescriptor, Provider, ProviderError, ProviderRegistry};
 use crate::services::Services;
+use crate::voice::VoiceId;
 use crate::writer::WriterClient;
 
 /// How often a worker waiting on a Job checks whether its Run was cancelled.
@@ -157,14 +158,14 @@ impl JobLayer {
         may_submit: impl Fn(&DagNode) -> Result<(), JobError>,
         supervisor: &dyn Supervisor,
     ) -> Result<NodeOutputs, JobError> {
-        let making = [order.live.take(), self.making(&order.node.key)];
+        let making = [order.live.take(), self.like(&order)];
         for live in making.into_iter().flatten() {
             if let Some(joined) = self.join(&live, order.asks, home, supervisor) {
                 return joined;
             }
         }
 
-        let provider = self.provider(&order.endpoint.provider).ok_or_else(|| {
+        let provider = (self.providers.provider(&order.endpoint.provider)).ok_or_else(|| {
             ExecError::failed(format!(
                 "no Provider {} serves the Endpoint {}",
                 order.endpoint.provider.0, order.endpoint.id
@@ -222,6 +223,7 @@ impl JobLayer {
                 owner: project.owner,
                 node: project.owner.map(|_| order.node.id),
                 analysis: project.analysis.clone(),
+                cloning: project.cloning.clone(),
                 key: order.node.key,
                 endpoint: order.endpoint.clone(),
                 fallbacks: order.fallbacks.clone(),
@@ -262,6 +264,13 @@ impl JobLayer {
         self.wait(&live, listener, &news, supervisor)
     }
 
+    /// The Job in flight that makes what `order` asks for, if it can be another
+    /// one than its own.
+    fn like(&self, order: &JobOrder<'_>) -> Option<Arc<LiveJob>> {
+        let is_shared = !order.request.makes_clone();
+        is_shared.then(|| self.making(&order.node.key)).flatten()
+    }
+
     /// The Node of `order` with what its Job costs now, if its Provider has
     /// changed the price since it was compiled. A new price that can't be told
     /// for it is an error: the old one may be too low.
@@ -290,6 +299,19 @@ impl JobLayer {
             endpoint: Some(now.clone()),
             ..order.node.clone()
         }))
+    }
+
+    /// Waits for `live`, which a client follows for a project, as
+    /// [`JobLayer::run`] does for the Job it submits.
+    pub(crate) fn follow(
+        &self,
+        live: &LiveJob,
+        home: &JobHome,
+        supervisor: &dyn Supervisor,
+    ) -> Result<NodeOutputs, JobError> {
+        let given_up = || Err(ExecError::failed("the Job was cancelled").into());
+        self.join(live, None, home, supervisor)
+            .unwrap_or_else(given_up)
     }
 
     /// The outputs of `live`, once it has made them, for `home`. `None` if it
@@ -328,7 +350,7 @@ impl JobLayer {
     fn turn(&self, order: &JobOrder<'_>, supervisor: &dyn Supervisor) -> Result<Turn, ExecError> {
         let waits = || supervisor.progress(0.0, Some(JobPhase::WaitingForSlot));
         let made = || {
-            let live = self.making(&order.node.key);
+            let live = self.like(order);
             live.filter(|live| !live.is_cancelled() && takes(order.asks, live))
         };
         let not_needed = async {
@@ -404,19 +426,20 @@ impl JobLayer {
 
     /// Picks up the Jobs an earlier engine left in the ledger of `project`,
     /// polling again those their Providers still have. Call it before any Run
-    /// of the project can start.
+    /// of the project can start. Returns those that clone a Voice, and which.
     pub(crate) fn resume(
         &self,
         project: &JobProject,
         blobs: &BlobStore,
         unfinished: Vec<Unfinished>,
-    ) {
+    ) -> Vec<(VoiceId, Arc<LiveJob>)> {
+        let mut cloning = Vec::new();
         for job in unfinished {
             let entry = LedgerEntry {
                 writer: project.writer.clone(),
                 id: job.record.id,
             };
-            let provider = self.provider(&job.provider);
+            let provider = self.providers.provider(&job.provider);
             let can_resume = provider.as_ref().map(|provider| provider.can_resume());
             // By another Endpoint, it isn't what this Job made.
             let made = project.cache.on_disk(&job.record.key);
@@ -456,12 +479,16 @@ impl JobLayer {
                 // Nobody can tell whether the Provider heard of it.
                 live.give_up_again();
             }
+            if let Some(of) = &job.record.cloning {
+                cloning.push((of.voice, live.clone()));
+            }
             let watch = Watch {
                 provider,
                 local: job.local,
                 handle,
                 ports: job.ports,
                 passed_on: job.passed_on,
+                makes_clone: job.record.cloning.is_some(),
                 live,
                 home: JobHome {
                     blobs: blobs.clone(),
@@ -477,6 +504,7 @@ impl JobLayer {
             };
             self.runtime().spawn(watch.see_through(self.live.clone()));
         }
+        cloning
     }
 
     /// Stops waiting on the Jobs of `project`, which is closing, without
@@ -509,11 +537,6 @@ impl JobLayer {
             let _ = done.send(call.await);
         });
         waiting.recv().ok()
-    }
-
-    fn provider(&self, id: &ProviderId) -> Option<Arc<dyn Provider>> {
-        let mut providers = self.providers.providers().iter();
-        providers.find(|provider| provider.id() == *id).cloned()
     }
 
     fn runtime(&self) -> &tokio::runtime::Runtime {
@@ -564,6 +587,7 @@ impl Submission {
             local: self.endpoint.local,
             handle,
             passed_on: self.request.passed_on().cloned(),
+            makes_clone: self.request.makes_clone(),
             ports: self.ports,
             live: self.live,
             home: self.home,
@@ -794,6 +818,7 @@ mod tests {
     use crate::media::{ImageSpec, MediaSpec};
     use crate::model::{EditRate, Format};
     use crate::node_types::{NodeTypeId, NodeVersion};
+    use crate::providers::ProviderId;
     use crate::providers::{Capability, ProviderFuture};
     use crate::time::Rational;
 

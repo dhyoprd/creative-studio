@@ -14,6 +14,7 @@ use crate::camera::{CameraPath, Set};
 use crate::camera_fit::{CameraFit, CameraForm, CameraLoss, CameraWish};
 use crate::character::{Character, CharacterId, Crop};
 use crate::character_lock::{self, DagCharacter, DagReference};
+use crate::cloning::CloneGap;
 use crate::control::{ControlKind, ControlWish, Strength, is_short};
 use crate::date::Date;
 use crate::error::Error;
@@ -36,8 +37,8 @@ use crate::routing::{
     RoutingError,
 };
 use crate::speech::{
-    DagVoice, DagVoiceReference, SpeechWish, ToldVoice, VoiceChoice, VoiceOnOffer,
-    insists_on_words, spoken_language, text_length,
+    DagVoice, SpeechWish, ToldVoice, VoiceChoice, VoiceOnOffer, insists_on_words, spoken_language,
+    text_length,
 };
 use crate::time::{Rational, TimeRange};
 use crate::voice::{ProviderVoice, VoiceId};
@@ -440,6 +441,15 @@ pub enum CompileWarning {
     /// in that. It goes by the sounds of it, and may sound unlike the lines
     /// that are spoken as it is bound.
     VoiceNotAsBound { voice: VoiceId, name: String },
+    /// The Voice is bound to `clone`, which can't be used now. The Endpoint goes
+    /// by the sounds of it instead.
+    CloneAbsent {
+        voice: VoiceId,
+        name: String,
+        clone: ProviderVoice,
+        #[serde(flatten)]
+        gap: CloneGap,
+    },
 }
 
 /// That `provider` lists more than was known, for a Job that would cost
@@ -520,6 +530,14 @@ impl fmt::Display for CompileWarning {
                 f,
                 "the Endpoint goes by the sounds of the Voice {name} and not by the voice it is \
                  bound to, so it may sound unlike it does elsewhere"
+            ),
+            CompileWarning::CloneAbsent {
+                name, clone, gap, ..
+            } => write!(
+                f,
+                "the Endpoint goes by the sounds of the Voice {name}, as its clone with {} can't \
+                 be used: {gap}",
+                clone.provider.0
             ),
             CompileWarning::PriceInDoubt {
                 provider,
@@ -1437,6 +1455,7 @@ impl<'a> Compiler<'a> {
             Capability::TextToImage
             | Capability::TextToSoundEffect
             | Capability::TextToSpeech
+            | Capability::VoiceClone
             | Capability::Alignment
             | Capability::DepthEstimation
             | Capability::FaceDetection
@@ -1730,22 +1749,11 @@ impl<'a> Compiler<'a> {
                 name: found.name.clone(),
             });
         }
-        let references = found.references.iter().map(|reference| {
-            let (asset, range) = (reference.asset, reference.range);
-            let media = self.media(asset);
-            let media = media.ok_or(CompileError::UnknownAsset { node, asset })?;
-            Ok(DagVoiceReference {
-                asset,
-                range,
-                media,
-            })
-        });
+        let offered = (self.project).voice_on_offer(found, &self.router.circumstances.accounts);
+        let offered = offered.map_err(|asset| CompileError::UnknownAsset { node, asset })?;
         Ok(VoiceOnOffer {
-            voice,
-            name: found.name.clone(),
             character,
-            bindings: found.bindings.iter().map(|b| b.voice.clone()).collect(),
-            references: references.collect::<Result<_, _>>()?,
+            ..offered
         })
     }
 
@@ -1843,7 +1851,10 @@ fn asked_size(project: &Project, capability: Capability) -> Option<Format> {
         Capability::TextToVideo | Capability::TextToImage | Capability::ImageToVideo => {
             Some(project.primary_format)
         }
-        Capability::TextToSoundEffect | Capability::TextToSpeech | Capability::Alignment => None,
+        Capability::TextToSoundEffect
+        | Capability::TextToSpeech
+        | Capability::VoiceClone
+        | Capability::Alignment => None,
         // As large as the media it is of.
         Capability::DepthEstimation => None,
         // They make no picture.
@@ -2339,6 +2350,7 @@ mod tests {
         };
         storyboard.insert_shot(shot, unplaced).unwrap();
         Project {
+            clones: Vec::new(),
             voices: Vec::new(),
             cues: Vec::new(),
             characters: Vec::new(),
@@ -3994,7 +4006,8 @@ mod tests {
         let ToldVoice::References { sent, left_out } = &voice.told else {
             panic!("expected sounds, got {voice:?}");
         };
-        let assets = |of: &[DagVoiceReference]| Vec::from_iter(of.iter().map(|r| r.asset.0));
+        let assets =
+            |of: &[crate::speech::DagVoiceReference]| Vec::from_iter(of.iter().map(|r| r.asset.0));
         assert_eq!((assets(sent), assets(left_out)), (vec![1, 2], vec![3]));
         assert!(!by_sounds.takes_user_media, "the user's own is left out");
         let unbound = LimitUnmet::Voice {

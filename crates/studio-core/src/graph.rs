@@ -31,6 +31,11 @@ use crate::time::Rational;
 #[serde(transparent)]
 pub struct NodeId(pub u64);
 
+impl NodeId {
+    /// What a Job that no Node submits goes by. No Node has it.
+    pub(crate) const NONE: NodeId = NodeId(0);
+}
+
 impl fmt::Display for NodeId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)

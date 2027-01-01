@@ -37,6 +37,7 @@ fn endpoints() -> Vec<EndpointDescriptor> {
 
 fn circumstances() -> Circumstances {
     Circumstances {
+        accounts: Default::default(),
         today: Date::new(2026, 12, 31).unwrap(),
         machine: Machine::default(),
         without_key: BTreeMap::new(),
