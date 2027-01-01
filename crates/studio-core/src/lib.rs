@@ -201,8 +201,8 @@ pub use secrets::{
 pub use services::Services;
 pub use speech::{
     DagVoice, DagVoiceReference, FittedVoice, ReferenceLengths, SpeechLimits, SpeechWish,
-    ToldVoice, VoiceChoice, VoiceGap, VoiceRecording, VoiceSet, VoiceWish, spoken_language,
-    text_length,
+    ToldVoice, VoiceChoice, VoiceGap, VoiceRecording, VoiceSet, VoiceWish, offered_language,
+    spoken_language, text_length,
 };
 pub use storyboard::{Scene, SceneId, Shot, ShotId, Storyboard};
 pub use take::{Take, TakeId, TakeOutput};

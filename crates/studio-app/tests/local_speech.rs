@@ -1,6 +1,7 @@
-//! Ticket #275: lines spoken on this machine, by Chatterbox Turbo. The Model
-//! runs on fixture weights: what it says is a tone for each token, so it tells
-//! nothing but which text, recording and chance it was made from.
+//! Tickets #275 and #276: lines spoken on this machine, by Chatterbox Turbo and
+//! Chatterbox Multilingual. The Models run on fixture weights: what one says is
+//! a tone for each token, so it tells nothing but which text, recording and
+//! chance it was made from.
 
 mod common;
 
@@ -32,7 +33,9 @@ use studio_ml::local::{CHATTERBOX_TURBO_FP16, CHATTERBOX_TURBO_Q4, Devices};
 use studio_ml::loopback::Loopback;
 use studio_ml::test_provider::{self, TestProvider, fail_marker, only_on};
 use studio_ml::weights::catalog;
-use studio_ml::weights::fixtures::{self, SPEECH, SPEECH_TOKENS, speech_manifest};
+use studio_ml::weights::fixtures::{
+    self, MULTILINGUAL, SPEECH, SPEECH_TOKENS, multilingual_manifest, speech_manifest,
+};
 
 /// The samples of a second of what it says, and those of a token.
 const RATE: u32 = 24_000;
@@ -56,10 +59,14 @@ fn recording(file: &Path, seconds: f64, pitch: f32) {
 
 /// What a Job on this machine is asked to say, in the voice in `file`.
 fn saying(text: &str, file: &Path, seed: u64) -> JobRequest {
+    saying_in(Some("en"), text, file, seed)
+}
+
+fn saying_in(language: Option<&str>, text: &str, file: &Path, seed: u64) -> JobRequest {
     JobRequest::TextToSpeech {
         text: text.to_owned(),
         voice: VoiceSource::References(vec![media(file)]),
-        language: Some("en".to_owned()),
+        language: language.map(str::to_owned),
         seed,
     }
 }
@@ -90,28 +97,42 @@ fn length(text: &str) -> usize {
     (text.len() * SPEECH_TOKENS + SILENCES) * TOKEN
 }
 
-/// The fixture Model with two recordings of somebody.
+/// A fixture Model with two recordings of somebody.
 struct Booth {
     local: Local,
+    build: &'static str,
     low: PathBuf,
     high: PathBuf,
 }
 
 impl Booth {
     fn new() -> Booth {
-        let local = Local::with(&speech_manifest());
+        Booth::with(SPEECH, &speech_manifest())
+    }
+
+    fn with(build: &'static str, manifest: &WeightManifest) -> Booth {
+        let local = Local::with(manifest);
         let [low, high] = ["low.wav", "high.wav"].map(|name| local.dir.path().join(name));
         recording(&low, 6.0, 110.0);
         recording(&high, 6.0, 190.0);
-        Booth { local, low, high }
+        Booth {
+            local,
+            build,
+            low,
+            high,
+        }
     }
 
     /// The sound of `text` in the voice in `file`.
     async fn hear(&self, text: &str, file: &Path, seed: u64) -> Vec<f32> {
+        self.hear_in("en", text, file, seed).await
+    }
+
+    async fn hear_in(&self, language: &str, text: &str, file: &Path, seed: u64) -> Vec<f32> {
         let provider = self.local.provider();
         let workspace = Workspace::with_inputs(&[file]);
-        let request = saying(text, file, seed);
-        let endpoint = endpoint(&*provider, SPEECH);
+        let request = saying_in(Some(language), text, file, seed);
+        let endpoint = endpoint(&*provider, self.build);
         let statuses = run(&*provider, &endpoint, &request, &workspace).await;
         let files = outputs(&statuses);
         assert_eq!(files.len(), 1);
@@ -120,11 +141,14 @@ impl Booth {
 
     /// Why it won't say `text` in the voice in `file`.
     async fn refuses(&self, text: &str, file: &Path) -> String {
+        self.refuses_to(&saying(text, file, 7), file).await
+    }
+
+    async fn refuses_to(&self, request: &JobRequest, file: &Path) -> String {
         let provider = self.local.provider();
         let workspace = Workspace::with_inputs(&[file]);
-        let request = saying(text, file, 7);
-        let endpoint = endpoint(&*provider, SPEECH);
-        let failed = failure(&*provider, &endpoint, &request, &workspace).await;
+        let endpoint = endpoint(&*provider, self.build);
+        let failed = failure(&*provider, &endpoint, request, &workspace).await;
         assert_eq!(failed.kind, Some(FailureKind::InvalidRequest), "{failed}");
         assert!(workspace.is_empty());
         failed.reason
@@ -161,6 +185,46 @@ async fn a_longer_text_is_said_sentence_by_sentence_and_joined_in_silence() {
     let jump = |samples: &[f32]| (samples[1] - samples[0]).abs();
     let within = first.windows(2).map(jump).fold(0.0, f32::max);
     assert!(jump(&both[first.len() - 1..]) <= within);
+}
+
+fn multilingual() -> Booth {
+    Booth::with(MULTILINGUAL, &multilingual_manifest())
+}
+
+#[tokio::test]
+async fn a_text_in_another_language_is_said_by_the_same_things() {
+    let booth = multilingual();
+    let (line, answer) = ("Personne n’y est monté.", "Quelqu’un est-il allé là-bas ?");
+
+    let said = booth.hear_in("fr", line, &booth.low, 7).await;
+
+    assert!(said.len() > line.len() * SPEECH_TOKENS * TOKEN);
+    assert!(said.iter().any(|sample| sample.abs() > 0.1), "it is silent");
+    assert_eq!(booth.hear_in("fr-CA", line, &booth.low, 7).await, said);
+    assert_ne!(booth.hear_in("fr", line, &booth.low, 8).await, said);
+    assert_ne!(booth.hear_in("fr", line, &booth.high, 7).await, said);
+    assert_ne!(booth.hear_in("en", line, &booth.low, 7).await, said);
+
+    // Sentence by sentence, as Turbo does.
+    let both = booth
+        .hear_in("fr", &format!("{line} {answer}"), &booth.low, 7)
+        .await;
+    let second = booth.hear_in("fr", answer, &booth.low, 7).await;
+    assert_eq!(both.len(), said.len() + second.len());
+    assert_eq!(both[..said.len()], said);
+}
+
+#[tokio::test]
+async fn it_has_to_be_told_a_language_that_it_speaks() {
+    let booth = multilingual();
+    for (language, why) in [
+        (None, "told the language"),
+        (Some("tlh"), "doesn't speak tlh"),
+    ] {
+        let request = saying_in(language, LINE, &booth.low, 7);
+        let reason = booth.refuses_to(&request, &booth.low).await;
+        assert!(reason.contains(why), "{reason}");
+    }
 }
 
 /// It hears no more of a voice than the publisher's code.
@@ -374,6 +438,54 @@ fn a_line_it_cannot_say_says_why() {
     assert_eq!(compiled(film, speech).endpoint.unwrap().id.0, SPEECH);
 }
 
+#[test]
+fn the_language_of_a_line_says_which_model_speaks_it() {
+    let host = Loopback::replay([fixtures::host()]);
+    let both = [speech_manifest(), multilingual_manifest()];
+    let local = Local::served(&host, &both);
+    let root = engine(&local, u64::MAX);
+    let mut studio = InProcess::new(&root.engine);
+    let film = &mut Film::new(&mut studio, root.bundles(), 24, (128, 96));
+    let (mara, _) = somebody(film, root.bundles());
+    stays_here(film, Reach::Offline);
+    let (_, speech) = line(film, mara, LINE);
+    let speaks = |film: &mut Film<'_>, language: &str| {
+        let language = ParamValue::Text(language.to_owned());
+        film.set_param(speech, "language", Some(language));
+        compiled(film, speech)
+            .endpoint
+            .map(|endpoint| endpoint.id.0)
+    };
+
+    for preset in [
+        RoutingPreset::Balanced,
+        RoutingPreset::Quality,
+        RoutingPreset::Economy,
+        RoutingPreset::Local,
+    ] {
+        set_policy(film, |policy| policy.preset = preset);
+        assert_eq!(speaks(film, "fr").unwrap(), MULTILINGUAL, "{preset:?}");
+        for english in ["en", "en-GB"] {
+            assert_eq!(speaks(film, english).unwrap(), SPEECH, "{preset:?}");
+        }
+    }
+    take(film, Vec::new());
+
+    // Turbo reads whatever it is given as English. The other has to be told.
+    assert_eq!(speaks(film, "").unwrap(), SPEECH);
+    let unmet = |unmet| RejectionReason::LimitUnmet { unmet };
+    let rejected = compiled(film, speech).rejected;
+    let other = rejected.iter().find(|why| why.endpoint.0 == MULTILINGUAL);
+    assert_eq!(other.unwrap().reason, unmet(LimitUnmet::LanguageNeeded));
+
+    let klingon = ParamValue::Text("tlh".to_owned());
+    film.set_param(speech, "language", Some(klingon));
+    for build in [SPEECH, MULTILINGUAL] {
+        let why = why_not(film, build).to_string();
+        assert!(why.contains("doesn't speak tlh"), "{why}");
+    }
+}
+
 fn download(manifest: WeightManifest) -> RunNeed {
     let size = manifest.size();
     RunNeed::Download { manifest, size }
@@ -558,7 +670,7 @@ fn an_nvidia_gpu_with_enough_memory_gets_the_larger_build() {
 
 /// `studio-ml/reference/README.md` says how to run it.
 #[tokio::test]
-#[ignore = "needs Chatterbox Turbo's real weights, which are too large for CI"]
+#[ignore = "needs the real weights of a Chatterbox Model, which are too large for CI"]
 async fn with_its_real_weights_it_speaks() {
     let path = |name: &str| PathBuf::from(std::env::var_os(name).expect(name));
     let text = |name: &str| std::env::var(name).expect(name);
@@ -573,10 +685,10 @@ async fn with_its_real_weights_it_speaks() {
     let local = Local::with_files(&build, &files);
     let provider = local.provider_on(Devices::detect());
     let mut workspace = Workspace::with_inputs(&[&voice]);
-    let text = text("CHATTERBOX_TEXT");
+    let (language, text) = (text("CHATTERBOX_LANGUAGE"), text("CHATTERBOX_TEXT"));
 
     let endpoint = endpoint(&*provider, &build);
-    let request = saying(&text, &voice, 7);
+    let request = saying_in(Some(&language), &text, &voice, 7);
     let (mut made, mut took) = (Vec::new(), Duration::ZERO);
     for go in ["first", "second"] {
         let began = Instant::now();
@@ -590,9 +702,9 @@ async fn with_its_real_weights_it_speaks() {
         made.push(sound);
     }
 
-    // People say some fifteen characters a second.
-    let each = text.len() as f32 / (made[0].len() as f32 / RATE as f32);
-    assert!((8.0..25.0).contains(&each), "{each} characters a second");
+    // People say some fifteen characters a second, or five in Korean.
+    let each = text.chars().count() as f32 / (made[0].len() as f32 / RATE as f32);
+    assert!((3.0..25.0).contains(&each), "{each} characters a second");
     assert!(made[0].iter().any(|sample| sample.abs() > 0.1));
     assert!(made[0].iter().all(|sample| sample.abs() <= 1.0));
     assert!(

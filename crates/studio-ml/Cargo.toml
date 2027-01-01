@@ -29,6 +29,8 @@ half = "2.7.1"
 # Sending a file as it is read: what reqwest takes a body as.
 bytes = "1.12.2"
 http-body = "1.1.0"
+# Takes letters apart from their accents, as a Model learnt to read them.
+icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 # Cuts a text into sentences, and finds the words in Chinese, Japanese, Thai and
 # the like, which put no spaces between them. Its data comes with it, about 2 MB.
 icu_segmenter = "2.4.0"

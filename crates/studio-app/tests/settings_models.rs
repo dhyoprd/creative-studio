@@ -594,6 +594,6 @@ fn the_keyboard_brings_what_it_reaches_into_sight() {
         ui.click(page);
         ui.wait_until("the page", |ui| ui.has(&last));
         assert!(ui.rect(&last).bottom() > 200.0, "{page} fits");
-        ui.assert_keyboard_stays_in_sight(40, &last);
+        ui.assert_keyboard_stays_in_sight(50, &last);
     }
 }

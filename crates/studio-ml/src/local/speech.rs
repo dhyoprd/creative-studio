@@ -14,7 +14,9 @@ use studio_core::{
     VoiceSource,
 };
 
-use super::chatterbox::{self, HEARD, LOUDNESS, RATE, SHORTEST, TOKENS_PER_CHARACTER, Talker};
+use super::chatterbox::{
+    self, HEARD, Kind, LOUDNESS, RATE, SHORTEST, TOKENS_PER_LETTER, Talker, length,
+};
 use super::{NoResult, Task, invalid, unreadable};
 use crate::weights::Lease;
 
@@ -34,19 +36,30 @@ const FORMAT: SoundFormat = SoundFormat {
     layout: SoundLayout::Mono,
 };
 
-/// Says `text` in `voice`, by the chance that `seed` stands for. Speaking takes
-/// `working` bytes of the device's memory beside the Model.
+/// What is to be said, and how.
+pub(super) struct Line<'a> {
+    pub text: &'a str,
+    /// As a tag, if it is known.
+    pub language: Option<&'a str>,
+    pub voice: &'a VoiceSource,
+    /// What the chance that it is said by comes from.
+    pub seed: u64,
+}
+
+/// Says `line` with a Model of this `kind`. Speaking takes `working` bytes of the
+/// device's memory beside the Model.
 pub(super) fn speak(
     task: &Task,
+    kind: Kind,
     working: u64,
     weights: &Lease,
-    (text, voice, seed): (&str, &VoiceSource, u64),
+    line: &Line,
 ) -> Result<Vec<JobOutput>, NoResult> {
-    let recording = match voice {
+    let recording = match line.voice {
         VoiceSource::References(sounds) if sounds.len() == 1 => &sounds[0],
         _ => return Err(invalid("it speaks like somebody in one recording").into()),
     };
-    let pieces = chatterbox::pieces(text);
+    let pieces = chatterbox::pieces(line.text);
     if pieces.is_empty() {
         return Err(invalid("there is nothing to say").into());
     }
@@ -54,7 +67,7 @@ pub(super) fn speak(
     let heard = chatterbox::listen(task, weights, &recording)?;
     task.model_progress(HEARING_SHARE);
 
-    let talker = Talker::open(task, working, weights)?;
+    let talker = Talker::open(task, kind, working, weights)?;
     let mut talker = talker.lock().unwrap_or_else(|broken| broken.into_inner());
     let output = task.output.with_extension("wav");
     let writer = &task.workspace.media_writer;
@@ -63,10 +76,11 @@ pub(super) fn speak(
     let mut progress = Progress::new(task, &pieces);
     let (mut pieces, mut nth, mut in_vain) = (VecDeque::from(pieces), 0, 0);
     while let Some(piece) = pieces.pop_front() {
-        let mut chance = chatterbox::chance(seed, nth);
+        let mut chance = chatterbox::chance(line.seed, nth);
         nth += 1;
         let step = |tokens| progress.step(&piece, tokens);
-        if let Some(mut sound) = talker.say(task, &heard, &piece, &mut chance, step)? {
+        let said = talker.say(task, &heard, &piece, line.language, &mut chance, step)?;
+        if let Some(mut sound) = said {
             fade_out(&mut sound);
             sink.write(&sound).map_err(|error| not_written(&error))?;
             progress.said(&piece);
@@ -146,7 +160,7 @@ fn not_written(error: &MediaError) -> JobFailure {
     JobFailure::other(format!("the speech could not be written: {error}"))
 }
 
-/// How far a Job is, by the characters of its text.
+/// How far a Job is, by the letters of its text.
 struct Progress<'a> {
     task: &'a Task,
     all: f32,
@@ -160,7 +174,7 @@ impl Progress<'_> {
     fn new<'a>(task: &'a Task, pieces: &[String]) -> Progress<'a> {
         Progress {
             task,
-            all: pieces.iter().map(|piece| characters(piece)).sum(),
+            all: pieces.iter().map(|piece| letters(piece)).sum(),
             said: 0.0,
             most: Cell::new(0.0),
         }
@@ -169,29 +183,29 @@ impl Progress<'_> {
     /// `tokens` of `piece` are there. Fails once nobody wants the rest.
     fn step(&self, piece: &str, tokens: usize) -> Result<(), NoResult> {
         self.task.go_on()?;
-        let characters = characters(piece);
+        let letters = letters(piece);
         // It may say it more slowly than most.
-        let share = (tokens as f32 / (characters * TOKENS_PER_CHARACTER)).min(1.0);
-        self.tell(self.said + characters * share * TOKENS_SHARE);
+        let share = (tokens as f32 / (letters * TOKENS_PER_LETTER)).min(1.0);
+        self.tell(self.said + letters * share * TOKENS_SHARE);
         Ok(())
     }
 
     /// `piece` is there.
     fn said(&mut self, piece: &str) {
-        self.said += characters(piece);
+        self.said += letters(piece);
         self.tell(self.said);
     }
 
-    fn tell(&self, characters: f32) {
-        let done = HEARING_SHARE + (1.0 - HEARING_SHARE) * characters / self.all;
+    fn tell(&self, letters: f32) {
+        let done = HEARING_SHARE + (1.0 - HEARING_SHARE) * letters / self.all;
         self.most.set(done.min(1.0).max(self.most.get()));
         self.task.model_progress(self.most.get());
     }
 }
 
-/// How many characters `piece` has. Never none, as it is a sentence.
-fn characters(piece: &str) -> f32 {
-    piece.chars().count() as f32
+/// How many letters `piece` has. Never none, as it is a sentence.
+fn letters(piece: &str) -> f32 {
+    length(piece) as f32
 }
 
 #[cfg(test)]

@@ -1,23 +1,19 @@
-//! Chatterbox Turbo by Resemble AI: speech in the voice of somebody heard in a
-//! recording, on ONNX Runtime.
+//! The Chatterbox Models by Resemble AI: speech in the voice of somebody heard in
+//! a recording, on ONNX Runtime.
 //!
-//! The publisher's own ONNX files hold its networks, each in a file of its
-//! own. What goes on between them is here, as in the publisher's code:
-//! <https://github.com/resemble-ai/chatterbox/blob/cc812d31d4a9b05452a1b906b086f5417a4cbd4a/src/chatterbox/tts_turbo.py>.
+//! Each of their networks is in a file of its own. What goes on between them is
+//! here, as in the publisher's code. What one of the Models does in its own way
+//! is a [`Member`] of the family.
 //!
 //! 1. The encoder listens to the recording once for a whole Job.
 //! 2. The language network goes on from that and from a text with the tokens of
 //!    the speech, one at a time.
 //! 3. The decoder makes the sound of them, out of noise.
-//!
-//! It gives what the publisher's code gives, but for two things that the files
-//! leave out (#274). The language network hears six seconds of the recording and
-//! not fifteen, and what it is told of the whole voice is always the same. And
-//! nobody marks the sound: the publisher's code adds a watermark after the last
-//! network.
 
 mod draw;
+mod multilingual;
 mod text;
+mod turbo;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -38,7 +34,10 @@ use super::residents::PartKey;
 use super::{NoResult, Task};
 use crate::onnx_runtime::DeviceTier;
 use crate::weights::Lease;
-pub(super) use text::{halves, pieces};
+pub(super) use multilingual::LANGUAGES;
+use multilingual::Multilingual;
+pub(super) use text::{halves, length, pieces};
+use turbo::Turbo;
 
 /// The samples of a second of what it hears and says.
 pub(super) const RATE: u32 = 24_000;
@@ -50,28 +49,23 @@ pub(super) const SHORTEST: u32 = 5;
 pub(super) const HEARD: u32 = 10;
 /// How loud the publisher's code makes a recording first, in LUFS.
 pub(super) const LOUDNESS: f64 = -27.0;
-/// About how many tokens it says a character with.
-pub(super) const TOKENS_PER_CHARACTER: f32 = 1.7;
+/// About how many tokens it says a letter with.
+pub(super) const TOKENS_PER_LETTER: f32 = 1.7;
 
 /// The samples that one token of speech stands for.
 const EACH: usize = 960;
 /// The most tokens it says in one go: forty seconds.
 const MOST: usize = 1000;
 
-/// The token that speech starts from, the one that it ends with, and the one of
-/// silence. Those below the first are speech.
+/// The token that speech starts from, and the one that it ends with. Those below
+/// them are speech.
 const START: i64 = 6561;
 const STOP: i64 = 6562;
-const SILENCE: i64 = 4299;
-/// How many of silence its sound ends with.
-const SILENCES: usize = 3;
 /// The bands of a spectrum, and the columns of it that stand for a token.
 const BANDS: usize = 80;
 const COLUMNS: usize = 2;
 /// The parts that the source of a sound is drawn in.
 const SOURCES: usize = 9;
-/// The token that a text ends with.
-const TEXT_ENDS: i64 = 50_256;
 
 /// The files of a build, by what their names begin with.
 const TOKENIZER: &str = "tokenizer";
@@ -79,6 +73,56 @@ const ENCODER: &str = "speech_encoder";
 const EMBEDDING: &str = "embed_tokens";
 const LANGUAGE: &str = "language_model";
 const DECODER: &str = "conditional_decoder";
+
+/// A Model of the family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Turbo,
+    Multilingual,
+}
+
+impl Kind {
+    fn member(self) -> &'static dyn Member {
+        match self {
+            Kind::Turbo => &Turbo,
+            Kind::Multilingual => &Multilingual,
+        }
+    }
+}
+
+/// What sets one of the Models apart from the others.
+trait Member: Sync {
+    /// Its embedding, out of the file called `name`.
+    fn embedding(&self, weights: &Lease, name: &str, tier: DeviceTier)
+    -> Result<Session, NoResult>;
+
+    /// `piece` with the marks and the letters that the Model learnt to read.
+    fn written(&self, piece: &str, language: Option<&str>) -> Result<String, NoResult>;
+
+    /// What the language network goes on from after the voice: the tokens of a
+    /// `text` and the one that speech starts from. It goes on from each of the
+    /// rows at once.
+    fn opening(&self, embedding: &mut Session, text: Vec<i64>) -> Result<Vec<Vec<f32>>, NoResult>;
+
+    /// What it goes on from after it said `token`, which is at `place` in the
+    /// speech. That is the same for each row.
+    fn said(&self, embedding: &mut Session, token: i64, place: usize)
+    -> Result<Vec<f32>, NoResult>;
+
+    /// The token at `at` of the way through all that may come next, as the
+    /// `scores` of each row say how likely each is.
+    fn drawn(&self, scores: Vec<Vec<f32>>, said: &[i64], at: f64) -> i64;
+
+    /// The tokens that the decoder makes sound of, for those that were said.
+    fn sounded(&self, tokens: Vec<i64>) -> Vec<i64>;
+
+    /// The sizes of the noise that the decoder makes spectra of, for `own`
+    /// tokens of speech and `all` with those of the recording.
+    fn spectra(&self, own: usize, all: usize) -> Vec<[usize; 3]>;
+
+    /// The tokens whose sound is left out at the end.
+    fn spoilt(&self) -> usize;
+}
 
 /// What it heard of a voice.
 pub(super) struct Heard {
@@ -144,6 +188,7 @@ pub(super) fn talker_size(manifest: &WeightManifest) -> u64 {
 
 /// The Model, loaded as far as it takes to speak.
 pub(super) struct Talker {
+    member: &'static dyn Member,
     tokenizer: Tokenizer,
     embedding: Session,
     language: Session,
@@ -158,6 +203,7 @@ impl Talker {
     /// long as it is there, as ONNX Runtime gives none back before.
     pub fn open(
         task: &Task,
+        kind: Kind,
         working: u64,
         weights: &Lease,
     ) -> Result<Arc<Mutex<Talker>>, NoResult> {
@@ -177,12 +223,14 @@ impl Talker {
             let language = onnx::open_graph(weights, &file(task, LANGUAGE), here)?;
             task.go_on()?;
             let tokenizer = Tokenizer::from_file(weights.path(&file(task, TOKENIZER)));
+            let (member, embedding) = (kind.member(), file(task, EMBEDDING));
             Ok(Mutex::new(Talker {
+                member,
                 tokenizer: tokenizer.map_err(unreadable)?,
                 // A CPU would do for it. But there it would read from its file
                 // for as long as it is loaded, which Windows lets nobody delete
                 // meanwhile.
-                embedding: onnx::open_graph(weights, &file(task, EMBEDDING), here)?,
+                embedding: member.embedding(weights, &embedding, here)?,
                 language,
                 decoder,
                 chances,
@@ -193,19 +241,21 @@ impl Talker {
         task.compute.residents.get(&key, bytes, 0, freed, load)
     }
 
-    /// The sound of `piece` in the voice that was `heard`, at [`RATE`]. It is
-    /// the same for the same `chance`. None if it didn't say it, or not to the
-    /// end: with another chance or a shorter piece it may. `step` is told how
-    /// many tokens there are so far, and may end it.
+    /// The sound of `piece`, which is in `language`, in the voice that was
+    /// `heard`, at [`RATE`]. It is the same for the same `chance`. None if it
+    /// didn't say it, or not to the end: with another chance or a shorter piece
+    /// it may. `step` is told how many tokens there are so far, and may end it.
     pub fn say(
         &mut self,
         task: &Task,
         heard: &Heard,
         piece: &str,
+        language: Option<&str>,
         chance: &mut ChaCha20Rng,
         step: impl FnMut(usize) -> Result<(), NoResult>,
     ) -> Result<Option<Vec<f32>>, NoResult> {
-        let text = self.tokenizer.encode(piece, false).map_err(unreadable)?;
+        let written = self.member.written(piece, language)?;
+        let text = self.tokenizer.encode(written, false).map_err(unreadable)?;
         let text = text.get_ids().iter().map(|&id| i64::from(id)).collect();
         let tokens = self.tokens(heard, text, chance, step)?;
         let sound = tokens.map(|tokens| self.sound(task, heard, tokens, chance));
@@ -213,7 +263,7 @@ impl Talker {
     }
 
     /// The tokens of somebody saying the tokens of a `text`, if they come to an
-    /// end.
+    /// end and there is something to hear in them.
     fn tokens(
         &mut self,
         heard: &Heard,
@@ -222,8 +272,13 @@ impl Talker {
         mut step: impl FnMut(usize) -> Result<(), NoResult>,
     ) -> Result<Option<Vec<i64>>, NoResult> {
         let width = *heard.prompt.shape.last().ok_or_else(|| lacks("a width"))?;
-        let mut embedded = heard.prompt.numbers.clone();
-        embedded.extend(self.embedded_text(text, width)?);
+        let mut embedded = Vec::new();
+        let openings = self.member.opening(&mut self.embedding, text)?;
+        let rows = openings.len();
+        for opening in openings {
+            embedded.extend_from_slice(&heard.prompt.numbers);
+            embedded.extend(opening);
+        }
 
         let inputs: HashMap<String, TensorElementType> = (self.language.inputs().iter())
             .map(|input| (input.name().to_owned(), element(input)))
@@ -234,35 +289,35 @@ impl Talker {
         let mut known: Vec<(String, DynValue)> = Vec::new();
         for input in self.language.inputs() {
             if input.name().starts_with(KNOWN) {
-                known.push((input.name().to_owned(), nothing_known(input)?));
+                known.push((input.name().to_owned(), nothing_known(input, rows)?));
             }
         }
         let (mut tokens, mut before) = (Vec::new(), 0);
         while tokens.len() < MOST {
             step(tokens.len())?;
-            let new = embedded.len() / width;
+            let new = embedded.len() / width / rows;
             let all = before + new;
-            let places = (before as i64..all as i64).collect();
-            let embeds = floats(&[1, new, width], &embedded, kind("inputs_embeds")?)?;
+            let embeds = floats(&[rows, new, width], &embedded, kind("inputs_embeds")?)?;
+            let mask = Tensor::from_array(([rows, all], vec![1_i64; rows * all]))?;
             let mut given: Vec<(String, SessionInputValue)> = vec![
                 ("inputs_embeds".to_owned(), embeds.into()),
-                ("attention_mask".to_owned(), whole(vec![1; all])?.into()),
-                ("position_ids".to_owned(), whole(places)?.into()),
+                ("attention_mask".to_owned(), mask.into()),
             ];
+            // Some networks count for themselves.
+            if inputs.contains_key(PLACES) {
+                let places = Vec::from_iter(before as i64..all as i64).repeat(rows);
+                let places = Tensor::from_array(([rows, new], places))?;
+                given.push((PLACES.to_owned(), places.into()));
+            }
             let names: Vec<String> = known.iter().map(|(name, _)| name.clone()).collect();
             given.extend(known.drain(..).map(|(name, value)| (name, value.into())));
             let mut told = self.language.run(given)?;
             let scores = told.remove("logits").ok_or_else(|| lacks("logits"))?;
-            let scores = last_row(&scores)?;
-            // At first there is only the token that speech starts from.
-            let said = if tokens.is_empty() {
-                &[START]
-            } else {
-                &tokens[..]
-            };
-            let token = draw::next(scores, said, draw::uniform(chance));
+            let scores = last_rows(&scores, rows)?;
+            let token = self.member.drawn(scores, &tokens, draw::uniform(chance));
             if token == STOP {
-                return Ok((!tokens.is_empty()).then_some(tokens));
+                tokens.retain(|&token| token < START);
+                return Ok((tokens.len() > self.member.spoilt()).then_some(tokens));
             }
             tokens.push(token);
             for name in names {
@@ -271,33 +326,11 @@ impl Talker {
                 known.push((name, value));
             }
             drop(told);
-            embedded = self.embedded(vec![token])?;
+            embedded = self.member.said(&mut self.embedding, token, tokens.len())?;
+            embedded = embedded.repeat(rows);
             before = all;
         }
         Ok(None)
-    }
-
-    /// What the language network takes `text` as, and after it the token that
-    /// speech starts from.
-    ///
-    /// The network takes the last two tokens it is given for speech, and there
-    /// it reads the end of a text as the start of speech. So that the text is
-    /// whole it gets two of those, and the first is left out.
-    fn embedded_text(&mut self, mut text: Vec<i64>, width: usize) -> Result<Vec<f32>, NoResult> {
-        let text_ends = text.len() * width;
-        text.extend([TEXT_ENDS; 2]);
-        let mut embedded = self.embedded(text)?;
-        if embedded.len() != text_ends + 2 * width {
-            return Err(lacks("as many numbers as it should have"));
-        }
-        embedded.drain(text_ends..text_ends + width);
-        Ok(embedded)
-    }
-
-    fn embedded(&mut self, tokens: Vec<i64>) -> Result<Vec<f32>, NoResult> {
-        let mut told = self.embedding.run(vec![("input_ids", whole(tokens)?)])?;
-        let embedded = told.remove("inputs_embeds");
-        Ok(numbers(&embedded.ok_or_else(|| lacks("inputs_embeds"))?)?.numbers)
     }
 
     /// The sound of `tokens`.
@@ -305,24 +338,20 @@ impl Talker {
         &mut self,
         task: &Task,
         heard: &Heard,
-        mut tokens: Vec<i64>,
+        tokens: Vec<i64>,
         chance: &mut ChaCha20Rng,
     ) -> Result<Vec<f32>, NoResult> {
-        tokens.retain(|&token| token < START);
-        tokens.extend([SILENCE; SILENCES]);
+        let tokens = self.member.sounded(tokens);
         let own = tokens.len();
         let all: Vec<i64> = heard.tokens.iter().copied().chain(tokens).collect();
-        // Two for the spectrum, that of what is said and that of all. Then where
-        // each part of its source starts from, and the breath in it.
-        let sizes = [
-            [1, BANDS, COLUMNS * own],
-            [1, BANDS, COLUMNS * all.len()],
-            [1, SOURCES, 1],
-            [1, SOURCES, EACH * own],
-        ];
+        // After the spectra, where each part of its source starts from, and the
+        // breath in it.
+        let mut sizes = self.member.spectra(own, all.len());
+        sizes.extend([[1, SOURCES, 1], [1, SOURCES, EACH * own]]);
         if self.chances.len() != sizes.len() {
             return Err(lacks("the chances that are known"));
         }
+        let spoilt = self.member.spoilt();
         let kind = |name: &str| kind_of(self.decoder.inputs(), name);
         let mut given = vec![("speech_tokens".to_owned(), whole(all)?)];
         for (name, known) in [
@@ -345,7 +374,9 @@ impl Talker {
         }
         onnx::run_while_wanted(task, &mut self.decoder, given, |mut told| {
             let sound = told.remove("waveform").ok_or_else(|| lacks("waveform"))?;
-            Ok(numbers(&sound)?.numbers)
+            let mut sound = numbers(&sound)?.numbers;
+            sound.truncate((own - spoilt) * EACH);
+            Ok(sound)
         })
     }
 }
@@ -358,6 +389,8 @@ pub(super) fn chance(seed: u64, nth: u64) -> ChaCha20Rng {
     chance
 }
 
+/// The input for the places of what the language network is given.
+const PLACES: &str = "position_ids";
 /// What the names of the inputs begin with by which a layer is given what it
 /// knew.
 const KNOWN: &str = "past_key_values";
@@ -371,14 +404,14 @@ fn file(task: &Task, name: &str) -> String {
         .unwrap_or_else(|| panic!("no weight file {name}"))
 }
 
-/// What a layer knows before anything was said: nothing, in the sizes that the
-/// file gives.
-fn nothing_known(input: &Outlet) -> Result<DynValue, NoResult> {
+/// What a layer knows of each of the `rows` before anything was said: nothing, in
+/// the sizes that the file gives.
+fn nothing_known(input: &Outlet, rows: usize) -> Result<DynValue, NoResult> {
     let sizes = input.dtype().tensor_shape();
     let [_, heads, _, each] = sizes.map_or(&[][..], |sizes| &sizes[..]) else {
         return Err(lacks("the sizes of what it knows"));
     };
-    let sizes = [1, *heads as usize, 0, *each as usize];
+    let sizes = [rows, *heads as usize, 0, *each as usize];
     let memory = Allocator::default();
     Ok(match element(input) {
         TensorElementType::Float16 => Tensor::<f16>::new(&memory, sizes)?.into_dyn(),
@@ -434,15 +467,27 @@ fn numbers(value: &DynValue) -> Result<Floats, NoResult> {
     })
 }
 
-/// What the language network says of the last token it was given: how likely
-/// each is to come next.
-fn last_row(scores: &DynValue) -> Result<Vec<f32>, NoResult> {
+/// What the language network says of the last token of each of the `rows` it was
+/// given: how likely each is to come next.
+fn last_rows(scores: &DynValue, rows: usize) -> Result<Vec<Vec<f32>>, NoResult> {
     let Floats { shape, numbers } = numbers(scores)?;
     let each = shape.last().copied().unwrap_or_default();
-    if each <= STOP as usize || numbers.len() < each {
+    let row = numbers.len() / rows;
+    if each <= STOP as usize || row < each {
         return Err(lacks("a score for each token"));
     }
-    Ok(numbers[numbers.len() - each..].to_vec())
+    let rows = numbers.chunks(row).take(rows);
+    Ok(rows.map(|row| row[row.len() - each..].to_vec()).collect())
+}
+
+/// What the graph of an embedding gives for what it is `given`.
+fn embedded(
+    embedding: &mut Session,
+    given: Vec<(&'static str, DynValue)>,
+) -> Result<Vec<f32>, NoResult> {
+    let mut told = embedding.run(given)?;
+    let embedded = told.remove("inputs_embeds");
+    Ok(numbers(&embedded.ok_or_else(|| lacks("inputs_embeds"))?)?.numbers)
 }
 
 fn lacks(what: &str) -> NoResult {

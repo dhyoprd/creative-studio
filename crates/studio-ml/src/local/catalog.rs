@@ -8,12 +8,13 @@ use studio_core::{
     WeightFormat, WeightHash, WeightManifest,
 };
 
-use super::chatterbox;
+use super::chatterbox::{self, Kind};
 use super::depth_anything::Shape;
 use super::picture::{Working, ZImage};
 use super::{
-    CHATTERBOX_TURBO_FP16, CHATTERBOX_TURBO_Q4, DEPTH_ANYTHING_V2_SMALL, DWPOSE, PROVIDER, SFACE,
-    YUNET, Z_IMAGE_TURBO_BF16, Z_IMAGE_TURBO_Q4_K, Z_IMAGE_TURBO_Q8_0, z_image,
+    CHATTERBOX_MULTILINGUAL_FP16, CHATTERBOX_MULTILINGUAL_Q4, CHATTERBOX_TURBO_FP16,
+    CHATTERBOX_TURBO_Q4, DEPTH_ANYTHING_V2_SMALL, DWPOSE, PROVIDER, SFACE, YUNET,
+    Z_IMAGE_TURBO_BF16, Z_IMAGE_TURBO_Q4_K, Z_IMAGE_TURBO_Q8_0, z_image,
 };
 #[cfg(feature = "test-provider")]
 use crate::weights::fixtures;
@@ -34,7 +35,10 @@ pub(super) enum Network {
     SFace,
     DwPose,
     /// With what speaking takes of a device's memory, beside the weights.
-    Chatterbox(u64),
+    Chatterbox {
+        kind: Kind,
+        working: u64,
+    },
 }
 
 /// Every build this Provider can serve. Those of the fixture weights are among
@@ -48,8 +52,10 @@ pub(super) fn builds() -> Vec<Build> {
         face_detection(yunet()),
         face_embedding(sface()),
         pose_estimation(dwpose_l()),
-        chatterbox_on_nvidia(chatterbox_turbo_fp16()),
-        chatterbox_on_cpu(chatterbox_turbo_q4()),
+        turbo_on_nvidia(chatterbox_turbo_fp16()),
+        turbo_on_cpu(chatterbox_turbo_q4()),
+        multilingual_on_nvidia(chatterbox_multilingual_fp16()),
+        multilingual_on_cpu(chatterbox_multilingual_q4()),
     ];
     #[cfg(feature = "test-provider")]
     let builds = {
@@ -58,7 +64,8 @@ pub(super) fn builds() -> Vec<Build> {
         all.extend(fixtures::z_image_manifests().map(z_image_noise));
         all.push(face_embedding(fixtures::face_manifest()));
         all.push(pose_estimation(fixtures::pose_manifest()));
-        all.push(chatterbox_on_cpu(fixtures::speech_manifest()));
+        all.push(turbo_on_cpu(fixtures::speech_manifest()));
+        all.push(multilingual_on_cpu(fixtures::multilingual_manifest()));
         all
     };
     builds
@@ -76,6 +83,8 @@ pub(crate) fn manifests() -> Vec<WeightManifest> {
         dwpose_l(),
         chatterbox_turbo_fp16(),
         chatterbox_turbo_q4(),
+        chatterbox_multilingual_fp16(),
+        chatterbox_multilingual_q4(),
     ]
 }
 
@@ -269,14 +278,7 @@ fn chatterbox_turbo(endpoint: &str, files: &[(&str, u64, &str)]) -> WeightManife
             size,
             sha256: WeightHash::from_hex(sha256).expect("a hash"),
             format,
-            licence: Licence {
-                id: "MIT".to_owned(),
-                name: "MIT License".to_owned(),
-                url: "https://github.com/resemble-ai/chatterbox/blob/\
-                      cc812d31d4a9b05452a1b906b086f5417a4cbd4a/LICENSE"
-                    .to_owned(),
-                permissive: true,
-            },
+            licence: chatterbox_licence(),
             output_rights: OutputRights::Commercial,
             converted_from: None,
         }
@@ -287,6 +289,18 @@ fn chatterbox_turbo(endpoint: &str, files: &[(&str, u64, &str)]) -> WeightManife
         model: ModelId("chatterbox-turbo".to_owned()),
         files: all.iter().map(file).collect(),
         note: Some(UNMARKED.to_owned()),
+    }
+}
+
+/// The publisher's, for both of the Models and for its code.
+fn chatterbox_licence() -> Licence {
+    Licence {
+        id: "MIT".to_owned(),
+        name: "MIT License".to_owned(),
+        url: "https://github.com/resemble-ai/chatterbox/blob/\
+              cc812d31d4a9b05452a1b906b086f5417a4cbd4a/LICENSE"
+            .to_owned(),
+        permissive: true,
     }
 }
 
@@ -360,6 +374,150 @@ fn chatterbox_turbo_fp16() -> WeightManifest {
         ),
     ];
     chatterbox_turbo(CHATTERBOX_TURBO_FP16, &files)
+}
+
+/// ONNX files of somebody else's, as the publisher has none of this Model. They
+/// were reviewed on 2027-01-01 in
+/// <https://github.com/dhyoprd/creative-studio/issues/276>: they hold the
+/// numbers of the publisher's first multilingual network, and what they say is as
+/// easy to understand as what its code says with it, but a little less like the
+/// voice. The publisher has two later ones since.
+///
+/// The tokenizer is the publisher's own. The one that comes with the ONNX files
+/// is of a later network, and has tokens that this one doesn't know.
+///
+/// Sizes and SHA-256 were taken of the files themselves, and are those that
+/// Hugging Face lists, read on 2027-01-01 from
+/// <https://huggingface.co/api/models/onnx-community/chatterbox-multilingual-ONNX?blobs=true>.
+/// The licence is the one that both model cards give.
+fn chatterbox_multilingual(endpoint: &str, language: [(&str, u64, &str); 2]) -> WeightManifest {
+    let shared = [
+        (
+            "speech_encoder.onnx",
+            1_184_608,
+            "8f1c8a0f89b77bf9cd5dd8f2e034eb2c79dc00fe70d41196b28c257643b00ccb",
+        ),
+        (
+            "speech_encoder.onnx_data",
+            591_274_880,
+            "92f8f290fc9720e169bc2412c507209e20b03f6564bc3243739e25c56f7dfb8f",
+        ),
+        (
+            "embed_tokens.onnx",
+            13_286,
+            "f785819ca4f6271262d5bb8971d62796c3a909e3b031982c113dbe83a4c3b854",
+        ),
+        (
+            "embed_tokens.onnx_data",
+            68_390_912,
+            "2a15f7dd73b2ee47f6edf87740324011594b5a528ed6471ae55e327ed6cad68c",
+        ),
+        (
+            "conditional_decoder.onnx",
+            6_350_448,
+            "1656d0d31332bae1854839959a3139300ebb67c178651dfa3f8c5fbfa5351351",
+        ),
+        (
+            "conditional_decoder.onnx_data",
+            533_970_816,
+            "51d58345a272747665ec9d5bb61e01835258a940e321a288582ac4c18cf01b5a",
+        ),
+    ];
+    let hash = |sha256: &str| WeightHash::from_hex(sha256).expect("a hash");
+    let publishers = |file: &str| {
+        format!(
+            "https://huggingface.co/ResembleAI/chatterbox/resolve/\
+             5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18/{file}"
+        )
+    };
+    let original = |(file, sha256)| OriginalFile {
+        source: publishers(file),
+        sha256: hash(sha256),
+    };
+    let speaks = (
+        "t3_23lang.safetensors",
+        "5b2194350053f9fc01544e614d923f1e5c8cd785ba596acc142d3d1d8614908c",
+    );
+    let sounds = (
+        "s3gen.safetensors",
+        "2b78103c654207393955e4900aac14a12de8ef25f4b09424f1ef91941f161d4e",
+    );
+    let hears = (
+        "ve.safetensors",
+        "f0921cab452fa278bc25cd23ffd59d36f816d7dc5181dd1bef9751a7fb61f63c",
+    );
+    let file = |(name, size, sha256): (&str, u64, &str)| {
+        let originals = match name {
+            name if name.starts_with("speech_encoder") => vec![hears, speaks, sounds],
+            name if name.starts_with("conditional_decoder") => vec![sounds],
+            _ => vec![speaks],
+        };
+        WeightFile {
+            name: name.to_owned(),
+            source: format!(
+                "https://huggingface.co/onnx-community/chatterbox-multilingual-ONNX/resolve/\
+                 452d3f434aa592098f1eedac9099f33642ab2da5/onnx/{name}"
+            ),
+            size,
+            sha256: hash(sha256),
+            format: chatterbox::format_of(name),
+            licence: chatterbox_licence(),
+            output_rights: OutputRights::Commercial,
+            converted_from: Some(ConvertedFrom {
+                by: "onnx-community on Hugging Face".to_owned(),
+                files: originals.into_iter().map(original).collect(),
+            }),
+        }
+    };
+    let tokenizer = WeightFile {
+        name: "tokenizer.json".to_owned(),
+        source: publishers("mtl_tokenizer.json"),
+        size: 68_125,
+        sha256: hash("e7f9364e2c279b2de19f417a83624d9887532a56daec2ddddac470cc71693253"),
+        format: WeightFormat::Tokenizer,
+        licence: chatterbox_licence(),
+        output_rights: OutputRights::Commercial,
+        converted_from: None,
+    };
+    let networks = shared.into_iter().chain(language).map(file);
+    WeightManifest {
+        endpoint: EndpointId(endpoint.to_owned()),
+        model: ModelId("chatterbox-multilingual".to_owned()),
+        files: std::iter::once(tokenizer).chain(networks).collect(),
+        note: Some(UNMARKED.to_owned()),
+    }
+}
+
+fn chatterbox_multilingual_q4() -> WeightManifest {
+    let language = [
+        (
+            "language_model_q4.onnx",
+            227_911,
+            "7f8cdca83b2493536cbf3acf421199808a3d68736f55f4eabd20ef8a99da4313",
+        ),
+        (
+            "language_model_q4.onnx_data",
+            353_621_248,
+            "e79ab8784122a501718868b9631ff46e151c552d9b24e50f25d721f375e3526c",
+        ),
+    ];
+    chatterbox_multilingual(CHATTERBOX_MULTILINGUAL_Q4, language)
+}
+
+fn chatterbox_multilingual_fp16() -> WeightManifest {
+    let language = [
+        (
+            "language_model_fp16.onnx",
+            172_657,
+            "0c36a5bbbc2a4ed8c345033896612cd320fd0971a0f5e6447ab4cdd2d7f22e36",
+        ),
+        (
+            "language_model_fp16.onnx_data",
+            1_040_316_416,
+            "16dca11ae994e78427fa3090cc6faf347a15988ca40809c1bd9f2721f3b759a0",
+        ),
+    ];
+    chatterbox_multilingual(CHATTERBOX_MULTILINGUAL_FP16, language)
 }
 
 fn apache() -> Licence {
@@ -821,16 +979,16 @@ fn pose_estimation(manifest: WeightManifest) -> Build {
 }
 
 /// The Endpoint of a Chatterbox Turbo build on a CPU.
-fn chatterbox_on_cpu(manifest: WeightManifest) -> Build {
+fn turbo_on_cpu(manifest: WeightManifest) -> Build {
     // Measured on a Core i7-14700F: a line of a hundred characters, some six
     // seconds of speech, loading included (#275).
     let typical = 10.0;
     // Nothing stays on a CPU, so nobody asks.
-    speech(manifest, 0, typical)
+    turbo(manifest, 0, typical)
 }
 
 /// The Endpoint of a Chatterbox Turbo build on an NVIDIA GPU.
-fn chatterbox_on_nvidia(manifest: WeightManifest) -> Build {
+fn turbo_on_nvidia(manifest: WeightManifest) -> Build {
     // Measured on an RTX 5060 with 8 GB, once it is loaded. Loading it takes
     // some ten seconds more (#275).
     let typical = 5.0;
@@ -839,19 +997,67 @@ fn chatterbox_on_nvidia(manifest: WeightManifest) -> Build {
     // app's own Preview share what is left.
     let all = 4_500_000_000;
     let working = all - chatterbox::talker_size(&manifest);
-    let mut build = speech(manifest, working, typical);
+    on_nvidia(turbo(manifest, working, typical), all)
+}
+
+/// The Endpoint of a Chatterbox Turbo build, for English. What it says of the
+/// Model is what fal's Endpoint of the same one says, so that either can go on
+/// for the other.
+fn turbo(manifest: WeightManifest, working: u64, typical: f32) -> Build {
+    speech(manifest, Kind::Turbo, working, typical, &["en"])
+}
+
+/// The Endpoint of a Chatterbox Multilingual build on a CPU.
+fn multilingual_on_cpu(manifest: WeightManifest) -> Build {
+    // Measured as Turbo was, in French (#276).
+    multilingual(manifest, 0, 20.0)
+}
+
+/// The Endpoint of a Chatterbox Multilingual build on an NVIDIA GPU.
+fn multilingual_on_nvidia(manifest: WeightManifest) -> Build {
+    // Measured as Turbo was, in French: 5 s once it is loaded, and 16 s the first
+    // time (#276). Between the two is no less than Turbo takes on a CPU, so that
+    // an English line goes to Turbo even where only that build is there.
+    let typical = 10.0;
+    // It took 3.6 GB, and needs as much to spare as Turbo does.
+    let all = 6_000_000_000;
+    let working = all - chatterbox::talker_size(&manifest);
+    on_nvidia(multilingual(manifest, working, typical), all)
+}
+
+/// The Endpoint of a Chatterbox Multilingual build. It has to be told the
+/// language, as it reads a letter in the way of that one.
+fn multilingual(manifest: WeightManifest, working: u64, typical: f32) -> Build {
+    let languages = &chatterbox::LANGUAGES;
+    let mut build = speech(manifest, Kind::Multilingual, working, typical, languages);
+    build.endpoint.limits.speech.needs_language = true;
+    // Both speak English, which Turbo does better and sooner.
+    build.endpoint.quality = 0.45;
+    build
+}
+
+/// The same Endpoint on an NVIDIA GPU with `memory` bytes.
+fn on_nvidia(mut build: Build, memory: u64) -> Build {
     build.endpoint.devices = vec![DeviceNeed {
         tier: DeviceTier::Cuda,
-        vram_bytes: Some(all),
+        vram_bytes: Some(memory),
     }];
     build
 }
 
-/// The Endpoint of a Chatterbox Turbo build: free, for English in a voice that
-/// there is a recording of. What it says of the Model is what fal's Endpoint of
-/// the same one says, so that either can go on for the other.
-fn speech(manifest: WeightManifest, working: u64, typical: f32) -> Build {
-    let (network, capability) = (Network::Chatterbox(working), Capability::TextToSpeech);
+/// The Endpoint of a build of a Chatterbox Model: free, for a voice that there
+/// is a recording of.
+fn speech(
+    manifest: WeightManifest,
+    kind: Kind,
+    working: u64,
+    typical: f32,
+    languages: &[&str],
+) -> Build {
+    let (network, capability) = (
+        Network::Chatterbox { kind, working },
+        Capability::TextToSpeech,
+    );
     let mut build = on_any_cpu(manifest, network, capability, Vec::new(), typical);
     build.endpoint.takes_seed = true;
     build.endpoint.limits.speech = SpeechLimits {
@@ -862,7 +1068,7 @@ fn speech(manifest: WeightManifest, working: u64, typical: f32) -> Build {
             shortest: Rational::new(i64::from(chatterbox::SHORTEST) * 10 + 1, 10).ok(),
             ..ReferenceLengths::default()
         },
-        languages: vec!["en".to_owned()],
+        languages: languages.iter().map(|&tag| tag.to_owned()).collect(),
         longest_text: Some(5000),
         ..SpeechLimits::default()
     };
@@ -916,5 +1122,31 @@ fn on_any_cpu(
         endpoint,
         manifest,
         network,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn turbo_goes_before_multilingual_whichever_builds_there_are() {
+        let of = |wanted: Kind| {
+            let speaks = move |build: &Build| matches!(build.network, Network::Chatterbox { kind, .. } if kind == wanted);
+            Vec::from_iter(
+                builds()
+                    .into_iter()
+                    .filter(speaks)
+                    .map(|build| build.endpoint),
+            )
+        };
+        let (turbo, multilingual) = (of(Kind::Turbo), of(Kind::Multilingual));
+        assert!(!turbo.is_empty() && !multilingual.is_empty());
+        for turbo in &turbo {
+            for other in &multilingual {
+                assert!(turbo.quality > other.quality);
+                assert!(turbo.typical_latency_secs <= other.typical_latency_secs);
+            }
+        }
     }
 }

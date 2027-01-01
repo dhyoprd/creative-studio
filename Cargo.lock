@@ -5465,6 +5465,7 @@ dependencies = [
  "fs4",
  "half",
  "http-body",
+ "icu_normalizer",
  "icu_segmenter",
  "image",
  "ort",
