@@ -5,12 +5,21 @@
 use std::collections::{HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::time::{Duration, Instant};
 
 use studio_core::{BlobHash, MediaError};
 
 /// How many are read at once.
 const READERS: usize = 2;
+
+/// How long after something was refused for a reason that may pass it is tried
+/// again, if anybody still asks.
+const RETRY: Duration = Duration::from_secs(5);
+/// How many bytes are on their way to the GPU at once.
+const STRIP: usize = 8 << 20;
+/// The longest that is waited for those.
+const PATIENCE: Duration = Duration::from_secs(10);
 
 /// Called when something that was waited for is there, or never will be.
 pub(crate) type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -18,7 +27,35 @@ pub(crate) type Wake = Arc<dyn Fn() + Send + Sync>;
 /// Something on the GPU, and how many bytes it takes there.
 pub(crate) type Taking<T> = (T, u64);
 
-type Read<T> = dyn Fn(&Path) -> Result<Taking<T>, MediaError> + Send + Sync;
+/// Why there is nothing of an Asset on the GPU.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum UploadError {
+    #[error(transparent)]
+    Media(#[from] MediaError),
+    #[error("it isn't a mesh")]
+    IsNoMesh,
+    #[error("a part of it is larger than the GPU takes at once")]
+    TooLarge,
+    #[error("the GPU has no memory left for it")]
+    NoRoom,
+    #[error("reading it went wrong inside the app")]
+    Broken,
+}
+
+impl UploadError {
+    /// Whether that is so because of its bytes, and so each time.
+    fn is_final(&self) -> bool {
+        match self {
+            UploadError::Media(MediaError::Unreadable { .. }) | UploadError::NoRoom => false,
+            UploadError::Media(_)
+            | UploadError::IsNoMesh
+            | UploadError::TooLarge
+            | UploadError::Broken => true,
+        }
+    }
+}
+
+type Read<T> = dyn Fn(&Path) -> Result<Taking<T>, UploadError> + Send + Sync;
 
 pub(crate) struct Uploads<T> {
     shelf: Mutex<Shelf<T>>,
@@ -42,6 +79,12 @@ struct Upload<T> {
     bytes: u64,
     /// When it was last asked for.
     used: u64,
+    /// Whether anybody was given it yet.
+    is_seen: bool,
+    /// What it was last read from and when, or is being.
+    file: PathBuf,
+    tried: Instant,
+    is_read: bool,
     /// Whom to tell once it is there.
     wakes: Vec<Wake>,
 }
@@ -49,7 +92,7 @@ struct Upload<T> {
 pub(crate) enum State<T> {
     Waiting,
     Ready(Arc<T>),
-    Refused(MediaError),
+    Refused(UploadError),
 }
 
 impl<T> Clone for State<T> {
@@ -65,7 +108,7 @@ impl<T> Clone for State<T> {
 impl<T: Send + Sync + 'static> Uploads<T> {
     pub(crate) fn new(
         limit: u64,
-        read: impl Fn(&Path) -> Result<Taking<T>, MediaError> + Send + Sync + 'static,
+        read: impl Fn(&Path) -> Result<Taking<T>, UploadError> + Send + Sync + 'static,
     ) -> Arc<Uploads<T>> {
         Arc::new(Uploads {
             shelf: Mutex::new(Shelf {
@@ -83,24 +126,38 @@ impl<T: Send + Sync + 'static> Uploads<T> {
     /// first, `wake` is called once that is done. It stays for as long as it is
     /// held.
     pub(crate) fn look(self: &Arc<Self>, blob: BlobHash, file: &Path, wake: &Wake) -> State<T> {
-        let mut shelf = self.shelf();
+        let mut guard = self.shelf();
+        let shelf = &mut *guard;
         shelf.clock += 1;
-        let used = shelf.clock;
-        if !shelf.uploads.contains_key(&blob) {
-            shelf.queue.push_back((blob, file.to_owned()));
-        }
-        let upload = shelf.uploads.entry(blob).or_insert(Upload {
+        let upload = shelf.uploads.entry(blob).or_insert_with(|| Upload {
             state: State::Waiting,
             bytes: 0,
-            used,
+            used: 0,
+            is_seen: false,
+            file: file.to_owned(),
+            tried: Instant::now(),
+            is_read: false,
             wakes: Vec::new(),
         });
-        upload.used = used;
+        upload.used = shelf.clock;
+        let is_due = match &upload.state {
+            State::Waiting => true,
+            State::Ready(_) => false,
+            State::Refused(why) => {
+                !why.is_final() && (upload.file != file || upload.tried.elapsed() > RETRY)
+            }
+        };
+        if is_due && !upload.is_read {
+            upload.is_read = true;
+            upload.file = file.to_owned();
+            shelf.queue.push_back((blob, file.to_owned()));
+        }
         let is_told = |known: &Wake| Arc::ptr_eq(known, wake);
-        if matches!(upload.state, State::Waiting) && !upload.wakes.iter().any(is_told) {
+        if upload.is_read && !upload.wakes.iter().any(is_told) {
             upload.wakes.push(wake.clone());
         }
         let state = upload.state.clone();
+        upload.is_seen |= matches!(state, State::Ready(_));
         if !shelf.queue.is_empty() && shelf.readers < READERS {
             let uploads = self.clone();
             let thread = std::thread::Builder::new().name("3D Assets".to_owned());
@@ -121,11 +178,10 @@ impl<T: Send + Sync + 'static> Uploads<T> {
                 return;
             };
             drop(shelf);
+            // Whoever waits for it would wait forever, as would all that is asked
+            // for later, if this thread ended.
             let read = catch_unwind(AssertUnwindSafe(|| (self.read)(&file)));
-            let read = read.unwrap_or_else(|_| {
-                let reason = "the GPU can't hold it".to_owned();
-                Err(MediaError::Unsupported { reason })
-            });
+            let read = read.unwrap_or(Err(UploadError::Broken));
             let (state, bytes) = match read {
                 Ok((upload, bytes)) => (State::Ready(Arc::new(upload)), bytes),
                 Err(why) => (State::Refused(why), 0),
@@ -134,14 +190,20 @@ impl<T: Send + Sync + 'static> Uploads<T> {
             let mut wakes = Vec::new();
             if let Some(upload) = shelf.uploads.get_mut(&blob) {
                 (upload.state, upload.bytes) = (state, bytes);
+                (upload.is_read, upload.tried) = (false, Instant::now());
                 wakes = std::mem::take(&mut upload.wakes);
             }
-            shelf.make_room(self.limit, blob);
+            shelf.make_room(self.limit, |upload| upload.is_seen);
             drop(shelf);
             for wake in wakes {
                 wake();
             }
         }
+    }
+
+    /// Lets go of what is too much, now that something may not be held any more.
+    pub(crate) fn make_room(&self) {
+        self.shelf().make_room(self.limit, |_| true);
     }
 
     fn shelf(&self) -> MutexGuard<'_, Shelf<T>> {
@@ -152,14 +214,14 @@ impl<T: Send + Sync + 'static> Uploads<T> {
 
 impl<T> Shelf<T> {
     /// Lets go of what was used longest ago until all take no more than `limit`.
-    /// What anybody holds stays, and so does `newest`, which nobody has yet.
-    fn make_room(&mut self, limit: u64, newest: BlobHash) {
+    /// What anybody holds stays, and so does what isn't `spare`.
+    fn make_room(&mut self, limit: u64, spare: impl Fn(&Upload<T>) -> bool) {
         let mut taken: u64 = self.uploads.values().map(|upload| upload.bytes).sum();
         while taken > limit {
-            let free = self.uploads.iter().filter(|(blob, upload)| {
+            let free = self.uploads.iter().filter(|(_, upload)| {
                 let is_free =
                     matches!(&upload.state, State::Ready(it) if Arc::strong_count(it) == 1);
-                is_free && **blob != newest
+                is_free && spare(upload)
             });
             let Some((&oldest, _)) = free.min_by_key(|(_, upload)| upload.used) else {
                 return;
@@ -168,6 +230,118 @@ impl<T> Shelf<T> {
                 .uploads
                 .remove(&oldest)
                 .map_or(0, |upload| upload.bytes);
+        }
+    }
+}
+
+/// Takes bytes to the GPU a strip at a time, and waits for each to be there. All
+/// at once they would take the same room twice over, and hold up whoever
+/// draws meanwhile: without room for what is on its way `wgpu` gives up the
+/// whole device.
+pub(crate) struct Strips<'a> {
+    device: &'a wgpu::Device,
+    queue: &'a wgpu::Queue,
+    /// How many bytes were sent since it last waited.
+    sent: usize,
+}
+
+impl Strips<'_> {
+    pub(crate) fn new<'a>(device: &'a wgpu::Device, queue: &'a wgpu::Queue) -> Strips<'a> {
+        Strips {
+            device,
+            queue,
+            sent: 0,
+        }
+    }
+
+    /// Fills `buffer` with `pieces`, from its start on. The size of one is a multiple
+    /// of four bytes.
+    pub(crate) fn fill<const N: usize>(
+        &mut self,
+        buffer: &wgpu::Buffer,
+        pieces: impl Iterator<Item = [u8; N]>,
+    ) {
+        let mut strip: Vec<u8> = Vec::new();
+        let mut at = 0;
+        for piece in pieces {
+            strip.extend(piece);
+            if strip.len() >= STRIP {
+                self.queue.write_buffer(buffer, at, &strip);
+                at += strip.len() as u64;
+                self.sent(strip.len());
+                strip.clear();
+            }
+        }
+        if !strip.is_empty() {
+            self.queue.write_buffer(buffer, at, &strip);
+            self.sent(strip.len());
+        }
+    }
+
+    /// Fills the `level` of `texture`, which is `size` large, with `pixels` of four
+    /// bytes each.
+    pub(crate) fn paint(
+        &mut self,
+        texture: &wgpu::Texture,
+        level: u32,
+        size: wgpu::Extent3d,
+        pixels: &[u8],
+    ) {
+        let row = size.width as usize * 4;
+        let rows = (STRIP / row).max(1);
+        for (strip, pixels) in (0..).zip(pixels.chunks(rows * row)) {
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: level,
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: strip * rows as u32,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                pixels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row as u32),
+                    rows_per_image: None,
+                },
+                wgpu::Extent3d {
+                    height: (pixels.len() / row) as u32,
+                    ..size
+                },
+            );
+            self.sent(pixels.len());
+        }
+    }
+
+    fn sent(&mut self, bytes: usize) {
+        self.sent += bytes;
+        if self.sent >= STRIP {
+            self.arrive();
+        }
+    }
+
+    /// Waits for what was sent, without keeping anybody else from the GPU.
+    fn arrive(&mut self) {
+        self.sent = 0;
+        self.queue.submit([]);
+        let (arrived, arrives) = mpsc::channel();
+        self.queue.on_submitted_work_done(move || {
+            let _ = arrived.send(());
+        });
+        let since = Instant::now();
+        while self.device.poll(wgpu::PollType::Poll).is_ok()
+            && arrives.recv_timeout(Duration::from_millis(1)).is_err()
+            && since.elapsed() < PATIENCE
+        {}
+    }
+
+    /// Sends what is left.
+    pub(crate) fn end(mut self) {
+        if self.sent > 0 {
+            self.arrive();
         }
     }
 }
@@ -196,10 +370,17 @@ mod tests {
             let uploads = Uploads::new(limit, move |file| {
                 counted.fetch_add(1, Ordering::SeqCst);
                 let name = file.to_string_lossy().into_owned();
-                let bytes = name.parse().map_err(|_| MediaError::Decode {
-                    reason: format!("{name} is no number"),
-                })?;
-                Ok((name, bytes))
+                if name == "crash" {
+                    panic!("as it should");
+                }
+                let reason = format!("{name} is no number");
+                match name.strip_prefix("gone ") {
+                    Some(_) => Err(MediaError::Unreadable { reason }.into()),
+                    None => match name.parse() {
+                        Ok(bytes) => Ok((name, bytes)),
+                        Err(_) => Err(MediaError::Decode { reason }.into()),
+                    },
+                }
             });
             Files {
                 uploads,
@@ -280,5 +461,56 @@ mod tests {
             assert!(why.to_string().contains("crate is no number"), "{why}");
         }
         assert_eq!(files.reads(), 1);
+    }
+
+    /// Its bytes are the same wherever they are, but one file may be gone.
+    #[test]
+    fn what_was_missing_is_read_from_another_file() {
+        let files = Files::new(100);
+        let blob = BlobHash::of(b"40");
+        let look = |file| files.uploads.look(blob, Path::new(file), &files.wake);
+        assert!(matches!(look("gone 40"), State::Waiting));
+        files.woken.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(matches!(look("gone 40"), State::Refused(_)));
+        assert_eq!(files.reads(), 1, "not again at once");
+        // Until then it is as it was.
+        assert!(matches!(look("40"), State::Refused(_)));
+        files.woken.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(matches!(look("40"), State::Ready(_)));
+    }
+
+    #[test]
+    fn a_crash_refuses_one_and_no_other() {
+        let files = Files::new(100);
+        files.look("crash");
+        files.woken.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(matches!(
+            files.look("crash"),
+            State::Refused(UploadError::Broken)
+        ));
+        files.hold("40");
+    }
+
+    /// Two that are wanted in one picture are there together, and go once nobody
+    /// has them.
+    #[test]
+    fn what_nobody_was_given_yet_stays() {
+        let files = Files::new(100);
+        files.look("70");
+        files.look("80");
+        for _ in 0..2 {
+            files.woken.recv_timeout(Duration::from_secs(20)).unwrap();
+        }
+        let held = ["70", "80"].map(|file| match files.look(file) {
+            State::Ready(upload) => upload,
+            _ => panic!("{file} made room for the other"),
+        });
+        files.uploads.make_room();
+        assert!(matches!(files.look("70"), State::Ready(_)));
+        drop(held);
+        files.look("80");
+        files.uploads.make_room();
+        assert!(matches!(files.look("70"), State::Waiting));
+        assert!(matches!(files.look("80"), State::Ready(_)));
     }
 }

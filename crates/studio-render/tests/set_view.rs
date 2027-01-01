@@ -2,31 +2,13 @@
 //! core's evaluator. No GPU is needed: `studio-render` falls back to a
 //! software one.
 
-use serde::Deserialize;
+mod common;
+
+use common::framings;
 use studio_core::{
-    Camera, CameraKey, CameraPath, Format, Frame, Framing, Millionths, Rational, ResolvedSet,
-    Sensor,
+    Camera, CameraKey, CameraPath, Format, Frame, Millionths, Rational, ResolvedSet,
 };
 use studio_render::{Eye, Orbit, SetRenderer, SetView, View};
-
-#[derive(Deserialize)]
-struct Golden {
-    framings: Vec<Framed>,
-}
-
-#[derive(Deserialize)]
-struct Framed {
-    sensor: Sensor,
-    focal_length: Millionths,
-    format: Format,
-    framing: Framing,
-}
-
-/// What core's evaluator is tested against, worked out by another program.
-fn framings() -> Vec<Framed> {
-    let table = include_str!("../../studio-core/tests/fixtures/camera.json");
-    serde_json::from_str::<Golden>(table).unwrap().framings
-}
 
 /// A point `distance` before `camera`, as far to its right and above it as
 /// the angles, in degrees, say.

@@ -1721,6 +1721,7 @@ impl eframe::App for Workspace {
         self.sync_errands();
         self.sync_waveforms();
         self.sync_set_viewport();
+        self.screen.end_frame();
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

@@ -3,7 +3,7 @@
 
 use studio_core::{Camera, CameraKey, CameraPath, Format, Millionths, Rational};
 
-use super::view::{Matrix, View, along, apply, cross, dot};
+use crate::view::{Matrix, View, along, apply, cross, dot};
 
 /// Colours in linear light.
 type Colour = [f32; 3];
@@ -286,7 +286,7 @@ fn unit(vector: [f64; 3]) -> [f64; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::set_view::view::Orbit;
+    use crate::view::Orbit;
 
     fn drawing() -> Drawing {
         Drawing::new(&View::outside(&Orbit::default(), 1.0))

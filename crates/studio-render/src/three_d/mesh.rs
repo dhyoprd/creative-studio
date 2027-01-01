@@ -12,7 +12,7 @@ use studio_core::MediaError;
 
 use super::document::Document;
 use super::{MAX_TRIANGLES, MAX_VERTICES, damaged, draco, unsupported};
-use crate::set_view::{Matrix, after, cross, dot};
+use crate::view::{Matrix, after, cross, dot};
 
 /// The most surfaces that one is made of, wherever they are.
 pub(super) const MAX_SURFACES: u64 = 1_000_000;
@@ -416,8 +416,11 @@ impl Points {
             let [x, y, z, side] = tangents[index];
             let along = [x, y, z].map(f64::from);
             let along = [0, 1, 2].map(|row| (0..3).map(|i| place[i][row] * along[i]).sum());
-            let [x, y, z] = unit(along);
-            [x, y, z, if turn.mirrors { -side } else { side }]
+            // One that says nothing counts as none.
+            let along = along_it(along).filter(|_| side != 0.0);
+            along.map_or([0.0; 4], |[x, y, z]| {
+                [x, y, z, if turn.mirrors { -side } else { side }]
+            })
         });
         let uv = |set: &Option<Vec<[f32; 2]>>| set.as_ref().map_or([0.0; 2], |uvs| uvs[index]);
         Ok(Vertex {
@@ -593,6 +596,8 @@ fn flatten(vertices: &mut [Vertex], indices: &[u32]) {
         let normal = unit(cross(minus(b, a), minus(c, a)));
         for corner in corners {
             vertices[corner].normal = normal;
+            // Those go with normals, which the file doesn't have.
+            vertices[corner].tangent = [0.0; 4];
         }
     }
 }
@@ -603,9 +608,12 @@ fn minus(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 
 /// `vector` at length 1, or up if it has none.
 fn unit(vector: [f64; 3]) -> [f32; 3] {
+    along_it(vector).unwrap_or([0.0, 1.0, 0.0])
+}
+
+/// `vector` at length 1, if it has any.
+fn along_it(vector: [f64; 3]) -> Option<[f32; 3]> {
     let length = vector.iter().map(|x| x * x).sum::<f64>().sqrt();
-    match length.is_normal() {
-        true => vector.map(|x| (x / length) as f32),
-        false => [0.0, 1.0, 0.0],
-    }
+    let is_any = length.is_normal();
+    is_any.then(|| vector.map(|x| (x / length) as f32))
 }

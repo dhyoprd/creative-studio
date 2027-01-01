@@ -3,15 +3,13 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use studio_core::MediaError;
-
 use crate::compositor::CANVAS;
-use crate::renderer::Gpu;
-use crate::set_view::{Matrix, View, after, apply};
+use crate::renderer::{Gpu, UNIFORM};
 use crate::three_d::{
     Covers, Looks, Material, Mesh, Picture, Sampling, SeeThrough, Surface, Vertex, Wrap,
 };
-use crate::uploads::Taking;
+use crate::uploads::{Strips, Taking, UploadError};
+use crate::view::{Matrix, View, after, apply, cross, dot};
 
 /// How many bytes a [`Vertex`] takes, and the place of a mesh.
 const VERTEX: u64 = 72;
@@ -21,6 +19,14 @@ const PLACE: u64 = 48;
 const MAX_SORTED: usize = 1000;
 /// How many texels across a picture is smoothed where it is seen from the side.
 const ANISOTROPY: u16 = 8;
+/// How much farther away meshes count as than they are, so that a line that lies
+/// on one is seen whole: as much as their depth changes over one and a half
+/// pixels, which is about what half the width of a line needs.
+const BEHIND_LINES: wgpu::DepthBiasState = wgpu::DepthBiasState {
+    constant: 4,
+    slope_scale: 1.5,
+    clamp: 0.0,
+};
 
 /// A mesh that is ready to be drawn.
 pub(crate) struct GpuMesh {
@@ -55,7 +61,7 @@ pub(crate) struct Placed {
 pub(crate) struct MeshUploader {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    look: wgpu::BindGroupLayout,
+    look_layout: wgpu::BindGroupLayout,
     /// What covers a surface that nothing covers.
     white: wgpu::TextureView,
 }
@@ -68,9 +74,11 @@ impl MeshUploader {
             is_color: false,
             sizes: vec![vec![255; 4]],
         };
+        let texture = texture(device, &white);
+        write_picture(&mut Strips::new(device, queue), &texture, &white);
         MeshUploader {
-            white: textured(device, queue, &white).create_view(&Default::default()),
-            look: look_layout(device),
+            white: texture.create_view(&Default::default()),
+            look_layout: look_layout(device),
             device: device.clone(),
             queue: queue.clone(),
         }
@@ -78,7 +86,7 @@ impl MeshUploader {
 
     /// How a surface's look is bound, for the pipelines that draw it.
     pub(crate) fn layout(&self) -> &wgpu::BindGroupLayout {
-        &self.look
+        &self.look_layout
     }
 
     /// The largest picture that fits, in pixels to a side.
@@ -86,61 +94,84 @@ impl MeshUploader {
         self.device.limits().max_texture_dimension_2d
     }
 
-    pub(crate) fn upload(&self, mesh: &Mesh, looks: &Looks) -> Result<Taking<GpuMesh>, MediaError> {
-        let scope = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-        let uploaded = self.uploaded(mesh, looks);
-        match pollster::block_on(scope.pop()) {
-            Some(_) => Err(MediaError::Unsupported {
-                reason: "the GPU has no memory left for it".to_owned(),
-            }),
-            None => uploaded,
-        }
-    }
-
-    fn uploaded(&self, mesh: &Mesh, looks: &Looks) -> Result<Taking<GpuMesh>, MediaError> {
+    pub(crate) fn upload(
+        &self,
+        mesh: &Mesh,
+        looks: &Looks,
+    ) -> Result<Taking<GpuMesh>, UploadError> {
         let plain = Material::default();
-        let look = |material: Option<usize>| {
+        let material_of = |material: Option<usize>| {
             let found = material.and_then(|index| looks.materials.get(index));
             found.unwrap_or(&plain)
         };
         let groups = grouped(mesh, self.device.limits().max_buffer_size, |material| {
-            look(material).see_through == SeeThrough::Blend
+            material_of(material).see_through == SeeThrough::Blend
         })?;
-        let mut bytes = looks.pictures.iter().map(Picture::bytes).sum();
-        let views: Vec<wgpu::TextureView> = (looks.pictures.iter())
-            .map(|picture| textured(&self.device, &self.queue, picture))
-            .map(|texture| texture.create_view(&Default::default()))
-            .collect();
+        let mut strips = Strips::new(&self.device, &self.queue);
+        let mut bytes = 0;
+        let mut views = Vec::new();
+        for picture in &looks.pictures {
+            let texture = self.made(|| texture(&self.device, picture))?;
+            write_picture(&mut strips, &texture, picture);
+            views.push(texture.create_view(&Default::default()));
+            bytes += picture.bytes();
+        }
         let mut samplers = BTreeMap::new();
         let mut bound: BTreeMap<Option<usize>, Arc<Look>> = BTreeMap::new();
         let mut parts = Vec::new();
         for (material, surfaces) in groups {
-            let look = bound
-                .entry(material)
-                .or_insert_with(|| Arc::new(self.look(look(material), &views, &mut samplers)));
-            let part = self.part(&surfaces, look.clone());
+            let look = match bound.get(&material) {
+                Some(look) => look.clone(),
+                None => {
+                    let look = self.look(material_of(material), &views, &mut samplers);
+                    bound.entry(material).or_insert(Arc::new(look)).clone()
+                }
+            };
+            let part = self.part(&surfaces, look, &mut strips)?;
             bytes += part.vertices.size() + part.indices.size();
             parts.push(part);
         }
+        strips.end();
         Ok((GpuMesh { parts }, bytes))
     }
 
+    /// What `make` makes on the GPU, if that has room for it.
+    fn made<T>(&self, make: impl FnOnce() -> T) -> Result<T, UploadError> {
+        let scope = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let made = make();
+        match pollster::block_on(scope.pop()) {
+            Some(_) => Err(UploadError::NoRoom),
+            None => Ok(made),
+        }
+    }
+
     /// `surfaces` in one piece.
-    fn part(&self, surfaces: &[&Surface], look: Arc<Look>) -> Part {
+    fn part(
+        &self,
+        surfaces: &[&Surface],
+        look: Arc<Look>,
+        strips: &mut Strips<'_>,
+    ) -> Result<Part, UploadError> {
         let count = |list: fn(&Surface) -> usize| -> u64 {
             surfaces.iter().map(|surface| list(surface) as u64).sum()
         };
         let corners = count(|surface| surface.indices.len());
-        let vertices = self.filled(
-            count(|surface| surface.vertices.len()) * VERTEX,
-            wgpu::BufferUsages::VERTEX,
-            surfaces
-                .iter()
-                .flat_map(|surface| &surface.vertices)
-                .map(vertex_bytes),
-        );
+        let buffer = |size, usage| {
+            self.made(|| {
+                self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("a mesh"),
+                    size,
+                    usage: usage | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
+            })
+        };
+        let all = surfaces.iter().flat_map(|surface| &surface.vertices);
+        let size = count(|surface| surface.vertices.len()) * VERTEX;
+        let vertices = buffer(size, wgpu::BufferUsages::VERTEX)?;
+        strips.fill(&vertices, all.clone().map(vertex_bytes));
         let mut first = 0;
-        let indices = surfaces.iter().flat_map(|surface| {
+        let moved = surfaces.iter().flat_map(|surface| {
             let before = first;
             first += surface.vertices.len() as u32;
             surface
@@ -148,38 +179,17 @@ impl MeshUploader {
                 .iter()
                 .map(move |index| (before + index).to_le_bytes())
         });
-        let indices = self.filled(corners * 4, wgpu::BufferUsages::INDEX, indices);
-        let positions = surfaces.iter().flat_map(|surface| &surface.vertices);
-        let bounds = crate::three_d::bounds(positions.map(|vertex| vertex.position));
+        let indices = buffer(corners * 4, wgpu::BufferUsages::INDEX)?;
+        strips.fill(&indices, moved);
+        let bounds = crate::three_d::bounds(all.map(|vertex| vertex.position));
         let [from, to] = bounds.unwrap_or_default();
-        Part {
+        Ok(Part {
             vertices,
             indices,
             corners: corners as u32,
             look,
             middle: [0, 1, 2].map(|i| (f64::from(from[i]) + f64::from(to[i])) / 2.0),
-        }
-    }
-
-    /// A buffer of `size` bytes that holds `pieces`.
-    fn filled<const N: usize>(
-        &self,
-        size: u64,
-        usage: wgpu::BufferUsages,
-        pieces: impl Iterator<Item = [u8; N]>,
-    ) -> wgpu::Buffer {
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("a mesh"),
-            size,
-            usage,
-            mapped_at_creation: true,
-        });
-        // Out of memory there is no buffer to fill, which the scope says.
-        if let Ok(mut mapped) = buffer.get_mapped_range_mut(..) {
-            mapped.slice(..).into_chunks().0.write_iter(pieces);
-        }
-        buffer.unmap();
-        buffer
+        })
     }
 
     fn look(
@@ -222,7 +232,7 @@ impl MeshUploader {
         Look {
             bindings: self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("how a surface looks"),
-                layout: &self.look,
+                layout: &self.look_layout,
                 entries: &entries,
             }),
             is_see_through: material.see_through == SeeThrough::Blend,
@@ -241,7 +251,7 @@ fn grouped(
     mesh: &Mesh,
     limit: u64,
     is_see_through: impl Fn(Option<usize>) -> bool,
-) -> Result<Vec<Group<'_>>, MediaError> {
+) -> Result<Vec<Group<'_>>, UploadError> {
     let see_through = |surface: &&Surface| is_see_through(surface.material);
     let is_sorted = mesh.surfaces.iter().filter(see_through).count() <= MAX_SORTED;
     // Of each material, where the last group of it is, and how large.
@@ -251,9 +261,7 @@ fn grouped(
         let vertices = surface.vertices.len() as u64 * VERTEX;
         let bytes = vertices.max(surface.indices.len() as u64 * 4);
         if bytes > limit {
-            return Err(MediaError::Unsupported {
-                reason: "it is larger than the GPU takes at once".to_owned(),
-            });
+            return Err(UploadError::TooLarge);
         }
         let is_alone = is_sorted && is_see_through(surface.material);
         match open.get_mut(&surface.material) {
@@ -351,15 +359,20 @@ fn sampler(device: &wgpu::Device, sampling: Sampling) -> wgpu::Sampler {
     })
 }
 
-fn textured(device: &wgpu::Device, queue: &wgpu::Queue, picture: &Picture) -> wgpu::Texture {
-    let size = |level: u32| wgpu::Extent3d {
+/// How large `picture` is at `level`.
+fn size_at(picture: &Picture, level: u32) -> wgpu::Extent3d {
+    wgpu::Extent3d {
         width: (picture.width >> level).max(1),
         height: (picture.height >> level).max(1),
         depth_or_array_layers: 1,
-    };
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+    }
+}
+
+/// Room for `picture` on the GPU.
+fn texture(device: &wgpu::Device, picture: &Picture) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
         label: Some("a picture on a surface"),
-        size: size(0),
+        size: size_at(picture, 0),
         mip_level_count: picture.sizes.len() as u32,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -369,25 +382,13 @@ fn textured(device: &wgpu::Device, queue: &wgpu::Queue, picture: &Picture) -> wg
         },
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
-    });
+    })
+}
+
+fn write_picture(strips: &mut Strips<'_>, texture: &wgpu::Texture, picture: &Picture) {
     for (level, pixels) in (0..).zip(&picture.sizes) {
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: level,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            pixels,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(size(level).width * 4),
-                rows_per_image: None,
-            },
-            size(level),
-        );
+        strips.paint(texture, level, size_at(picture, level), pixels);
     }
-    texture
 }
 
 fn look_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
@@ -412,12 +413,6 @@ fn look_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
         entries: &entries,
     })
 }
-
-const UNIFORM: wgpu::BindingType = wgpu::BindingType::Buffer {
-    ty: wgpu::BufferBindingType::Uniform,
-    has_dynamic_offset: false,
-    min_binding_size: None,
-};
 
 /// The sides of a surface that aren't drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -449,15 +444,7 @@ impl MeshRenderer {
     pub(crate) fn new(gpu: &Gpu, samples: u32, depth: wgpu::TextureFormat) -> MeshRenderer {
         let device = &gpu.device;
         let shader = device.create_shader_module(wgpu::include_wgsl!("mesh.wgsl"));
-        let eye = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("the eye on meshes"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: UNIFORM,
-                count: None,
-            }],
-        });
+        let eye = gpu.uniform_layout("the eye on meshes");
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("meshes"),
             bind_group_layouts: &[Some(&eye), Some(gpu.mesh_uploader.layout())],
@@ -500,7 +487,7 @@ impl MeshRenderer {
                     depth_write_enabled: Some(!blends),
                     depth_compare: Some(wgpu::CompareFunction::LessEqual),
                     stencil: Default::default(),
-                    bias: Default::default(),
+                    bias: BEHIND_LINES,
                 }),
                 multisample: wgpu::MultisampleState {
                     count: samples,
@@ -544,7 +531,6 @@ impl MeshRenderer {
         turned[3] = [0.0, 0.0, 0.0, 1.0];
         let eye = after(&view.to_clip(), &turned);
         let eye = eye.as_flattened().iter().map(|&x| x as f32);
-        let eye = gpu.buffer(eye, wgpu::BufferUsages::UNIFORM);
         let places = placed.iter().flat_map(|placed| {
             let mut place = placed.place;
             for (moved, from) in place[3].iter_mut().zip(view.at) {
@@ -553,7 +539,7 @@ impl MeshRenderer {
             let row = move |row: usize| place.map(|column| column[row] as f32);
             (0..3).flat_map(row)
         });
-        let places = gpu.buffer(places, wgpu::BufferUsages::VERTEX);
+        let places = gpu.buffer("where meshes stand", places, wgpu::BufferUsages::VERTEX);
         let mut see_through: Vec<_> = (placed.iter().enumerate())
             .flat_map(|(at, placed)| {
                 let parts = placed.mesh.parts.iter().enumerate();
@@ -569,14 +555,7 @@ impl MeshRenderer {
         Meshes {
             renderer: self,
             placed,
-            eye: gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("the eye on meshes"),
-                layout: &self.eye,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: eye.as_entire_binding(),
-                }],
-            }),
+            eye: gpu.uniform("the eye on meshes", &self.eye, eye),
             places,
             see_through: see_through.into_iter().map(|(_, which)| which).collect(),
         }
@@ -632,7 +611,7 @@ impl Meshes<'_> {
 /// mirror turns both.
 fn away(place: &Matrix) -> Unseen {
     let [x, y, z] = [0, 1, 2].map(|column| [0, 1, 2].map(|row| place[column][row]));
-    match crate::set_view::dot(crate::set_view::cross(x, y), z) < 0.0 {
+    match dot(cross(x, y), z) < 0.0 {
         true => Unseen::Front,
         false => Unseen::Back,
     }

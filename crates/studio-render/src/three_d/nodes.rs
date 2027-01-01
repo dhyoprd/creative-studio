@@ -7,7 +7,7 @@ use studio_core::MediaError;
 
 use super::damaged;
 use super::document::Document;
-use crate::set_view::{Matrix, after};
+use crate::view::{Matrix, after};
 
 /// Where each node is, by its index.
 pub(super) fn places(document: &Document<'_>) -> Result<Vec<Matrix>, MediaError> {

@@ -1,17 +1,19 @@
 //! Ticket #334: the meshes of a Set are drawn where they stand, as they look, by
 //! whatever adapter there is. Every colour here is worked out by hand.
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
-use serde::Deserialize;
+use common::framings;
 use serde_json::{Value, json};
 use studio_core::{
     AssetId, BlobHash, BoundingBox, Camera, CameraKey, CameraPath, Correction, Format, Frame,
-    Framing, MediaRef, MediaSpec, MeshSpec, Millionths, Rational, ResolvedSet, ResolvedSetPiece,
-    Sensor, SetItemId, SetPiece, Transform,
+    MediaRef, MediaSpec, MeshSpec, Millionths, Rational, ResolvedSet, ResolvedSetPiece, SetItemId,
+    SetPiece, Transform,
 };
 use studio_render::{Eye, Orbit, PieceState, SetRenderer, SetView, View, shared_device};
 use tempfile::TempDir;
@@ -45,6 +47,16 @@ fn millionths<const N: usize>(numbers: [f64; N]) -> [Millionths; N] {
 /// A `.glb` of a box, a metre to each side about the middle of its space, with
 /// `material`. Each side has its colour of `paints` and the whole of a picture.
 fn a_box(material: &Value, paints: [[f32; 4]; 6], pictures: &[Vec<u8>]) -> Vec<u8> {
+    a_box_along(None, material, paints, pictures)
+}
+
+/// The same, which says along which way its pictures grow.
+fn a_box_along(
+    tangent: Option<[f32; 4]>,
+    material: &Value,
+    paints: [[f32; 4]; 6],
+    pictures: &[Vec<u8>],
+) -> Vec<u8> {
     let (mut positions, mut normals, mut colors, mut uvs) = (vec![], vec![], vec![], vec![]);
     let mut indices: Vec<u16> = Vec::new();
     for ((axis, end), paint) in SIDES.into_iter().zip(paints) {
@@ -79,6 +91,9 @@ fn a_box(material: &Value, paints: [[f32; 4]; 6], pictures: &[Vec<u8>]) -> Vec<u
         indices.iter().flat_map(|x| x.to_le_bytes()).collect(),
     ];
     blocks.extend(pictures.iter().cloned());
+    if let Some(tangent) = tangent {
+        blocks.push(floats(&tangent.repeat(24)));
+    }
     let (mut bin, mut views) = (Vec::new(), Vec::new());
     for block in &blocks {
         views.push(json!({"buffer": 0, "byteOffset": bin.len(), "byteLength": block.len()}));
@@ -114,6 +129,11 @@ fn a_box(material: &Value, paints: [[f32; 4]; 6], pictures: &[Vec<u8>]) -> Vec<u
         "bufferViews": views,
         "buffers": [{"byteLength": bin.len()}],
     });
+    if tangent.is_some() {
+        let accessors = gltf["accessors"].as_array_mut().unwrap();
+        accessors.push(accessor(5 + pictures.len(), "VEC4", 5126, 24));
+        gltf["meshes"][0]["primitives"][0]["attributes"]["TANGENT"] = json!(5);
+    }
     if !pictures.is_empty() {
         gltf["images"] = images.collect();
         gltf["textures"] = textures.collect();
@@ -136,6 +156,15 @@ fn a_box(material: &Value, paints: [[f32; 4]; 6], pictures: &[Vec<u8>]) -> Vec<u
 }
 
 const WHITE: [[f32; 4]; 6] = [[1.0; 4]; 6];
+
+/// A `.png` of two by two pixels, row by row.
+fn four_by(pixels: [Rgb; 4]) -> Vec<u8> {
+    let pixels = pixels.map(|[r, g, b]| [r, g, b, 255]).concat();
+    let picture = image::RgbaImage::from_raw(2, 2, pixels).unwrap();
+    let mut png = std::io::Cursor::new(Vec::new());
+    picture.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    png.into_inner()
+}
 
 /// Looks the same in any light.
 fn unlit(more: Value) -> Value {
@@ -251,6 +280,15 @@ impl Studio {
         self.set.camera = CameraPath::new(vec![key]).unwrap();
     }
 
+    /// What is to be seen of the only Set Piece.
+    fn state(&self) -> PieceState {
+        let states: Vec<_> = self.renderer.drawn().collect();
+        let [(_, state)] = states[..] else {
+            panic!("there are {}", states.len());
+        };
+        state.clone()
+    }
+
     fn view(&self, eye: Eye) -> SetView {
         SetView {
             set: self.set.clone(),
@@ -265,11 +303,8 @@ impl Studio {
         let view = self.view(eye);
         loop {
             self.draw(&view);
-            let pieces = self.renderer.drawn();
-            if pieces
-                .iter()
-                .all(|(_, state)| *state != PieceState::Waiting)
-            {
+            let mut pieces = self.renderer.drawn();
+            if pieces.all(|(_, state)| *state != PieceState::Waiting) {
                 break;
             }
             self.woken.recv_timeout(Duration::from_secs(60)).unwrap();
@@ -285,7 +320,7 @@ impl Studio {
     }
 
     fn draw(&mut self, view: &SetView) -> wgpu::Texture {
-        let file = |blob: &BlobHash| self.files.get(blob).cloned();
+        let file = |blob: &BlobHash| self.files.get(blob).cloned().map(Ok);
         self.renderer.draw(view, SIZE, file).unwrap().clone()
     }
 }
@@ -362,25 +397,11 @@ fn a_box_is_where_it_stands_and_in_its_colours_from_each_side() {
 /// that core's evaluator is tested against, covers half of the picture each way.
 #[test]
 fn a_box_is_as_large_through_the_lens_as_the_golden_table_says() {
-    #[derive(Deserialize)]
-    struct Golden {
-        framings: Vec<Framed>,
-    }
-    #[derive(Deserialize)]
-    struct Framed {
-        sensor: Sensor,
-        focal_length: Millionths,
-        format: Format,
-        framing: Framing,
-    }
-    let table = include_str!("../../studio-core/tests/fixtures/camera.json");
-    let table: Golden = serde_json::from_str(table).unwrap();
-    assert!(!table.framings.is_empty());
     let mut studio = Studio::new();
     studio.place(&painted(), ASIDE);
     let [x, y, z] = ASIDE;
     let distance = 4.0;
-    for framed in table.framings {
+    for framed in framings() {
         let seen = [framed.framing.horizontal_view, framed.framing.vertical_view];
         let [width, height] = seen.map(|angle| (angle.value() / 2.0).to_radians().tan() * distance);
         let piece = &mut studio.set.set_pieces[0].piece;
@@ -522,14 +543,7 @@ fn holes_and_backs_are_seen_as_the_material_says() {
 
 #[test]
 fn a_picture_covers_a_side_upright() {
-    let (width, height) = (2, 2);
-    let pixels = [RED, GREEN, BLUE, YELLOW]
-        .map(|[r, g, b]| [r, g, b, 255])
-        .concat();
-    let mut png = std::io::Cursor::new(Vec::new());
-    let picture = image::RgbaImage::from_raw(width, height, pixels).unwrap();
-    picture.write_to(&mut png, image::ImageFormat::Png).unwrap();
-    let picture = png.into_inner();
+    let picture = four_by([RED, GREEN, BLUE, YELLOW]);
     let covered = |info: Value| {
         let mut material = unlit(json!({}));
         material["pbrMetallicRoughness"] = json!({ "baseColorTexture": info });
@@ -591,20 +605,24 @@ fn a_box_stands_in_for_what_is_read_or_cannot_be() {
     let files = std::mem::take(&mut studio.files);
     let view = studio.view(Eye::Lens);
     studio.draw(&view);
-    assert_eq!(
-        studio.renderer.drawn(),
-        [(SetItemId(1), PieceState::Waiting)]
-    );
+    assert_eq!(studio.state(), PieceState::Waiting);
     let camera = studio.as_drawn(&view);
     let corner = [ASIDE[0] + 0.5, ASIDE[1] + 0.5, ASIDE[2] + 0.5];
     let waiting = camera.at(corner);
     assert!(waiting[2] > waiting[0] && waiting[2] > 80, "{waiting:?}");
     assert_ne!(camera.at(ASIDE), BLUE);
 
+    // Nor will anybody.
+    let view = studio.view(Eye::Lens);
+    let nobody = |_: &BlobHash| Some(Err("it isn't there".to_owned()));
+    studio.renderer.draw(&view, SIZE, nobody).unwrap();
+    let why = PieceState::Refused("it isn't there".to_owned());
+    assert_eq!(studio.state(), why);
+
     studio.files = files;
     let shown = studio.filmed(ASIDE, (2, 1.0), 3.0);
     assert_eq!(shown.at(ASIDE), BLUE);
-    assert_eq!(studio.renderer.drawn(), [(SetItemId(1), PieceState::Drawn)]);
+    assert_eq!(studio.state(), PieceState::Drawn);
 
     studio.set.set_pieces.clear();
     studio.place(b"glTF, or so it says", ASIDE);
@@ -614,7 +632,7 @@ fn a_box_stands_in_for_what_is_read_or_cannot_be() {
         refused[0] > 120 && refused[0] > refused[2] + 40,
         "{refused:?}"
     );
-    let [(_, PieceState::Refused(why))] = studio.renderer.drawn() else {
+    let PieceState::Refused(why) = studio.state() else {
         panic!("it is no glTF");
     };
     assert!(why.contains("glTF"), "{why}");
@@ -669,4 +687,92 @@ fn meshes_are_seen_from_outside_too() {
     let shown = studio.shown(Eye::Outside(orbit));
     assert_eq!(shown.at(ASIDE), BLUE);
     shown.is_from_to(side_of(ASIDE, (2, 1.0), [1.0; 3]), BLUE);
+}
+
+/// The ground lies where a floor does, and is seen on it unbroken.
+#[test]
+fn the_grid_is_seen_on_a_floor() {
+    let mut studio = Studio::new();
+    let floor = studio.place(&plain([1.0, 0.0, 0.0, 1.0], json!({})), [0.0, -0.5, 0.0]);
+    floor.piece.transform.scale = millionths([60.0, 1.0, 60.0]);
+    for (around, above) in [(0.9, 0.35), (0.3, 0.1), (-0.6, 0.8)] {
+        let orbit = Orbit {
+            around,
+            above,
+            ..Orbit::default()
+        };
+        let shown = studio.shown(Eye::Outside(orbit));
+        let mut seen = 0;
+        for step in 0..200 {
+            let at = [-5.0 + f64::from(step) / 20.0, 0.0, -3.0];
+            let is_in = |at: [f64; 2]| at.iter().all(|x| x.abs() < 0.98);
+            if shown.view.seen(at).is_some_and(is_in) {
+                assert_ne!(shown.at(at), RED, "{at:?} from {around}, {above}");
+                seen += 1;
+            }
+        }
+        assert!(seen > 30, "{seen}");
+        // And between its lines there is the floor.
+        assert_eq!(shown.at([0.5, 0.0, -2.5]), RED);
+    }
+}
+
+#[test]
+fn pictures_say_what_shines_and_what_is_in_the_shade() {
+    let pictures = [
+        four_by([RED, GREEN, BLUE, YELLOW]),
+        // Of which only the first counts.
+        four_by([[0, 255, 255], [255, 0, 0], [128, 0, 0], [255, 255, 255]]),
+    ];
+    let corners = |material: Value| {
+        let mut studio = Studio::new();
+        studio.place(&a_box(&material, WHITE, &pictures), ASIDE);
+        let shown = studio.filmed(ASIDE, (2, 1.0), 3.0);
+        let [x, y, z] = ASIDE;
+        [(-0.25, 0.25), (0.25, 0.25), (-0.25, -0.25), (0.25, -0.25)]
+            .map(|(right, up)| shown.at([x + right, y + up, z + 0.5]))
+    };
+    let black = json!({ "baseColorFactor": [0.0, 0.0, 0.0, 1.0], "metallicFactor": 1.0 });
+    let shines = corners(json!({
+        "pbrMetallicRoughness": black,
+        "emissiveFactor": [1.0, 1.0, 1.0],
+        "emissiveTexture": { "index": 0 },
+    }));
+    for (found, wanted) in shines.into_iter().zip([RED, GREEN, BLUE, YELLOW]) {
+        assert!(is_near(found, wanted, 2), "{found:?} for {wanted:?}");
+    }
+    // Half of the light there is, which sRGB writes as 188.
+    let shaded = corners(json!({ "occlusionTexture": { "index": 1 } }));
+    for (found, wanted) in shaded.into_iter().zip([0, 255, 188, 255]) {
+        assert!(is_near(found, [wanted; 3], 2), "{found:?} for {wanted}");
+    }
+}
+
+/// A file may say of the way its pictures grow that there is none, or that it is
+/// straight up from the surface.
+#[test]
+fn bumps_without_a_way_to_lie_leave_a_surface_as_it_is() {
+    let level = four_by([[128, 128, 255]; 4]);
+    let material = json!({ "normalTexture": { "index": 0 } });
+    for tangent in [[0.0; 4], [0.0, 0.0, 1.0, 1.0], [1.0, 0.0, 0.0, 0.0]] {
+        let mut studio = Studio::new();
+        let pictures = std::slice::from_ref(&level);
+        let glb = a_box_along(Some(tangent), &material, WHITE, pictures);
+        studio.place(&glb, ASIDE);
+        let found = studio.filmed(ASIDE, (2, 1.0), 3.0).at(ASIDE);
+        assert!(is_near(found, [255; 3], 1), "{tangent:?}: {found:?}");
+    }
+}
+
+/// Whoever shows it may go away, and comes back to the same picture.
+#[test]
+fn a_cleared_picture_is_drawn_again() {
+    let mut studio = Studio::new();
+    studio.place(&painted(), ASIDE);
+    let before = studio.filmed(ASIDE, (2, 1.0), 3.0);
+    studio.renderer.clear();
+    assert_eq!(studio.renderer.drawn().count(), 0);
+    assert!(studio.renderer.read_back().is_none());
+    let after = studio.filmed(ASIDE, (2, 1.0), 3.0);
+    assert!(after.frame.data == before.frame.data);
 }

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use eframe::egui_wgpu::{RenderState, wgpu};
 use egui::TextureId;
-use studio_core::{BlobHash, SetItemId};
+use studio_core::{BlobHash, ResolvedSetPiece};
 use studio_render::{PieceState, RenderError, SetRenderer, SetView};
 
 /// The hold on the renderer, and on egui for the texture it draws into.
@@ -16,6 +16,8 @@ pub(crate) struct Screen {
     /// Made when a Set is first shown.
     renderer: Option<SetRenderer>,
     registered: Option<(TextureId, wgpu::Texture)>,
+    /// Whether it was asked for a picture since [`Screen::end_frame`].
+    is_shown: bool,
 }
 
 impl Screen {
@@ -24,6 +26,7 @@ impl Screen {
             render_state,
             renderer: None,
             registered: None,
+            is_shown: false,
         }
     }
 
@@ -34,9 +37,10 @@ impl Screen {
         &mut self,
         view: &SetView,
         size: (u32, u32),
-        file: impl Fn(&BlobHash) -> Option<PathBuf>,
+        file: impl Fn(&BlobHash) -> Option<Result<PathBuf, String>>,
         ctx: &egui::Context,
     ) -> Result<TextureId, RenderError> {
+        self.is_shown = true;
         let Some(state) = &self.render_state else {
             let reason = "the window isn't drawn by it".to_owned();
             return Err(RenderError::NoDevice { reason });
@@ -68,8 +72,17 @@ impl Screen {
         Ok(id)
     }
 
-    /// What is to be seen of each Set Piece in the last picture.
-    pub(super) fn drawn(&self) -> &[(SetItemId, PieceState)] {
-        self.renderer.as_ref().map_or(&[], SetRenderer::drawn)
+    /// The Set Pieces in the last picture, and what is to be seen of each.
+    pub(super) fn drawn(&self) -> impl Iterator<Item = (&ResolvedSetPiece, &PieceState)> {
+        self.renderer.iter().flat_map(SetRenderer::drawn)
+    }
+
+    /// Keeps nothing of the picture on the GPU if it wasn't in this frame.
+    pub(crate) fn end_frame(&mut self) {
+        if !std::mem::take(&mut self.is_shown)
+            && let Some(renderer) = &mut self.renderer
+        {
+            renderer.clear();
+        }
     }
 }

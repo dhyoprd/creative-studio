@@ -101,6 +101,10 @@ fn laid(which: u32, uvs: vec4<f32>) -> vec2<f32> {
 // The normal with the bumps that the picture has there, for what is seen from its
 // front.
 fn bumped(in: Drawn) -> vec3<f32> {
+    let normal = normalize(in.normal);
+    if material.bumps == 0.0 {
+        return normal;
+    }
     let uv = laid(2u, in.uvs);
     let sampled = textureSample(bumps_picture, bumps_sampler, uv).xyz * 2.0 - 1.0;
     let bump = vec3<f32>(sampled.xy * material.bumps, sampled.z);
@@ -110,10 +114,10 @@ fn bumped(in: Drawn) -> vec3<f32> {
     let at_y = dpdy(in.at);
     let uv_x = dpdx(uv);
     let uv_y = dpdy(uv);
-    let normal = normalize(in.normal);
     var right = in.tangent.xyz;
     var up = cross(normal, right) * in.tangent.w;
-    if dot(right, right) == 0.0 {
+    // Nor does one that says it is along the normal.
+    if dot(up, up) == 0.0 {
         let beside_x = cross(at_y, normal);
         let beside_y = cross(normal, at_x);
         // The picture's pixels run down the screen, and the back is seen mirrored.

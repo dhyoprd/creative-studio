@@ -5,12 +5,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
-use studio_core::{Device, Format, HostStager, MediaError, StageError, TensorHandle};
+use studio_core::{Device, Format, HostStager, StageError, TensorHandle};
 
 use crate::compositor::{Compositor, Pipelines};
 use crate::meshes::{GpuMesh, MeshUploader};
 use crate::three_d::ThreeD;
-use crate::uploads::Uploads;
+use crate::uploads::{UploadError, Uploads};
 
 /// Why the GPU could not be used.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -59,6 +59,12 @@ pub(crate) struct Gpu {
     /// The meshes of 3D Assets, by the bytes of those.
     pub(crate) meshes: Arc<Uploads<GpuMesh>>,
 }
+
+pub(crate) const UNIFORM: wgpu::BindingType = wgpu::BindingType::Buffer {
+    ty: wgpu::BufferBindingType::Uniform,
+    has_dynamic_offset: false,
+    min_binding_size: None,
+};
 
 /// How much of the GPU's memory meshes may take, in bytes, as long as they aren't
 /// all drawn at once.
@@ -134,9 +140,7 @@ impl Gpu {
         let meshes = Uploads::new(MAX_MESHES, move |file| {
             match ThreeD::to_draw(file, uploader.max_side())? {
                 (ThreeD::Mesh(mesh), looks) => uploader.upload(&mesh, &looks),
-                (ThreeD::Splat(_), _) => Err(MediaError::Unsupported {
-                    reason: "it is a splat".to_owned(),
-                }),
+                (ThreeD::Splat(_), _) => Err(UploadError::IsNoMesh),
             }
         });
         drop(surface);
@@ -158,18 +162,52 @@ impl Gpu {
     /// A buffer that holds `numbers`.
     pub(crate) fn buffer(
         &self,
+        label: &str,
         numbers: impl Iterator<Item = f32>,
         usage: wgpu::BufferUsages,
     ) -> wgpu::Buffer {
         let bytes: Vec<u8> = numbers.flat_map(f32::to_le_bytes).collect();
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("a Set"),
+            label: Some(label),
             size: bytes.len() as u64,
             usage: usage | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         self.queue.write_buffer(&buffer, 0, &bytes);
         buffer
+    }
+
+    /// How a uniform is bound that vertices and fragments see, by itself.
+    pub(crate) fn uniform_layout(&self, label: &str) -> wgpu::BindGroupLayout {
+        let entry = wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: UNIFORM,
+            count: None,
+        };
+        let layout = wgpu::BindGroupLayoutDescriptor {
+            label: Some(label),
+            entries: &[entry],
+        };
+        self.device.create_bind_group_layout(&layout)
+    }
+
+    /// `numbers` bound as `layout`, which is of [`Gpu::uniform_layout`], says.
+    pub(crate) fn uniform(
+        &self,
+        label: &str,
+        layout: &wgpu::BindGroupLayout,
+        numbers: impl Iterator<Item = f32>,
+    ) -> wgpu::BindGroup {
+        let buffer = self.buffer(label, numbers, wgpu::BufferUsages::UNIFORM);
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffer.as_entire_binding(),
+            }],
+        })
     }
 }
 

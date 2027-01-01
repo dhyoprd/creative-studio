@@ -16,9 +16,7 @@ use egui::{
     Align, Color32, EventFilter, Key, Layout, Modifiers, PointerButton, Rect, Response, RichText,
     Sense, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
-use studio_core::{
-    CameraKey, CameraPath, Owner, Project, Rational, ResolvedSet, SetItemId, Shot, ShotId,
-};
+use studio_core::{CameraKey, CameraPath, Owner, Project, Rational, ResolvedSet, Shot, ShotId};
 use studio_render::{Eye, Orbit, PieceState, SetView, View};
 
 pub(crate) use clip::longest_fed;
@@ -300,7 +298,7 @@ fn picture(ui: &mut Ui, area: Rect, view: &SetView, screen: &mut Screen, files: 
         Ok(texture) => {
             let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
             ui.painter().image(texture, at, whole, Color32::WHITE);
-            missing(ui, at, view, screen.drawn(), files);
+            missing(ui, at, screen);
         }
         Err(error) => {
             let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(area));
@@ -315,23 +313,11 @@ fn undrawn(ui: &mut Ui, error: &dyn std::error::Error) -> Response {
     ui.colored_label(colour, format!("The Set can't be drawn: {error}"))
 }
 
-/// Names each Set Piece of `view` that a box stands in for to stay, and why, in
-/// the picture's corner.
-fn missing(
-    ui: &mut Ui,
-    picture: Rect,
-    view: &SetView,
-    drawn: &[(SetItemId, PieceState)],
-    files: &Files,
-) {
-    let pieces = view.set.set_pieces.iter().zip(drawn);
-    let refused = pieces.filter_map(|(placed, (_, state))| {
-        let why = match state {
-            PieceState::Drawn => return None,
-            PieceState::Waiting => files.failed(&placed.media.blob)?,
-            PieceState::Refused(why) => why,
-        };
-        Some(format!("{} can't be shown: {why}", placed.piece.name))
+/// Names each Set Piece that can't be shown, and why, in the picture's corner.
+fn missing(ui: &mut Ui, picture: Rect, screen: &Screen) {
+    let refused = screen.drawn().filter_map(|(placed, state)| match state {
+        PieceState::Refused(why) => Some(format!("{} can't be shown: {why}", placed.piece.name)),
+        PieceState::Waiting | PieceState::Drawn => None,
     });
     let room = picture.shrink(ui.spacing().item_spacing.x);
     let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(room));

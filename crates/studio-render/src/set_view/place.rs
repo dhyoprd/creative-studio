@@ -2,7 +2,7 @@
 
 use studio_core::{BoundingBox, MediaSpec, Millionths, ResolvedSetPiece, Transform};
 
-use super::view::{Matrix, after};
+use crate::view::{Matrix, after};
 
 /// From the own space of the Asset of `piece` to the world: its correction first,
 /// then what the Set Piece says.

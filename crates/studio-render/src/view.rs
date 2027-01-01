@@ -89,7 +89,7 @@ impl View {
     }
 
     /// Half of what is seen `distance` away, across and up, in metres.
-    pub(super) fn half_at(&self, distance: f64) -> [f64; 2] {
+    pub(crate) fn half_at(&self, distance: f64) -> [f64; 2] {
         self.half.map(|half| half * distance)
     }
 
@@ -201,7 +201,7 @@ pub(crate) fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 }
 
 /// `length` from `from` in the direction `axis`.
-pub(super) fn along(from: [f64; 3], axis: [f64; 3], length: f64) -> [f64; 3] {
+pub(crate) fn along(from: [f64; 3], axis: [f64; 3], length: f64) -> [f64; 3] {
     [0, 1, 2].map(|i| from[i] + axis[i] * length)
 }
 

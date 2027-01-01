@@ -20,8 +20,7 @@ enum Answer {
     /// To be asked for.
     Due(AssetId),
     Asked(Ticket),
-    At(PathBuf),
-    Failed(String),
+    Told(Result<PathBuf, String>),
 }
 
 impl Files {
@@ -33,19 +32,11 @@ impl Files {
         }
     }
 
-    /// Where the bytes `blob` names are, once the engine has told.
-    pub(super) fn at(&self, blob: &BlobHash) -> Option<PathBuf> {
+    /// Where the bytes `blob` names are, once the engine has told, or why it can't.
+    pub(super) fn at(&self, blob: &BlobHash) -> Option<Result<PathBuf, String>> {
         match self.answers.get(blob)? {
-            Answer::At(file) => Some(file.clone()),
-            _ => None,
-        }
-    }
-
-    /// Why the engine can't tell.
-    pub(super) fn failed(&self, blob: &BlobHash) -> Option<&str> {
-        match self.answers.get(blob)? {
-            Answer::Failed(why) => Some(why),
-            _ => None,
+            Answer::Due(_) | Answer::Asked(_) => None,
+            Answer::Told(told) => Some(told.clone()),
         }
     }
 
@@ -66,11 +57,11 @@ impl Files {
         else {
             return false;
         };
-        *answer = match result {
-            Ok(Reply::AssetLocated { file, .. }) => Answer::At(file.clone()),
-            Ok(_) => Answer::Failed("the engine didn't say where it is".to_owned()),
-            Err(error) => Answer::Failed(error.to_string()),
-        };
+        *answer = Answer::Told(match result {
+            Ok(Reply::AssetLocated { file, .. }) => Ok(file.clone()),
+            Ok(_) => Err("the engine didn't say where it is".to_owned()),
+            Err(error) => Err(error.to_string()),
+        });
         true
     }
 }
