@@ -40,22 +40,19 @@ struct Light {
 @group(0) @binding(4) var fallen: texture_2d<f32>;
 @group(0) @binding(5) var all_around: sampler;
 
-fn turned(direction: vec3<f32>) -> vec2<f32> {
-    return place_of(direction) + vec2<f32>(surroundings.turn, 0.0);
-}
-
 fn light_mirrored(direction: vec3<f32>, roughness: f32) -> vec3<f32> {
     let size = roughness * surroundings.roughest;
-    return textureSampleLevel(mirrored, all_around, turned(direction), size).rgb
+    return light_from(mirrored, all_around, direction, surroundings.turn, size)
         * surroundings.brightness;
 }
 
 fn light_fallen(normal: vec3<f32>) -> vec3<f32> {
-    return textureSampleLevel(fallen, all_around, turned(normal), 0.0).rgb
+    return light_from(fallen, all_around, normal, surroundings.turn, 0.0)
         * surroundings.brightness;
 }
 
-// The most that the canvas holds, which is far more than is shown.
+// The most that the canvas holds, which is far more than is shown. `sky.rs` keeps
+// its pictures below the same.
 const BRIGHTEST = 60000.0;
 
 struct Behind {
@@ -73,7 +70,8 @@ fn behind(@builtin(vertex_index) index: u32) -> Behind {
 
 @fragment
 fn paint_behind(in: Behind) -> @location(0) vec4<f32> {
-    let at = turned(normalize(in.towards));
-    let light = textureSampleLevel(seen, all_around, at, surroundings.smaller).rgb;
+    let towards = normalize(in.towards);
+    let light =
+        light_from(seen, all_around, towards, surroundings.turn, surroundings.smaller);
     return vec4<f32>(min(light * surroundings.brightness, vec3<f32>(BRIGHTEST)), 1.0);
 }

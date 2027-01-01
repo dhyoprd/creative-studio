@@ -1,16 +1,15 @@
 //! What lights the meshes of a Set, and is seen behind them.
 
-use studio_core::{
-    EnvironmentKind, Light, LightKind, Millionths, ResolvedEnvironment, ResolvedSet,
-};
+use studio_core::{EnvironmentKind, Light, LightKind, ResolvedEnvironment, ResolvedSet};
 
 use crate::compositor::{CANVAS, extent};
 use crate::renderer::{Gpu, UNIFORM};
 use crate::sky::{PANORAMA, SAMPLER, Sky, all_around};
-use crate::view::View;
+use crate::view::{View, length, values};
 
-/// The least that the cosines of a cone's two angles are apart, as glTF has it.
-const SHARPEST: f64 = 0.001;
+/// The least that the cosines of a cone's two angles are apart, which a shader still
+/// tells from nothing. Those of a cone of 1 degree are 0.00015 apart.
+const SHARPEST: f64 = 1e-6;
 
 /// Lights and surroundings, for every pipeline that needs them.
 pub(crate) struct Lighting {
@@ -182,9 +181,10 @@ impl Lighting {
             turn: 0.0,
             is_seen,
         };
+        // Where nothing shines at all, as much light comes from everywhere. A picture
+        // that isn't there shines no more than none.
+        let even = if set.lights.is_empty() { 1.0 } else { 0.0 };
         let Some(ResolvedEnvironment { environment, .. }) = &set.environment else {
-            // Where nothing shines at all, as much light comes from everywhere.
-            let even = if set.is_lit() { 0.0 } else { 1.0 };
             return plain([even; 3], false);
         };
         let brightness = environment.brightness.value();
@@ -198,10 +198,7 @@ impl Lighting {
                 turn: turn.value() / 360.0,
                 is_seen: true,
             },
-            (EnvironmentKind::Picture { .. }, None) => {
-                let even = if set.lights.is_empty() { 1.0 } else { 0.0 };
-                plain([even; 3], false)
-            }
+            (EnvironmentKind::Picture { .. }, None) => plain([even; 3], false),
         }
     }
 
@@ -231,9 +228,8 @@ fn shining(light: &Light, view: &View) -> [([f64; 3], f64); 3] {
     let settings = &light.settings;
     let brightness = settings.brightness.value();
     let color = settings.color.0.map(|part| part.value() * brightness);
-    let of = |numbers: [Millionths; 3]| numbers.map(Millionths::value);
     let from_eye = |position| {
-        let position = of(position);
+        let position = values(position);
         [0, 1, 2].map(|i| position[i] - view.at[i])
     };
     // What doesn't fade is at its full brightness at any angle.
@@ -249,11 +245,11 @@ fn shining(light: &Light, view: &View) -> [([f64; 3], f64); 3] {
             let fades = 1.0 / (inner - outer).max(SHARPEST);
             (
                 Some(from_eye(position)),
-                of(direction),
+                values(direction),
                 [fades, -outer * fades],
             )
         }
-        LightKind::Directional { direction } => (None, of(direction), [0.0, 1.0]),
+        LightKind::Directional { direction } => (None, values(direction), [0.0, 1.0]),
     };
     let is_somewhere = if position.is_some() { 1.0 } else { 0.0 };
     [
@@ -267,10 +263,6 @@ fn shining(light: &Light, view: &View) -> [([f64; 3], f64); 3] {
 fn packed(rows: &[([f64; 3], f64)]) -> impl Iterator<Item = f32> {
     let rows = rows.iter();
     rows.flat_map(|([x, y, z], w)| [x, y, z, w].map(|&number| number as f32))
-}
-
-fn length(vector: [f64; 3]) -> f64 {
-    crate::view::dot(vector, vector).sqrt()
 }
 
 fn white(gpu: &Gpu) -> Sky {

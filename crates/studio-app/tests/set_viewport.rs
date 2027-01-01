@@ -703,7 +703,7 @@ fn panorama(rgbe: [u8; 4]) -> Vec<u8> {
 }
 
 #[test]
-fn the_environment_of_the_place_is_seen_around_its_shots() {
+fn the_environment_of_a_location_is_seen_around_its_shots() {
     let (mut ui, project, shot) = open();
     let scene = ui.root.create_scene(project, "Harbour").unwrap();
     let move_shot = Command::MoveShot {

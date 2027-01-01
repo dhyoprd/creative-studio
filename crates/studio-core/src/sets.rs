@@ -367,8 +367,9 @@ pub struct ResolvedSet {
 }
 
 impl ResolvedSet {
-    /// Whether anything is there to light it. What isn't lit is lit evenly from all
-    /// sides, so that it isn't just black.
+    /// Whether it has anything to light it. What hasn't is lit evenly from all sides,
+    /// so that it isn't just black, and so is what has only an environment whose
+    /// picture can't be had.
     pub fn is_lit(&self) -> bool {
         !self.lights.is_empty() || self.environment.is_some()
     }

@@ -31,7 +31,7 @@ impl View {
     pub fn through(camera: &Camera, format: Format) -> View {
         let focal_length = camera.focal_length.value();
         View {
-            at: camera.position.map(Millionths::value),
+            at: values(camera.position),
             axes: camera.axes(),
             half: camera.framed(format).map(|side| side / 2.0 / focal_length),
             near: LENS_REACH.0,
@@ -107,7 +107,7 @@ impl View {
     /// How far `point` is from the eye.
     pub(crate) fn distance(&self, point: [f64; 3]) -> f64 {
         let away = [0, 1, 2].map(|i| point[i] - self.at[i]);
-        dot(away, away).sqrt()
+        length(away)
     }
 }
 
@@ -201,6 +201,21 @@ pub(crate) fn after(matrix: &Matrix, other: &Matrix) -> Matrix {
 
 pub(crate) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+pub(crate) fn length(vector: [f64; 3]) -> f64 {
+    dot(vector, vector).sqrt()
+}
+
+/// `vector` with a length of 1.
+pub(crate) fn unit(vector: [f64; 3]) -> [f64; 3] {
+    let length = length(vector);
+    vector.map(|x| x / length)
+}
+
+/// The numbers that a Set keeps of a place, a direction or a colour.
+pub(crate) fn values(numbers: [Millionths; 3]) -> [f64; 3] {
+    numbers.map(Millionths::value)
 }
 
 pub(crate) fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {

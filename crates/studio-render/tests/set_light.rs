@@ -37,12 +37,10 @@ fn given_back(color: f64, roughness: f64, n: Vector, to_light: Vector, to_eye: V
     }
     let a2 = roughness.powi(4);
     let d = a2 / (PI * (nh * nh * (a2 - 1.0) + 1.0).powi(2));
-    let g = |x: f64| 2.0 * x / (x + (a2 + (1.0 - a2) * x * x).sqrt());
     let f = 0.04 + 0.96 * (1.0 - vh).powi(5);
     // Smith's term for both of them together, as both are hidden by the same.
     let root = |x: f64| (a2 + (1.0 - a2) * x * x).sqrt();
     let both = 2.0 * nl * nv / (nl * root(nv) + nv * root(nl));
-    assert!(both >= g(nl) * g(nv) - 1e-9);
     ((1.0 - f) * color / PI + f * d * both / (4.0 * nl * nv)) * nl
 }
 
@@ -162,6 +160,26 @@ fn a_spot_light_is_full_within_its_cone_and_fades_to_its_edge() {
 }
 
 #[test]
+fn the_narrowest_spot_light_is_as_bright_as_any() {
+    let [x, y, z] = ASIDE;
+    // A narrower one is smaller than a pixel here.
+    for outer in [1.0, 2.0] {
+        let kind = LightKind::Spot {
+            position: millionths([x, y, z + 2.5]),
+            direction: millionths([0.0, 0.0, -1.0]),
+            inner: Millionths::ZERO,
+            outer: Millionths::new(outer).unwrap(),
+        };
+        let found = front_in(vec![light(kind, 8.0)]);
+        let wanted = encoded(8.0 / 4.0 * given_back(1.0, 1.0, AHEAD, AHEAD, AHEAD));
+        assert!(
+            is_near(found, [wanted; 3], 8),
+            "{outer}: {found:?} for {wanted}"
+        );
+    }
+}
+
+#[test]
 fn lights_add_up_in_their_colours_and_cast_no_shadows() {
     let [x, y, z] = ASIDE;
     let shines = |color| {
@@ -259,14 +277,25 @@ const PIXELS: (u32, u32) = (256, 128);
 
 /// Surrounds the Set with a panorama that has light of `even` from everywhere, and
 /// of `light` from a place in its middle, 4 by 4 pixels large.
-fn under(studio: &mut Studio, (even, light): (f32, f32), turn: f64, brightness: f64) {
+fn under(studio: &mut Studio, lights: (f32, f32), turn: f64, brightness: f64) {
+    under_one_from(PIXELS.1 / 2 - 2, studio, lights, turn, brightness);
+}
+
+/// The same, with the place from this row on.
+fn under_one_from(
+    row: u32,
+    studio: &mut Studio,
+    (even, light): (f32, f32),
+    turn: f64,
+    brightness: f64,
+) {
     let (width, height) = PIXELS;
     let panorama = Panorama {
         width,
         height,
         even,
         light,
-        bright: [-2, 2].map(|by| [width / 2, height / 2].map(|at| at.saturating_add_signed(by))),
+        bright: [[width / 2 - 2, row], [width / 2 + 2, row + 4]],
     };
     let blob = studio.keep(&serde_json::to_vec(&panorama).unwrap());
     let kind = EnvironmentKind::Picture {
@@ -324,22 +353,47 @@ fn a_panorama_lights_each_side_by_what_it_faces() {
     let place = side * 2.0 * (side / 2.0).sin();
     // As much as this falls on what faces it.
     let fallen = 0.4;
-    let light = (fallen * PI / place) as f32;
-    for (turn, facing) in [
-        (180.0, 1.0),
-        (135.0, 0.5_f64.sqrt()),
-        (240.0, 0.5),
-        (90.0, 0.0),
-        (0.0, 0.0),
+    let light = fallen * PI / place;
+    for (turn, facing, brightness) in [
+        (180.0, 1.0, 1.0),
+        (135.0, 0.5_f64.sqrt(), 4.0),
+        // The sun is brighter by far than a picture on the GPU holds.
+        (240.0, 0.5, 0.0001),
+        (180.0, 1.0, 0.0001),
+        (90.0, 0.0, 1000.0),
+        (0.0, 0.0, 1.0),
     ] {
         let mut studio = Studio::new();
         studio.place(&white(), ASIDE);
-        under(&mut studio, (0.1, light), turn, 1.0);
+        let lights = [0.1, light].map(|light| (light / brightness) as f32);
+        under(&mut studio, lights.into(), turn, brightness);
         let found = studio.filmed(ASIDE, FRONT, 3.0).at(ASIDE);
         let wanted = encoded(0.1 + fallen * facing);
         // The little that it mirrors comes from about where it faces.
         assert!(
             is_near(found, [wanted; 3], 5),
+            "{turn}: {found:?} for {wanted}"
+        );
+    }
+}
+
+/// What lies level has as much of a low sun from wherever it shines.
+#[test]
+fn turning_a_panorama_changes_nothing_for_what_lies_level() {
+    let row = 55;
+    let down = |rows: u32| PI * f64::from(rows) / f64::from(PIXELS.1);
+    let around = 4.0 * 2.0 * PI / f64::from(PIXELS.0);
+    let place = around * (down(row).cos() - down(row + 4).cos());
+    let (fallen, facing) = (2.0, down(row + 2).cos());
+    let lights = (0.05, (fallen * PI / place) as f32);
+    let wanted = encoded(0.05 + fallen * facing);
+    for turn in [0.0, 45.0, 90.0, 200.0, 300.0] {
+        let mut studio = Studio::new();
+        studio.place(&white(), ASIDE);
+        under_one_from(row, &mut studio, lights, turn, 1.0);
+        let found = studio.filmed(ASIDE, (1, 1.0), 3.0).at(ASIDE);
+        assert!(
+            is_near(found, [wanted; 3], 6),
             "{turn}: {found:?} for {wanted}"
         );
     }

@@ -93,7 +93,8 @@ pub enum DrawState {
     /// Nothing yet, but the box of a Set Piece, until its Asset is read.
     Waiting,
     Drawn,
-    /// The same for good, as its Asset can't be shown, for this reason.
+    /// The same, as its Asset can't be shown, for this reason. It may be tried
+    /// again.
     Refused(String),
 }
 

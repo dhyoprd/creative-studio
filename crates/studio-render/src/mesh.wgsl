@@ -143,38 +143,39 @@ fn mirrored_share(roughness: f32, facing: f32) -> vec2<f32> {
     return vec2<f32>(-1.04, 1.04) * a + r.zw;
 }
 
-// What a surface gives back of the light around it: `irradiance` from the side it
-// faces, and `mirrored` from where it mirrors. None is lost, however often it
-// bounces about in the roughness (Fdez-Aguera 2019).
-fn lit_around(
+// What gives back light, at one point.
+struct Surface {
     color: vec3<f32>,
     metallic: f32,
     roughness: f32,
-    facing: f32,
-    irradiance: vec3<f32>,
-    mirrored: vec3<f32>,
-) -> vec3<f32> {
-    let head_on = mix(vec3<f32>(0.04), color, metallic);
-    let share = mirrored_share(roughness, facing);
+    // What it mirrors when it is seen head-on.
+    head_on: vec3<f32>,
+    // Where it is from the eye, which way it faces, and the way back to the eye.
+    at: vec3<f32>,
+    normal: vec3<f32>,
+    away: vec3<f32>,
+}
+
+// What a surface gives back of the light around it: `irradiance` from the side it
+// faces, and `mirrored` from where it mirrors. None is lost, however often it
+// bounces about in the roughness (Fdez-Aguera 2019).
+fn lit_around(surface: Surface, irradiance: vec3<f32>, mirrored: vec3<f32>) -> vec3<f32> {
+    let head_on = surface.head_on;
+    let facing = clamp(dot(surface.normal, surface.away), 0.0, 1.0);
+    let share = mirrored_share(surface.roughness, facing);
     let once = head_on * share.x + share.y;
     let lost = 1.0 - (share.x + share.y);
     let average = head_on + (1.0 - head_on) / 21.0;
     let again = once * average / (1.0 - lost * average) * lost;
-    let spread = color * (1.0 - metallic) * (1.0 - once - again);
+    let spread = surface.color * (1.0 - surface.metallic) * (1.0 - once - again);
     return once * mirrored + (again + spread) * irradiance;
 }
 
-// What a surface gives back of one light to where it is seen from, `away`.
-fn lit_by(
-    light: Light,
-    color: vec3<f32>,
-    metallic: f32,
-    roughness: f32,
-    at: vec3<f32>,
-    normal: vec3<f32>,
-    away: vec3<f32>,
-) -> vec3<f32> {
-    let from_light = at - light.position;
+// What a surface gives back of one light.
+fn lit_by(light: Light, surface: Surface) -> vec3<f32> {
+    let normal = surface.normal;
+    let away = surface.away;
+    let from_light = surface.at - light.position;
     let squared = max(dot(from_light, from_light), 1e-8);
     let along = select(light.direction, from_light * inverseSqrt(squared), light.is_somewhere > 0.5);
     let nearness = select(1.0, 1.0 / squared, light.is_somewhere > 0.5);
@@ -186,16 +187,16 @@ fn lit_by(
     }
     let cone = clamp(dot(along, light.direction) * light.fades + light.fades_from, 0.0, 1.0);
     // A perfect mirror would show a light that has no size as nothing at all.
-    let alpha = max(roughness * roughness, 0.002);
+    let alpha = max(surface.roughness * surface.roughness, 0.002);
     let between = normalize(towards + away);
-    let head_on = mix(vec3<f32>(0.04), color, metallic);
+    let head_on = surface.head_on;
     let slant = 1.0 - clamp(dot(away, between), 0.0, 1.0);
     let share = head_on + (1.0 - head_on) * pow(slant, 5.0);
     let square = alpha * alpha;
     let hidden = falls * sqrt(seen * seen * (1.0 - square) + square)
         + seen * sqrt(falls * falls * (1.0 - square) + square);
     let mirrors = share * spread(alpha, clamp(dot(normal, between), 0.0, 1.0)) * 0.5 / hidden;
-    let scatters = (1.0 - share) * color * (1.0 - metallic) / PI;
+    let scatters = (1.0 - share) * surface.color * (1.0 - surface.metallic) / PI;
     return (mirrors + scatters) * falls * light.color * nearness * cone * cone;
 }
 
@@ -220,15 +221,16 @@ fn paint(in: Drawn, @builtin(front_facing) is_front: bool) -> @location(0) vec4<
     let side = select(-1.0, 1.0, is_front == (in.mirrors > 0.0));
     let normal = bumpy * side;
     let away = -normalize(in.at);
-    let facing = clamp(dot(normal, away), 0.0, 1.0);
     let metallic = clamp(material.metallic * metallic_roughness.b, 0.0, 1.0);
     let roughness = clamp(material.roughness * metallic_roughness.g, 0.0, 1.0);
     let fallen = light_fallen(normal);
     let mirrors = light_mirrored(reflect(-away, normal), roughness);
-    let around = lit_around(color.rgb, metallic, roughness, facing, fallen, mirrors);
+    let head_on = mix(vec3<f32>(0.04), color.rgb, metallic);
+    let surface = Surface(color.rgb, metallic, roughness, head_on, in.at, normal, away);
+    let around = lit_around(surface, fallen, mirrors);
     var light = around * mix(1.0, shaded, material.occlusion) + material.emissive * emitted;
     for (var i = 0u; i < u32(surroundings.lights); i++) {
-        light += lit_by(lights[i], color.rgb, metallic, roughness, in.at, normal, away);
+        light += lit_by(lights[i], surface);
     }
     return vec4<f32>(min(light, vec3<f32>(BRIGHTEST)), alpha);
 }

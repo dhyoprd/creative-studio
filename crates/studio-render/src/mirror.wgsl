@@ -27,7 +27,7 @@ fn mirror(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let normal = direction_at(at.xy / vec2<f32>(surface.width, surface.height));
     if surface.roughness == 0.0 {
         let smaller = max(log2(size.x / surface.width), 0.0);
-        return textureSampleLevel(panorama, all_around, place_of(normal), smaller);
+        return vec4<f32>(light_from(panorama, all_around, normal, 0.0, smaller), 1.0);
     }
     let aside = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(normal.y) > 0.9);
     let right = normalize(cross(aside, normal));
@@ -53,8 +53,7 @@ fn mirror(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
         let flat = max(sqrt(max(1.0 - direction.y * direction.y, 0.0)), 1.0 / size.y);
         let pixel = 2.0 * PI * PI / (size.x * size.y) * flat;
         let smaller = max(0.5 * log2(stands_for / pixel) + 0.5, 0.0);
-        sum += textureSampleLevel(panorama, all_around, place_of(direction), smaller).rgb
-            * towards.z;
+        sum += light_from(panorama, all_around, direction, 0.0, smaller) * towards.z;
         total += towards.z;
     }
     return vec4<f32>(sum / total, 1.0);

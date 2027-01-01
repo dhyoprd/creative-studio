@@ -329,8 +329,9 @@ pub enum PixelFormat {
     P010,
     /// R, G, B, A per pixel as little-endian 32-bit floating-point numbers, in
     /// linear light: 1 is white, and what shines is above it. R, G and B are
-    /// those of BT.709 and aren't multiplied by A. Pictures are read in it,
-    /// and nothing is written in it.
+    /// those of BT.709 and aren't multiplied by A. Where A is 0 they are the
+    /// light that is there all the same, such as a flame's. Pictures are read
+    /// in it, and nothing is written in it.
     RgbaF32,
 }
 

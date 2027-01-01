@@ -18,10 +18,10 @@ const LARGEST: (u32, u32) = (4096, 2048);
 const MIRRORED: (u32, u32) = (1024, 512);
 /// How many surfaces there are, from the smoothest to the roughest.
 const ROUGHNESSES: u32 = 6;
-/// How large the light that falls is, which changes slowly, and the largest
-/// picture that it is added up from.
+/// How large the light that falls is, which changes slowly, and the picture that it
+/// is added up from.
 const FALLEN: (u32, u32) = (64, 32);
-/// The brightest that a picture on the GPU holds.
+/// The brightest that a picture on the GPU holds, as `light.wgsl` has it.
 const BRIGHTEST: f32 = 60_000.0;
 
 /// A panorama on the GPU.
@@ -67,9 +67,10 @@ impl Panorama {
         let pixels = frame.data.as_chunks::<4>().0.as_chunks::<4>().0.iter();
         let light = pixels.map(|pixel| {
             let [r, g, b, a] = pixel.map(f32::from_le_bytes);
-            // Nothing shines less than not at all, and behind a picture there is
-            // no light.
-            [r, g, b].map(|part| match part * a.clamp(0.0, 1.0) {
+            // What covers nothing is light that is there all the same. Nothing
+            // shines less than not at all.
+            let share = if a > 0.0 { a.min(1.0) } else { 1.0 };
+            [r, g, b].map(|part| match part * share {
                 light if light > 0.0 => light.min(f32::MAX / 1e6),
                 _ => 0.0,
             })
@@ -81,8 +82,8 @@ impl Panorama {
         })
     }
 
-    /// The same light in a smaller picture.
-    fn shrunk(&self, width: u32, height: u32) -> Panorama {
+    /// The same light in a picture of another size.
+    fn resized(&self, width: u32, height: u32) -> Panorama {
         let columns = shares(self.width, width, |x| x);
         // Nearer to the poles a row is a smaller part of all directions.
         let rows = shares(self.height, height, |y| {
@@ -120,7 +121,7 @@ impl Panorama {
         while let Some(last) = sizes.last()
             && (last.width, last.height) != (1, 1)
         {
-            let next = last.shrunk((last.width / 2).max(1), (last.height / 2).max(1));
+            let next = last.resized((last.width / 2).max(1), (last.height / 2).max(1));
             sizes.push(next);
         }
         sizes
@@ -129,22 +130,22 @@ impl Panorama {
     /// The light that falls on a surface facing each way, as a share of what falls
     /// on one if as much comes from everywhere.
     fn fallen(&self) -> Panorama {
-        let from = self.shrunk(self.width.min(FALLEN.0), self.height.min(FALLEN.1));
-        let whole = |index: usize, width: u32, height: u32| {
-            let (x, y) = (index as u32 % width, index as u32 / width);
+        let from = self.resized(FALLEN.0, FALLEN.1);
+        let of_pixel = |index: usize| {
+            let (x, y) = (index as u32 % FALLEN.0, index as u32 / FALLEN.0);
             direction(
-                (f64::from(x) + 0.5) / f64::from(width),
-                (f64::from(y) + 0.5) / f64::from(height),
+                (f64::from(x) + 0.5) / f64::from(FALLEN.0),
+                (f64::from(y) + 0.5) / f64::from(FALLEN.1),
             )
         };
         let from: Vec<_> = (from.light.iter().enumerate())
             .map(|(index, light)| {
-                let (towards, flat) = whole(index, from.width, from.height);
+                let (towards, flat) = of_pixel(index);
                 (towards.map(|x| x as f32), flat as f32, *light)
             })
             .collect();
         let light = (0..(FALLEN.0 * FALLEN.1) as usize).map(|index| {
-            let (normal, _) = whole(index, FALLEN.0, FALLEN.1);
+            let (normal, _) = of_pixel(index);
             let normal = normal.map(|x| x as f32);
             let (mut sum, mut total) = ([0.0; 3], 0.0);
             for (towards, flat, light) in &from {
@@ -283,12 +284,16 @@ impl SkyMaker {
         let frame = frame.ok_or_else(|| MediaError::Decode {
             reason: "there is no picture in it".to_owned(),
         })?;
-        self.make(Panorama::of(&frame)?)
+        let panorama = Panorama::of(&frame)?;
+        // It is as large as all that is made of it.
+        drop(frame);
+        self.make(panorama)
     }
 
     fn make(&self, panorama: Panorama) -> Result<Taking<Sky>, UploadError> {
         let Gpu { device, queue, .. } = &*self.gpu;
-        let scale = (panorama.brightest() / BRIGHTEST).max(1.0);
+        // Dim ones too make use of all that it holds.
+        let scale = panorama.brightest().max(1e-30) / BRIGHTEST;
         let height = panorama.height;
         let fallen = panorama.fallen();
         let sizes = panorama.sizes();
@@ -482,6 +487,17 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_few_pixels_light_as_smoothly_as_many() {
+        let fallen = panorama(4, 2, |_, y| if y == 0 { 1.0 } else { 0.0 }).fallen();
+        for (index, light) in fallen.light.iter().enumerate() {
+            let down = (f64::from(index as u32 / 64) + 0.5) / 32.0;
+            let wanted = (1.0 + (down * PI).cos()) / 2.0;
+            let found = f64::from(light[0]);
+            assert!((found - wanted).abs() < 0.01, "{found} for {wanted}");
+        }
+    }
+
     /// What falls from one small bright place goes with the cosine.
     #[test]
     fn light_from_one_place_falls_as_it_is_faced() {
@@ -502,11 +518,16 @@ mod tests {
 
     #[test]
     fn what_is_no_light_counts_as_none() {
-        let pixels = [[f32::NAN, -1.0, 2.0, 1.0], [f32::INFINITY, 8.0, 4.0, 0.5]];
+        let pixels = [
+            [f32::NAN, -1.0, 2.0, 1.0],
+            [f32::INFINITY, 8.0, 4.0, 0.5],
+            // A flame covers nothing, and shines.
+            [3.0, 2.0, 1.0, 0.0],
+        ];
         let bytes = pixels.iter().flatten().flat_map(|x| x.to_le_bytes());
         let mut frame = Frame {
             pts: Rational::ZERO,
-            width: 2,
+            width: 3,
             height: 1,
             format: PixelFormat::RgbaF32,
             color: ColorMeta {
@@ -519,6 +540,7 @@ mod tests {
         assert_eq!(light[0], [0.0, 0.0, 2.0]);
         assert_eq!(light[1][1..], [4.0, 2.0]);
         assert!(light[1][0].is_finite() && light[1][0] > 1e30);
+        assert_eq!(light[2], [3.0, 2.0, 1.0]);
         frame.data.pop();
         assert!(Panorama::of(&frame).is_err());
     }
