@@ -160,9 +160,6 @@ pub fn run(stage: &mut dyn Stage, vendor: &Loopback) -> String {
     // client is not shown by this. `acceptance.rs` has the log of every
     // connection for the engine in its own process, but a headless one logs
     // none, so there it rests on the above.
-    let hosts: BTreeSet<_> = (vendor.requests().iter())
-        .map(|request| request.url.host_str().unwrap().to_owned())
-        .collect();
     let known = [
         "api.elevenlabs.io",
         "queue.fal.run",
@@ -170,8 +167,32 @@ pub fn run(stage: &mut dyn Stage, vendor: &Loopback) -> String {
         "v3b.fal.media",
         "weights.example",
     ];
-    assert_eq!(hosts, known.map(str::to_owned).into());
+    assert_reached(vendor, known);
     heard.take()
+}
+
+/// Checks that these are the hosts that `server` was asked in the name of.
+pub fn assert_reached<const N: usize>(server: &Loopback, known: [&str; N]) {
+    let hosts: BTreeSet<_> = (server.requests().iter())
+        .map(|request| request.url.host_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(hosts, known.map(str::to_owned).into());
+}
+
+/// Downloads the Model of `endpoint`. The film's engine must be watched.
+pub fn download(film: &mut Film<'_>, endpoint: &EndpointId) {
+    film.send(Command::DownloadModel {
+        endpoint: endpoint.clone(),
+        accept_licences: false,
+    });
+    loop {
+        if let EngineEvent::ModelUpdated { status } = film.studio.next_engine_event()
+            && status.manifest.endpoint == *endpoint
+            && status.state == ModelState::Downloaded
+        {
+            break;
+        }
+    }
 }
 
 /// Where the project is that this leaves behind.
@@ -992,18 +1013,7 @@ fn offline(film: &mut Film<'_>, vendor: &Loopback) {
     assert_eq!(needs, downloads);
     film.studio.watch_engine();
     for WeightManifest { endpoint, .. } in manifests {
-        film.send(Command::DownloadModel {
-            endpoint: endpoint.clone(),
-            accept_licences: false,
-        });
-        loop {
-            if let EngineEvent::ModelUpdated { status } = film.studio.next_engine_event()
-                && status.manifest.endpoint == endpoint
-                && status.state == ModelState::Downloaded
-            {
-                break;
-            }
-        }
+        download(film, &endpoint);
     }
     let asked = vendor.requests().len();
 

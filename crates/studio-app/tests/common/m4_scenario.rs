@@ -30,8 +30,8 @@ use super::fal::{
 use super::film::Film;
 use super::jobs::cut;
 use super::m3_scenario::{
-    self, Heard, Setup, Stage, at_720p, compile, compiled, economy, endpoint_of, finish, id,
-    new_shot, on_fal, received, run_again_for_free, seconds, set_policy, takes, text,
+    self, Heard, Setup, Stage, assert_reached, at_720p, compile, compiled, economy, endpoint_of,
+    finish, id, new_shot, on_fal, received, run_again_for_free, seconds, set_policy, takes, text,
 };
 use super::secrecy::{KEY, NEW_KEY, set};
 use super::shot::{outcomes, submitted, yielded};
@@ -170,11 +170,8 @@ pub fn run(stage: &mut dyn Stage, vendor: &Vendor) -> String {
     assert_eq!(film.jobs().len(), jobs, "nothing was looked at again");
     assert_eq!(vendor.server.requests().len(), asked);
 
-    let hosts: BTreeSet<_> = (vendor.server.requests().iter())
-        .map(|request| request.url.host_str().unwrap().to_owned())
-        .collect();
     let known = ["queue.fal.run", "rest.fal.ai", "v3b.fal.media"];
-    assert_eq!(hosts, known.map(str::to_owned).into());
+    assert_reached(&vendor.server, known);
     heard.take()
 }
 

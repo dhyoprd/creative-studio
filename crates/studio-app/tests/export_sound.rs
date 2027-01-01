@@ -3,16 +3,15 @@
 
 mod common;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use common::heard_timeline::{Bench, PATIENCE, STEREO, asset, at, runs};
 use common::sounds;
 use studio_core::api::{Command, Event, ExportOutcome, Reply};
 use studio_core::{
-    ClipSource, Error, ExportCodec, ExportId, MediaReader, ParamValue, Rational, SoundLayout,
-    TimeRange, TrackKind, VideoSound,
+    ClipSource, Error, ExportCodec, ExportId, ParamValue, Rational, SoundLayout, TimeRange,
+    TrackKind, VideoSound,
 };
-use studio_media::{Decoding, Reader};
 
 /// Of 48,000 samples a second.
 const SECOND: i64 = 48_000;
@@ -71,11 +70,6 @@ fn seconds(start: i64, end: i64) -> TimeRange {
     TimeRange { start, end }
 }
 
-fn sound_of(file: &Path) -> Option<VideoSound> {
-    let reader = Reader::new(Decoding::Software);
-    reader.measure_sound(file, &|| false).unwrap()
-}
-
 /// Two Tracks, a gain, fades and a crossfade: what is in the file is what is
 /// played, as near as the codec keeps it.
 #[test]
@@ -117,12 +111,12 @@ fn only_a_timeline_with_audio_clips_gives_a_file_with_sound() {
     bench.place(pictures, talking.clone(), at(0), half).unwrap();
     assert_eq!(bench.export_to_end(None), FINE);
     let without = Some(VideoSound::Silent { note: None });
-    assert_eq!(sound_of(&bench.output()), without);
+    assert_eq!(sounds::sound_of(&bench.output()), without);
 
     // It is heard after the picture ends, over black.
     bench.place(sounds, talking, at(SECOND / 4), half).unwrap();
     assert_eq!(bench.export_to_end(None), FINE);
-    let Some(VideoSound::Heard(spec)) = sound_of(&bench.output()) else {
+    let Some(VideoSound::Heard(spec)) = sounds::sound_of(&bench.output()) else {
         panic!("expected sound");
     };
     assert_eq!(spec.codec, "opus");

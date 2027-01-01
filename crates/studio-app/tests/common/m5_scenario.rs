@@ -9,16 +9,15 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
-use studio_core::api::{Command, EngineEvent, Event, ExportOutcome, NodeOutcome, Reply};
+use studio_core::api::{Command, Event, ExportOutcome, NodeOutcome, Reply};
 use studio_core::{
     AssetId, CharacterId, Clip, ClipId, ClipSoundChange, ClipSource, CloneGap, CloningOutcome,
     CompileError, CompileWarning, CueFit, CueId, DagNode, Error, Estimate, ExportCodec, Gain,
-    LANGUAGE_PARAM, MediaReader, ModelState, NodeId, Owner, ParamValue, Place, Project, ProviderId,
-    Rational, Reach, RejectionReason, RoutingPolicy, RoutingPreset, RunAcceptance, RunNeed, ShotId,
-    SoundLayout, TakeId, TakeOutput, ToldVoice, TrackId, TrackKind, TrackSound, VideoSound,
+    LANGUAGE_PARAM, NodeId, Owner, ParamValue, Place, Project, ProviderId, Rational, Reach,
+    RejectionReason, RoutingPolicy, RoutingPreset, RunAcceptance, RunNeed, ShotId, SoundLayout,
+    TakeId, TakeOutput, TimeRange, ToldVoice, TrackId, TrackKind, TrackSound, VideoSound,
     VoiceBinding, VoiceChoice, VoiceId, VoiceMade, WORDS_PARAM,
 };
-use studio_media::{Decoding, Reader};
 use studio_ml::loopback::{Body, Exchange, Fault, Loopback, Recording};
 use studio_ml::weights::fixtures;
 use studio_ml::{ELEVENLABS, FAL};
@@ -31,13 +30,13 @@ use super::fal::{
 };
 use super::film::Film;
 use super::m3_scenario::{
-    self, Heard, Setup, Stage, compile, economy, endpoint_of, finish, id, new_shot, on_fal,
-    received, run_again_for_free, set_policy, takes, text,
+    self, Heard, Setup, Stage, assert_reached, compile, download, economy, endpoint_of, finish, id,
+    new_shot, on_fal, received, run_again_for_free, set_policy, takes, text,
 };
 use super::m4_scenario::{agree_and_run, answer, nothing_is_made_again, reopened};
-use super::secrecy::{KEY, NEW_KEY, OTHER_ACCOUNT, set, with_account};
+use super::secrecy::{KEY, NEW_KEY, OTHER_ACCOUNT, of_account, set, with_account};
 use super::shot::{outcomes, submitted, yielded};
-use super::sounds::{RATE, compiled, fixture, read};
+use super::sounds::{RATE, assert_within, compiled, fixture, read, sound_of};
 use super::spoken::{in_16_bits, refer};
 
 const CLONES: &str = "elevenlabs/instant-voice-clone";
@@ -45,20 +44,37 @@ const SPEAKS: &str = "elevenlabs/eleven-v4";
 /// What ElevenLabs calls the clone.
 const VOICE: &str = "voice_clone_1";
 
-/// What is said, how many seconds that takes, and at which pitch.
-type Line = (&'static str, usize, f32);
+/// What is said, and what it sounds like here.
+#[derive(Clone, Copy)]
+struct Line {
+    text: &'static str,
+    seconds: usize,
+    pitch: f32,
+}
 
 const LINES: [Line; 2] = [
-    ("Who lit the lamp?", 1, 220.0),
-    ("Nobody has for years.", 1, 330.0),
+    Line {
+        text: "Who lit the lamp?",
+        seconds: 1,
+        pitch: 220.0,
+    },
+    Line {
+        text: "Nobody has for years.",
+        seconds: 1,
+        pitch: 330.0,
+    },
 ];
-/// The narration, and another that is longer than its Shots.
-const NARRATION: Line = ("The lamp had been dark since the war.", 5, 440.0);
-const LONGER: Line = (
-    "The lamp had been dark since the war, and nobody went up there.",
-    7,
-    550.0,
-);
+/// The narration, as long as its Shots, and another that is longer.
+const NARRATION: Line = Line {
+    text: "The lamp had been dark since the war.",
+    seconds: 5,
+    pitch: 440.0,
+};
+const LONGER: Line = Line {
+    text: "The lamp had been dark since the war, and nobody went up there.",
+    seconds: 7,
+    pitch: 550.0,
+};
 
 /// How long the recording is that the Voice is made from.
 const RECORDED: usize = 12;
@@ -78,7 +94,7 @@ pub fn server() -> Loopback {
         .expect("one of them");
     answer(&mut lips, LIP_SYNC_ENDPOINT, None);
     Loopback::replay([
-        with_account(cloning()),
+        with_account(a_clone_is_made()),
         speech,
         video,
         sound,
@@ -89,7 +105,7 @@ pub fn server() -> Loopback {
 
 /// ElevenLabs as it clones a Voice called Mara, and has the clone from then on,
 /// for an account on a plan with WAV.
-fn cloning() -> Recording {
+fn a_clone_is_made() -> Recording {
     let recorded = Recording::load("elevenlabs/voice_cloned");
     let json = serde_json::to_string(&recorded).unwrap();
     let json = json.replace("Ada", "Mara").replace("starter", "pro");
@@ -108,15 +124,20 @@ fn tone(seconds: usize, pitch: f32) -> Vec<f32> {
 }
 
 /// The recording that the Voice is made from, as a file.
-fn recorded() -> Vec<u8> {
+fn recording_of_mara() -> Vec<u8> {
     in_16_bits(&tone(RECORDED, 150.0))
 }
 
-/// The answer in `recorded` for `line`, spoken by the clone. Each of its
-/// letters takes as long.
-fn said(recorded: &Recording, (text, seconds, pitch): Line) -> Exchange {
+/// The answer in `speech` for `line`, spoken by the clone. Each of its letters
+/// takes as long.
+fn said(speech: &Recording, line: Line) -> Exchange {
+    let Line {
+        text,
+        seconds,
+        pitch,
+    } = line;
     let is_spoken = |exchange: &&Exchange| exchange.request.method == "POST";
-    let mut exchange = (recorded.exchanges.iter().find(is_spoken).unwrap()).clone();
+    let mut exchange = (speech.exchanges.iter().find(is_spoken).unwrap()).clone();
     exchange.request.url = exchange.request.url.replace("voice_ada", VOICE);
     exchange.request.body = Some(Body::Json(json!({
         "model_id": "eleven_v4",
@@ -164,9 +185,9 @@ pub fn run(stage: &mut dyn Stage, server: &Loopback) -> String {
     let (mara, voice) = a_voice_of_hers(&mut film, server, recording);
     let dialogue = two_lines(&mut film, server, mara, picture);
     another_account(&mut film, server, &dialogue, voice);
-    let beacon = a_shot_with_its_own_sound(&mut film, dialogue.shot);
+    let [quay, beacon] = the_scene_around(&mut film, dialogue.shot);
     let narration = a_narration(&mut film, server, [dialogue.shot, beacon]);
-    seeded(&mut film, &narration, [dialogue.shot, beacon]);
+    seeded(&mut film, &narration, [quay, dialogue.shot, beacon]);
     exported(&mut film, &bundle, &files);
     offline(&mut film, server, &dialogue, &narration);
     let (before, jobs) = (film.snapshot().project, film.jobs().len());
@@ -190,9 +211,6 @@ pub fn run(stage: &mut dyn Stage, server: &Loopback) -> String {
     assert_eq!(film.jobs().len(), jobs);
     assert_eq!(received(server, "POST", "").len(), sent);
 
-    let hosts: BTreeSet<_> = (server.requests().iter())
-        .map(|request| request.url.host_str().unwrap().to_owned())
-        .collect();
     let known = [
         "api.elevenlabs.io",
         "queue.fal.run",
@@ -200,7 +218,7 @@ pub fn run(stage: &mut dyn Stage, server: &Loopback) -> String {
         "v3b.fal.media",
         "weights.example",
     ];
-    assert_eq!(hosts, known.map(str::to_owned).into());
+    assert_reached(server, known);
     heard.take()
 }
 
@@ -245,12 +263,8 @@ fn what_m4_left(film: &mut Film<'_>, server: &Loopback, files: &Path) -> AssetId
         panic!("M3 added one Track");
     };
     let track = track.id;
-    place(
-        film,
-        track,
-        ClipSource::following(shot),
-        [Rational::ZERO, Rational::ZERO, Rational::whole(1)],
-    );
+    let source = ClipSource::following(shot);
+    place(film, track, source, Rational::ZERO, span(0, 1));
     let silent = files.join("silent.webm");
     export(film, &silent);
     assert_eq!(sound_of(&silent), Some(VideoSound::Silent { note: None }));
@@ -258,16 +272,26 @@ fn what_m4_left(film: &mut Film<'_>, server: &Loopback, files: &Path) -> AssetId
     takes(film).last().unwrap().outputs[0].asset
 }
 
-/// Places `source` at the first of these times, from the second to the third.
-fn place(film: &mut Film<'_>, track: TrackId, source: ClipSource, at: [Rational; 3]) -> ClipId {
-    let [start, in_point, out_point] = at;
+fn span(start: i64, end: i64) -> TimeRange {
+    let [start, end] = [start, end].map(Rational::whole);
+    TimeRange { start, end }
+}
+
+/// Places a `stretch` of `source`, to be heard or seen from `start` on.
+fn place(
+    film: &mut Film<'_>,
+    track: TrackId,
+    source: ClipSource,
+    start: Rational,
+    stretch: TimeRange,
+) -> ClipId {
     let placed = film.in_one_step(Command::PlaceClip {
         project: film.project,
         track,
         source,
         start,
-        in_point,
-        out_point,
+        in_point: stretch.start,
+        out_point: stretch.end,
         with_sound: false,
     });
     match placed {
@@ -294,17 +318,11 @@ fn export(film: &mut Film<'_>, file: &Path) {
     assert_eq!(outcome, fine);
 }
 
-/// What there is to hear in the video `file`.
-fn sound_of(file: &Path) -> Option<VideoSound> {
-    let reader = Reader::new(Decoding::Software);
-    reader.measure_sound(file, &|| false).unwrap()
-}
-
 /// Imports somebody speaking, and has a part of it heard.
 fn a_sound_on_the_timeline(film: &mut Film<'_>, files: &Path) -> AssetId {
     step("a sound: imported, placed, turned down and faded, undone and redone");
     let file = files.join("mara.wav");
-    std::fs::write(&file, recorded()).unwrap();
+    std::fs::write(&file, recording_of_mara()).unwrap();
     let recording = film.import(&file);
     let project = film.project;
     let kind = TrackKind::Audio(TrackSound::plain(SoundLayout::Stereo));
@@ -313,7 +331,7 @@ fn a_sound_on_the_timeline(film: &mut Film<'_>, files: &Path) -> AssetId {
         panic!("expected TrackAdded");
     };
     let source = ClipSource::Asset { asset: recording };
-    let clip = place(film, track, source, [1, 2, 6].map(Rational::whole));
+    let clip = place(film, track, source, Rational::whole(1), span(2, 6));
     let change = ClipSoundChange {
         gain: Some(Gain::new(-600).unwrap()),
         fade_in: Some(Rational::new(1, 2).unwrap()),
@@ -386,7 +404,10 @@ fn a_voice_of_hers(
     };
     let sent = sent.form().expect("a form");
     assert_eq!((&*sent[0].name, &*sent[0].bytes), ("name", &b"Mara"[..]));
-    assert!(sent[1].bytes == recorded(), "the recording as it is");
+    assert!(
+        sent[1].bytes == recording_of_mara(),
+        "the recording as it is"
+    );
     assert_eq!(gaps(film), [None]);
     let clone = clones(film).remove(0).clone;
     assert_eq!(clone.voice.voice_id, VOICE);
@@ -419,7 +440,7 @@ fn two_lines(
     let video = film.add("asset_source", [("asset", ParamValue::Asset(picture))]);
     let lines = LINES.map(|line| {
         let voice = VoiceChoice::Character(mara);
-        speaks(film, voice, line.0).1
+        speaks(film, voice, line).1
     });
     // Both are heard in the one, and only the second in the other.
     let places = [Place::START, Place::At(Rational::whole(2))];
@@ -450,33 +471,8 @@ fn two_lines(
         assert_eq!(outcomes(&events)[&node], NodeOutcome::Executed);
     }
     assert_eq!(take.outputs.len(), 2, "the video and the Dialogue");
-    let asked = received(server, "POST", "text-to-speech");
-    let texts = asked.iter().map(|request| {
-        let voice = format!("/v1/text-to-speech/{VOICE}/with-timestamps");
-        assert_eq!(request.url.path(), voice);
-        let input: Value = serde_json::from_slice(&request.body).unwrap();
-        input["text"].as_str().unwrap().to_owned()
-    });
-    let texts: BTreeSet<_> = texts.collect();
-    assert_eq!(texts, LINES.map(|(text, ..)| text.to_owned()).into());
-
-    // It gets the line where it is in the Dialogue, with silence around it, as
-    // long as the video.
-    let uploads = received(server, "PUT", ".wav");
-    let [sent] = &uploads[..] else {
-        panic!("expected one sound");
-    };
-    let sent = received_sound(&sent.body);
-    let silence = |seconds| vec![0.0; seconds * RATE as usize];
-    let (_, length, pitch) = LINES[1];
-    let expected = [silence(2), tone(length, pitch), silence(1)].concat();
-    assert_near(&sent, &expected);
-    let [request] = &received(server, "POST", LIP_SYNC_ENDPOINT)[..] else {
-        panic!("expected one submission");
-    };
-    let input: Value = serde_json::from_slice(&request.body).unwrap();
-    let upload = uploads[0].url.as_str().split('?').next().unwrap();
-    assert_eq!(input["audio_url"], upload);
+    the_lines_were_asked_for(server);
+    the_lips_got_the_second(server);
     run_again_for_free(film, server);
     Dialogue {
         shot: film.shot,
@@ -485,9 +481,41 @@ fn two_lines(
     }
 }
 
-/// Adds a Prompt of `text` and the Node that says it in `voice`.
-fn speaks(film: &mut Film<'_>, voice: VoiceChoice, line: &str) -> (NodeId, NodeId) {
-    let prompt = film.add("prompt", [text(line)]);
+fn the_lines_were_asked_for(server: &Loopback) {
+    let asked = received(server, "POST", "text-to-speech");
+    let texts = asked.iter().map(|request| {
+        let voice = format!("/v1/text-to-speech/{VOICE}/with-timestamps");
+        assert_eq!(request.url.path(), voice);
+        let input: Value = serde_json::from_slice(&request.body).unwrap();
+        input["text"].as_str().unwrap().to_owned()
+    });
+    let texts: BTreeSet<_> = texts.collect();
+    assert_eq!(texts, LINES.map(|line| line.text.to_owned()).into());
+}
+
+/// The second line was sent where it is in the Dialogue, with silence around
+/// it, as long as the video.
+fn the_lips_got_the_second(server: &Loopback) {
+    let uploads = received(server, "PUT", ".wav");
+    let [sent] = &uploads[..] else {
+        panic!("expected one sound");
+    };
+    let sent = received_sound(&sent.body);
+    let silence = |seconds| vec![0.0; seconds * RATE as usize];
+    let line = tone(LINES[1].seconds, LINES[1].pitch);
+    // No further off than 16 bits make it.
+    assert_within(&sent, &[silence(2), line, silence(1)].concat(), 1e-4);
+    let [request] = &received(server, "POST", LIP_SYNC_ENDPOINT)[..] else {
+        panic!("expected one submission");
+    };
+    let input: Value = serde_json::from_slice(&request.body).unwrap();
+    let upload = uploads[0].url.as_str().split('?').next().unwrap();
+    assert_eq!(input["audio_url"], upload);
+}
+
+/// Adds a Prompt of `line` and the Node that says it in `voice`.
+fn speaks(film: &mut Film<'_>, voice: VoiceChoice, line: Line) -> (NodeId, NodeId) {
+    let prompt = film.add("prompt", [text(line.text)]);
     let english = ParamValue::Text("en".to_owned());
     let speech = film.add(
         "text_to_speech",
@@ -509,27 +537,13 @@ fn received_sound(bytes: &[u8]) -> Vec<f32> {
     read(&file, SoundLayout::Mono)
 }
 
-/// Checks that no sample is further off than 16 bits make it.
-fn assert_near(heard: &[f32], expected: &[f32]) {
-    assert_eq!(heard.len(), expected.len());
-    let apart = |(heard, expected): (&f32, &f32)| (heard - expected).abs() > 1e-4;
-    let off = heard.iter().zip(expected).position(apart);
-    assert_eq!(off, None, "the first sample that is another");
-}
-
 /// Mara's clone is in the account of the first key.
 fn another_account(film: &mut Film<'_>, server: &Loopback, dialogue: &Dialogue, voice: VoiceId) {
     step("a key for another account: no clone, and the recording takes its place");
-    let Some(mut other) = (cloning().exchanges.into_iter())
-        .find(|exchange| exchange.request.url.ends_with("/v1/user"))
-        .map(|exchange| exchange.response)
-    else {
-        panic!("it is asked whose key it is");
-    };
-    let Some(Body::Json(answer)) = &mut other.body else {
-        panic!("it says so as JSON");
-    };
-    answer["user_id"] = OTHER_ACCOUNT.into();
+    let other = of_account(a_clone_is_made(), OTHER_ACCOUNT);
+    let whose = |exchange: &Exchange| exchange.request.url.ends_with("/v1/user");
+    let other = other.exchanges.into_iter().find(whose);
+    let other = other.expect("it is asked whose key it is").response;
     server.script("/v1/user", [Fault::Answer(other)]);
     film.send(set(ELEVENLABS, KEY));
     assert_eq!(gaps(film), [Some(CloneGap::OtherAccount)]);
@@ -541,7 +555,7 @@ fn another_account(film: &mut Film<'_>, server: &Loopback, dialogue: &Dialogue, 
         "{why:?}"
     );
     for line in dialogue.lines {
-        unpin(film, line);
+        film.unpin(line);
     }
     let (dag, _) = compile(film).expect("fal speaks as in a recording");
     for line in dialogue.lines {
@@ -570,23 +584,18 @@ fn by_recording(node: &DagNode) -> bool {
     matches!(voice.told, ToldVoice::References { .. })
 }
 
-fn unpin(film: &mut Film<'_>, node: NodeId) {
-    film.send(Command::PinEndpoint {
-        project: film.project,
-        owner: film.owner,
-        node,
-        endpoint: None,
+/// A Scene with `dialogue` between two Shots of a video that has sound of its
+/// own. Returns those.
+fn the_scene_around(film: &mut Film<'_>, dialogue: ShotId) -> [ShotId; 2] {
+    let [quay, beacon] = ["Quay", "Beacon"].map(|name| {
+        new_shot(film, name);
+        let video = film.import(&fixture("counter-sound.webm"));
+        let source = film.add("asset_source", [("asset", ParamValue::Asset(video))]);
+        film.set_output(source);
+        film.start(None).expect("there is nothing to agree to");
+        finish(film);
+        film.shot
     });
-}
-
-/// A Shot of a video that has sound of its own, in a Scene after `dialogue`.
-fn a_shot_with_its_own_sound(film: &mut Film<'_>, dialogue: ShotId) -> ShotId {
-    new_shot(film, "Beacon");
-    let video = film.import(&fixture("counter-sound.webm"));
-    let source = film.add("asset_source", [("asset", ParamValue::Asset(video))]);
-    film.set_output(source);
-    film.start(None).expect("there is nothing to agree to");
-    finish(film);
     let project = film.project;
     let Reply::SceneCreated { scene, .. } = film.send(Command::CreateScene {
         project,
@@ -595,7 +604,7 @@ fn a_shot_with_its_own_sound(film: &mut Film<'_>, dialogue: ShotId) -> ShotId {
     }) else {
         panic!("expected SceneCreated");
     };
-    for shot in [dialogue, film.shot] {
+    for shot in [quay, dialogue, beacon] {
         film.send(Command::MoveShot {
             project,
             shot,
@@ -603,7 +612,7 @@ fn a_shot_with_its_own_sound(film: &mut Film<'_>, dialogue: ShotId) -> ShotId {
             index: None,
         });
     }
-    film.shot
+    [quay, beacon]
 }
 
 /// A Cue with a Take that fits its Shots, which is selected, and one that is
@@ -611,7 +620,6 @@ fn a_shot_with_its_own_sound(film: &mut Film<'_>, dialogue: ShotId) -> ShotId {
 struct Narration {
     cue: CueId,
     speech: NodeId,
-    fitting: TakeId,
     longer: TakeId,
 }
 
@@ -626,12 +634,12 @@ fn a_narration(film: &mut Film<'_>, server: &Loopback, shots: [ShotId; 2]) -> Na
     });
     film.owner = cue.into();
     let voices = film.snapshot().project.voices;
-    let (prompt, speech) = speaks(film, VoiceChoice::Voice(voices[0].id), NARRATION.0);
+    let (prompt, speech) = speaks(film, VoiceChoice::Voice(voices[0].id), NARRATION);
     film.set_param(speech, WORDS_PARAM, Some(ParamValue::Bool(true)));
     film.set_output(speech);
 
-    let [fitting, longer] = [NARRATION, LONGER].map(|(line, length, _)| {
-        let (name, words) = text(line);
+    let [fitting, longer] = [NARRATION, LONGER].map(|line| {
+        let (name, words) = text(line.text);
         film.set_param(prompt, name, Some(words));
         film.start(None).expect("the clone needs no consent");
         let events = finish(film);
@@ -641,8 +649,9 @@ fn a_narration(film: &mut Film<'_>, server: &Loopback, shots: [ShotId; 2]) -> Na
         };
         let words = words.as_ref().expect("its word timings").words();
         let said = Vec::from_iter(words.iter().map(|word| word.text.as_str()));
-        assert_eq!(said, Vec::from_iter(line.split(' ')));
-        assert_eq!(words.last().unwrap().end, Rational::whole(length as i64));
+        assert_eq!(said, Vec::from_iter(line.text.split(' ')));
+        let end = Rational::whole(line.seconds as i64);
+        assert_eq!(words.last().unwrap().end, end);
         yielded(&events)
     });
     select(film, cue.into(), fitting);
@@ -650,7 +659,6 @@ fn a_narration(film: &mut Film<'_>, server: &Loopback, shots: [ShotId; 2]) -> Na
     Narration {
         cue,
         speech,
-        fitting,
         longer,
     }
 }
@@ -663,7 +671,7 @@ fn select(film: &mut Film<'_>, owner: Owner, take: TakeId) {
     });
 }
 
-fn seeded(film: &mut Film<'_>, narration: &Narration, shots: [ShotId; 2]) {
+fn seeded(film: &mut Film<'_>, narration: &Narration, shots: [ShotId; 3]) {
     step("seeding: pictures with their sound, and the Cue at its first Shot");
     let (project, cue) = (film.project, narration.cue);
     let seed = Command::SeedTimeline {
@@ -683,7 +691,7 @@ fn seeded(film: &mut Film<'_>, narration: &Narration, shots: [ShotId; 2]) {
     assert_eq!(unplaced_cues, []);
     let whole = Rational::whole;
     let stretch = |clip: &Clip| [clip.start, clip.in_point, clip.out_point];
-    let pictures = [[0, 0, 4], [4, 0, 1]].map(|times| times.map(whole));
+    let pictures = [[0, 0, 1], [1, 0, 4], [5, 0, 1]].map(|times| times.map(whole));
     for (at, shot) in shots.into_iter().enumerate() {
         let (_, picture) = clip_of(film, placed[at]);
         let (_, sound) = clip_of(film, sounds[at]);
@@ -699,7 +707,8 @@ fn seeded(film: &mut Film<'_>, narration: &Narration, shots: [ShotId; 2]) {
     };
     let (_, clip) = clip_of(film, narrated);
     assert_eq!(clip.source, ClipSource::following(cue));
-    assert_eq!(stretch(&clip), [0, 0, 5].map(whole));
+    // The first Shot of the Scene isn't one of its own.
+    assert_eq!(stretch(&clip), [1, 0, 5].map(whole));
 
     let fit = |film: &mut Film<'_>| match film.send(Command::CueFit { project, cue }) {
         Reply::CueFit { fit } => fit,
@@ -707,7 +716,7 @@ fn seeded(film: &mut Film<'_>, narration: &Narration, shots: [ShotId; 2]) {
     };
     let known = |late_by, unheard| CueFit::Known {
         clip: narrated,
-        shot_clip: placed[1],
+        shot_clip: placed[2],
         late_by: whole(late_by),
         unheard: whole(unheard),
     };
@@ -716,12 +725,12 @@ fn seeded(film: &mut Film<'_>, narration: &Narration, shots: [ShotId; 2]) {
     step("a picture moves with its sound, and the narration doesn't");
     film.in_one_step(Command::MoveClip {
         project,
-        clip: placed[1],
+        clip: placed[2],
         track: None,
-        start: whole(5),
+        start: whole(6),
     });
-    for clip in [placed[1], sounds[1]] {
-        assert_eq!(clip_of(film, clip).1.start, whole(5));
+    for clip in [placed[2], sounds[2]] {
+        assert_eq!(clip_of(film, clip).1.start, whole(6));
     }
     assert_eq!(fit(film), known(-1, 0));
 
@@ -730,7 +739,6 @@ fn seeded(film: &mut Film<'_>, narration: &Narration, shots: [ShotId; 2]) {
     select(film, cue.into(), narration.longer);
     assert_eq!(fit(film), known(-1, 2));
     assert_eq!(film.snapshot().project.timeline, timeline);
-    assert_ne!(narration.fitting, narration.longer);
 }
 
 fn exported(film: &mut Film<'_>, bundle: &Path, files: &Path) {
@@ -741,10 +749,10 @@ fn exported(film: &mut Film<'_>, bundle: &Path, files: &Path) {
         panic!("it has sound");
     };
     assert_eq!((spec.codec.as_str(), spec.channels), ("opus", 2));
-    assert_eq!(spec.duration, Rational::whole(6));
+    assert_eq!(spec.duration, Rational::whole(7));
 
     let written = read(&file, SoundLayout::Stereo);
-    let expected = mixed(&film.snapshot().project, bundle, 6);
+    let expected = mixed(&film.snapshot().project, bundle, 7);
     assert_eq!(written.len(), expected.len());
     let power = |samples: &mut dyn Iterator<Item = f32>| samples.map(|s| s * s).sum::<f32>();
     let noise = power(&mut written.iter().zip(&expected).map(|(a, b)| a - b));
@@ -812,23 +820,12 @@ fn offline(film: &mut Film<'_>, server: &Loopback, dialogue: &Dialogue, narratio
     step("offline: speech compiles with the Model here, and the lips don't");
     film.turn_to(dialogue.shot);
     film.studio.watch_engine();
-    film.send(Command::DownloadModel {
-        endpoint: id(fixtures::SPEECH),
-        accept_licences: false,
-    });
-    loop {
-        if let EngineEvent::ModelUpdated { status } = film.studio.next_engine_event()
-            && status.manifest.endpoint == id(fixtures::SPEECH)
-            && status.state == ModelState::Downloaded
-        {
-            break;
-        }
-    }
+    download(film, &id(fixtures::SPEECH));
     let asked = server.requests().len();
     let reach = Reach::Offline;
     set_policy(film, RoutingPolicy { reach, ..economy() });
     for line in dialogue.lines {
-        unpin(film, line);
+        film.unpin(line);
     }
 
     let errors = compile(film).expect_err("no lips are moved here");
@@ -843,7 +840,7 @@ fn offline(film: &mut Film<'_>, server: &Loopback, dialogue: &Dialogue, narratio
         "{rejected:?}"
     );
     film.owner = narration.cue.into();
-    unpin(film, narration.speech);
+    film.unpin(narration.speech);
     // No Model here tells them.
     film.set_param(narration.speech, WORDS_PARAM, None);
     let node = compiled(film, narration.speech);

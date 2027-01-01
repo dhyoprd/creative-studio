@@ -58,12 +58,17 @@ pub fn vendors() -> Loopback {
 }
 
 /// `recording`, with [`ACCOUNT`] where an answer names the user's account.
-pub fn with_account(mut recording: Recording) -> Recording {
+pub fn with_account(recording: Recording) -> Recording {
+    of_account(recording, ACCOUNT)
+}
+
+/// `recording`, with `account` where an answer names the user's.
+pub fn of_account(mut recording: Recording, account: &str) -> Recording {
     for exchange in &mut recording.exchanges {
         if let Some(Body::Json(answer)) = &mut exchange.response.body {
             for id in ["user_id", "workspace_id"] {
                 if let Some(id) = answer.get_mut(id) {
-                    *id = ACCOUNT.into();
+                    *id = account.into();
                 }
             }
         }
