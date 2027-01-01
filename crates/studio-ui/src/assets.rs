@@ -9,7 +9,7 @@
 use egui::{Align, Layout, RichText, Sense, Ui, UiBuilder, vec2};
 use studio_core::{
     Asset, AssetId, BoundingBox, DriftSource, MediaKind, MediaSpec, NodeTypeDescriptor, NodeTypeId,
-    Project, Rational, SplatSpec, VideoSound,
+    Project, Rational, SimpleShape, SplatSpec, VideoSound,
 };
 
 use crate::Panel;
@@ -22,6 +22,8 @@ use crate::rows::{self, action};
 pub(crate) struct Outcome {
     /// The user asked to pick files to import.
     pub(crate) import: bool,
+    /// The shape to add.
+    pub(crate) shape: Option<SimpleShape>,
     /// The Asset to play.
     pub(crate) play: Option<AssetId>,
     /// What the user wants after looking at the scores.
@@ -40,6 +42,15 @@ pub(crate) fn show(ui: &mut Ui, project: &Project, scores: &mut Scores) -> Outco
             out.import = true;
         }
         ui.weak("or drop files on the window");
+        ui.menu_button("Add a shape", |ui| {
+            for shape in SimpleShape::ALL {
+                if ui.button(shape.to_string()).clicked() {
+                    out.shape = Some(shape);
+                }
+            }
+        })
+        .response
+        .on_hover_text("To block out a place with, before there is anything to put there");
     });
     ui.separator();
     if project.assets.is_empty() {

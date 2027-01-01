@@ -79,6 +79,7 @@ mod samples;
 mod secrets;
 mod seed;
 mod services;
+mod simple_shape;
 mod sound_fill;
 mod sound_io;
 mod sounds;
@@ -200,6 +201,7 @@ pub use secrets::{
     ProviderKey, ProviderStatus, SecretError, SecretStore,
 };
 pub use services::Services;
+pub use simple_shape::SimpleShape;
 pub use speech::{
     DagVoice, DagVoiceReference, FittedVoice, ReferenceLengths, SpeechLimits, SpeechWish,
     ToldVoice, VoiceChoice, VoiceGap, VoiceRecording, VoiceSet, VoiceWish, offered_language,

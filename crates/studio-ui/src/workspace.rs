@@ -14,7 +14,7 @@ use studio_core::api::{Command, EngineEvent, Event, Reply, Request};
 use studio_core::{
     Capability, ClipId, DriftSource, EndpointId, Engine, Error, FrameStreamId, ModelState, NodeId,
     NodeTypeDescriptor, Owner, PlaybackSource, Project, ProjectId, Rational, Revision,
-    RoutingPolicy, RunAcceptance, ShotId, Timestamp,
+    RoutingPolicy, RunAcceptance, ShotId, SimpleShape, Timestamp,
 };
 use studio_render::TextureRegistry;
 
@@ -187,6 +187,7 @@ enum Intent {
     ImportFromDialog,
     /// Import these media files.
     Import(Vec<PathBuf>),
+    AddShape(SimpleShape),
     Edit(Edit),
     /// A change of the Cues.
     Cues(cues::Edit),
@@ -814,7 +815,8 @@ impl Workspace {
                 already: true,
                 ..
             }) => {
-                if let Command::KeepAsAsset { project, .. } = request.command
+                if let Command::KeepAsAsset { project, .. }
+                | Command::AddSimpleShape { project, .. } = request.command
                     && let Some(open) = open_as(&mut self.open, project)
                     && let Some(known) = open.projection.project()
                     && let Ok(known) = known.asset(asset)
@@ -1102,6 +1104,9 @@ impl Workspace {
                 self.import(files);
             }
             Intent::Import(files) => self.import(files),
+            Intent::AddShape(shape) => {
+                self.edit(|project| Command::AddSimpleShape { project, shape });
+            }
             Intent::Edit(edit) => self.edit(|project| edit.command(project)),
             Intent::Cues(edit) => self.edit(|project| edit.command(project)),
             Intent::Characters(edits) => {
@@ -1812,6 +1817,7 @@ fn action_name(command: &Command) -> &'static str {
         Command::DismissJob { .. } => "Dismissing the Job",
         Command::ListJobs { .. } => "Listing the Jobs",
         Command::ImportMedia { .. } => "Importing the media",
+        Command::AddSimpleShape { .. } => "Adding the shape",
         Command::KeepAsAsset { .. } => "Keeping the result as an Asset",
         Command::Undo { .. } => "Undo",
         Command::Redo { .. } => "Redo",
@@ -1930,6 +1936,7 @@ impl Behavior<Panel> for Panels<'_> {
                     if outcome.import {
                         self.intents.push(Intent::ImportFromDialog);
                     }
+                    self.intents.extend(outcome.shape.map(Intent::AddShape));
                 } else {
                     ui.centered_and_justified(|ui| ui.weak("Loading the project…"));
                 }

@@ -11,6 +11,7 @@ use crate::blobs::{BlobHash, BlobStore, StageError, Staged};
 use crate::error::Error;
 use crate::made_with::MadeWith;
 use crate::media::{Correction, MediaError, MediaKind, MediaReader, MediaSpec, ThreeDReader};
+use crate::simple_shape::SimpleShape;
 
 /// An Asset's id within its project. Like Scene and Shot ids, never reused.
 #[derive(
@@ -81,6 +82,7 @@ pub(crate) struct Ingested {
 pub(crate) struct Readers {
     pub(crate) media: Arc<dyn MediaReader>,
     pub(crate) three_d: Arc<dyn ThreeDReader>,
+    pub(crate) simple_shapes: fn(SimpleShape) -> &'static [u8],
 }
 
 /// [`ingest`] of a file that may hold 3D media too. What lies in several files

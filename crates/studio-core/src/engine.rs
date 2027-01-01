@@ -590,6 +590,9 @@ impl Engine {
             Command::ImportMedia { project, path } => {
                 self.to_writer(project, expect, ProjectOp::ImportMedia(path))
             }
+            Command::AddSimpleShape { project, shape } => {
+                self.to_writer(project, expect, ProjectOp::AddSimpleShape(shape))
+            }
             Command::KeepAsAsset {
                 project,
                 owner,

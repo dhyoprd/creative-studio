@@ -33,6 +33,7 @@ use crate::providers::{Capability, ProviderRegistry};
 use crate::routing::weights_for;
 use crate::routing::{Circumstances, RoutingPolicy};
 use crate::run::{NewTake, Surroundings};
+use crate::simple_shape::{self, SimpleShape};
 use crate::storyboard::{Shot, ShotId};
 use crate::take::TakeId;
 use crate::voice::{ProviderVoice, VoiceId};
@@ -44,6 +45,8 @@ pub(crate) enum ProjectOp {
     /// The copy runs on the writer, so the project's other requests wait
     /// for it.
     ImportMedia(PathBuf),
+    /// Takes the shape out of the app, then applies [`Change::AddSimpleShape`].
+    AddSimpleShape(SimpleShape),
     Undo,
     Redo,
     Snapshot,
@@ -808,6 +811,10 @@ impl Writer {
                 let ingested = asset::ingest_any(self.bundle.blobs(), &self.readers, &path)?;
                 self.change(Change::ImportMedia(ingested))
             }
+            ProjectOp::AddSimpleShape(shape) => {
+                let shape = simple_shape::ingest(self.bundle.blobs(), &self.readers, shape)?;
+                self.change(Change::AddSimpleShape(shape))
+            }
             ProjectOp::Undo => self.step(Direction::Undo),
             ProjectOp::Redo => self.step(Direction::Redo),
             ProjectOp::ListExports => Ok(Reply::Exports {
@@ -1128,6 +1135,7 @@ mod tests {
             Readers {
                 media: Arc::new(NoMedia),
                 three_d: Arc::new(NoMedia),
+                simple_shapes: |_| &[],
             },
         )
         .unwrap()

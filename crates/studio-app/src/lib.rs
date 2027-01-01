@@ -110,6 +110,7 @@ pub fn build_services_to_play(
         providers: Arc::new(ProviderRegistry::new(providers).with_keyed(keyed)),
         media_reader,
         three_d_reader: Arc::new(studio_3d::Reader),
+        simple_shapes: studio_3d::simple_shape,
         media_writer,
         session_host,
         previews,
