@@ -158,6 +158,34 @@
       "pattern": "^[0-9a-f]{64}$",
       "type": "string"
     },
+    "BoundingBox": {
+      "description": "A box along the axes, in metres, in which the whole of some 3D media lies.\nIt is as the file has it, before any correction.",
+      "properties": {
+        "from": {
+          "description": "The corner with the least x, y and z.",
+          "items": {
+            "$ref": "#/$defs/Millionths"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "to": {
+          "description": "The one with the most.",
+          "items": {
+            "$ref": "#/$defs/Millionths"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
     "CacheKey": {
       "$ref": "#/$defs/BlobHash",
       "description": "A Node output's content address (ADR-0006): a BLAKE3 hash over the\nNode's type and version, params, seed, routed Endpoint and its model\nhash, and the keys of the outputs that feed it. Equal keys mean equal\ninputs, so an output already made under a key can be reused."
@@ -8838,13 +8866,13 @@
           "description": "Whether the file moves or bends them. That is ignored.",
           "type": "boolean"
         },
+        "bounds": {
+          "$ref": "#/$defs/BoundingBox"
+        },
         "materials": {
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
-        },
-        "space": {
-          "$ref": "#/$defs/Space"
         },
         "triangles": {
           "description": "How many are drawn: what the file places twice counts twice.",
@@ -8856,7 +8884,7 @@
       "required": [
         "triangles",
         "materials",
-        "space"
+        "bounds"
       ],
       "type": "object"
     },
@@ -17034,34 +17062,6 @@
       ],
       "type": "object"
     },
-    "Space": {
-      "description": "A box along the axes, in metres, in which the whole of some 3D media lies.\nIt is as the file has it, before any correction.",
-      "properties": {
-        "from": {
-          "description": "The corner with the least x, y and z.",
-          "items": {
-            "$ref": "#/$defs/Millionths"
-          },
-          "maxItems": 3,
-          "minItems": 3,
-          "type": "array"
-        },
-        "to": {
-          "description": "The one with the most.",
-          "items": {
-            "$ref": "#/$defs/Millionths"
-          },
-          "maxItems": 3,
-          "minItems": 3,
-          "type": "array"
-        }
-      },
-      "required": [
-        "from",
-        "to"
-      ],
-      "type": "object"
-    },
     "SpeechLimits": {
       "description": "What an Endpoint that speaks takes, and how much text any takes. The default\nis no Voice at all.",
       "properties": {
@@ -17134,6 +17134,10 @@
     "SplatSpec": {
       "description": "A cloud of Gaussians.",
       "properties": {
+        "bounds": {
+          "$ref": "#/$defs/BoundingBox",
+          "description": "Where the Gaussians' middles are."
+        },
         "degree": {
           "description": "The degree of the spherical harmonics that say how its colour changes\nwith the direction it is seen from, from 0 for not at all to 3.",
           "format": "uint8",
@@ -17145,16 +17149,12 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
-        },
-        "space": {
-          "$ref": "#/$defs/Space",
-          "description": "Where the Gaussians' middles are."
         }
       },
       "required": [
         "gaussians",
         "degree",
-        "space"
+        "bounds"
       ],
       "type": "object"
     },

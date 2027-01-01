@@ -87,8 +87,7 @@ impl<'a> SeenAndHeard<'a> {
         .map(Some)
     }
 
-    fn of_asset(project: &'a Project, asset: AssetId) -> Result<SeenAndHeard<'a>, Error> {
-        let id = asset;
+    fn of_asset(project: &'a Project, id: AssetId) -> Result<SeenAndHeard<'a>, Error> {
         let asset = project.asset(id)?;
         if asset.kind().is_three_d() {
             return Err(Error::AssetIsThreeD { asset: id });

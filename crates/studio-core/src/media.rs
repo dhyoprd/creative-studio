@@ -66,15 +66,6 @@ impl MediaSpec {
         }
     }
 
-    /// The box that 3D media fills. `None` for any other.
-    pub fn space(&self) -> Option<&Space> {
-        match self {
-            MediaSpec::Mesh(mesh) => Some(&mesh.space),
-            MediaSpec::Splat(splat) => Some(&splat.space),
-            MediaSpec::Video(_) | MediaSpec::Image(_) | MediaSpec::Audio(_) => None,
-        }
-    }
-
     /// The sound it is known to have: its own if it is audio, or a video's.
     pub fn sound(&self) -> Option<&AudioSpec> {
         match self {
@@ -190,7 +181,7 @@ pub struct AudioSpec {
 /// A box along the axes, in metres, in which the whole of some 3D media lies.
 /// It is as the file has it, before any correction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-pub struct Space {
+pub struct BoundingBox {
     /// The corner with the least x, y and z.
     pub from: [Millionths; 3],
     /// The one with the most.
@@ -203,7 +194,7 @@ pub struct MeshSpec {
     /// How many are drawn: what the file places twice counts twice.
     pub triangles: u64,
     pub materials: u32,
-    pub space: Space,
+    pub bounds: BoundingBox,
     /// Whether the file moves or bends them. That is ignored.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub animated: bool,
@@ -217,7 +208,7 @@ pub struct SplatSpec {
     /// with the direction it is seen from, from 0 for not at all to 3.
     pub degree: u8,
     /// Where the Gaussians' middles are.
-    pub space: Space,
+    pub bounds: BoundingBox,
 }
 
 /// The pixel layout a consumer asks a reader for (ADR-0015: the consumer
@@ -711,10 +702,10 @@ pub trait MediaSink: Send {
 mod tests {
     use super::*;
 
-    /// Bundles store an Asset's spec as this JSON, so a project made before
-    /// audio joined must still read, and write back the same.
+    /// Bundles store an Asset's spec as this JSON, so what an older project
+    /// has must still read, and write back the same.
     #[test]
-    fn specs_stored_before_audio_joined_read_unchanged() {
+    fn stored_specs_read_unchanged() {
         for (stored, kind) in [
             (
                 r#"{"kind":"video","codec":"vp9","width":128,"height":96,"frame_rate":{"num":24,"den":1},"duration":{"num":1,"den":1},"frames":24}"#,
@@ -723,6 +714,14 @@ mod tests {
             (
                 r#"{"kind":"image","width":64,"height":48,"codec":"png"}"#,
                 MediaKind::Image,
+            ),
+            (
+                r#"{"kind":"mesh","triangles":12,"materials":1,"bounds":{"from":[-500000,0,-500000],"to":[500000,1000000,500000]},"animated":true}"#,
+                MediaKind::Mesh,
+            ),
+            (
+                r#"{"kind":"splat","gaussians":1000,"degree":3,"bounds":{"from":[0,0,0],"to":[1,1,1]}}"#,
+                MediaKind::Splat,
             ),
         ] {
             let spec: MediaSpec = serde_json::from_str(stored).unwrap();

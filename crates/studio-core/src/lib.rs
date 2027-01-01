@@ -160,10 +160,10 @@ pub use ledger::{JobRecord, JobRecordId, JobState, Spend, Timestamp};
 pub use machine::{ComputeDevice, DeviceNeed, DeviceTier, Machine, UnavailableTier};
 pub use made_with::MadeWith;
 pub use media::{
-    AudioSpec, ColorMeta, ColorRange, Frame, FrameRequest, FrameStream, ImageSpec, MediaError,
-    MediaKind, MediaReader, MediaSink, MediaSpec, MediaWriter, MeshSpec, PixelFormat,
-    PlaybackStream, SampleDepth, SampleSink, SampleStream, SoundFormat, SoundLayout, Space,
-    SplatSpec, VideoCodec, VideoEncoding, VideoSound, VideoSpec, YuvMatrix,
+    AudioSpec, BoundingBox, ColorMeta, ColorRange, Frame, FrameRequest, FrameStream, ImageSpec,
+    MediaError, MediaKind, MediaReader, MediaSink, MediaSpec, MediaWriter, MeshSpec, PixelFormat,
+    PlaybackStream, SampleDepth, SampleSink, SampleStream, SoundFormat, SoundLayout, SplatSpec,
+    VideoCodec, VideoEncoding, VideoSound, VideoSpec, YuvMatrix,
 };
 pub use mixing::{ClipSound, ClipSoundChange, Gain, Pan, TrackSound};
 pub use model::{EditRate, Format, Project, ProjectId, Resolution, Revision};

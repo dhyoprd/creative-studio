@@ -62,4 +62,5 @@ fn m5_messages_read_and_are_written_as_they_were() {
     read_and_written_alike::<Request>(M5, "requests", nothing);
     read_and_written_alike::<Event>(M5, "events", nothing);
     read_and_written_alike::<Reply>(M5, "replies", nothing);
+    read_and_written_alike::<Error>(M5, "errors", nothing);
 }

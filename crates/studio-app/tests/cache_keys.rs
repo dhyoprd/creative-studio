@@ -17,10 +17,10 @@ use common::spoken::{half_seconds, recording};
 use studio_core::api::{Command, Reply};
 use studio_core::{
     CameraFit, CameraForm, CameraMove, Capability, CharacterLimits, CharacterReference,
-    Circumstances, ControlKind, ControlLimits, Crop, Date, EndpointDescriptor, Machine, Millionths,
-    MoveDirection, NodeId, NodeRegistry, ParamValue, PortDecl, PortType, ProjectId, Rational,
-    Resolution, ResolutionChoice, Share, ShotId, Strength, StrengthRange, VoiceChoice,
-    VoiceReference, compile,
+    Circumstances, ControlKind, ControlLimits, Crop, Date, DrivingAudio, EndpointDescriptor,
+    Machine, Millionths, MoveDirection, NodeId, NodeRegistry, ParamValue, PortDecl, PortType,
+    ProjectId, ProviderId, ProviderVoice, Rational, Resolution, ResolutionChoice, Share, ShotId,
+    Strength, StrengthRange, VoiceChoice, VoiceReference, VoiceSet, compile,
 };
 
 /// An Endpoint for every Capability of M1 to M3, each with the id and the
@@ -237,6 +237,28 @@ fn endpoints_of_m4() -> Vec<EndpointDescriptor> {
     every.collect()
 }
 
+/// Adds a Node, and then sets its params one by one.
+fn add_with(
+    root: &TestRoot,
+    project: ProjectId,
+    shot: ShotId,
+    node_type: &str,
+    params: Vec<(&str, ParamValue)>,
+) -> NodeId {
+    let node = root.add_node(project, shot, node_type, []);
+    for (name, value) in params {
+        root.send(Command::SetParam {
+            project,
+            owner: shot.into(),
+            node,
+            name: name.to_owned(),
+            value: Some(value),
+        })
+        .unwrap();
+    }
+    node
+}
+
 /// A project whose one Shot has a camera that moves and zooms, and Nodes that
 /// use all that M4 added, and the names they have here.
 fn graph_of_m4(root: &TestRoot) -> (ProjectId, ShotId, Vec<(&'static str, NodeId)>) {
@@ -285,20 +307,7 @@ fn graph_of_m4(root: &TestRoot) -> (ProjectId, ShotId, Vec<(&'static str, NodeId
     let mara = || ("characters", ParamValue::Characters(vec![character]));
     let half = ParamValue::Strength(Strength::Share(Share::new(0.5).unwrap()));
     let exact = ("camera_fit", ParamValue::CameraFit(CameraFit::Exact));
-    let add = |node_type, params: Vec<(&str, ParamValue)>| {
-        let node = root.add_node(project, shot, node_type, []);
-        for (name, value) in params {
-            root.send(Command::SetParam {
-                project,
-                owner: shot.into(),
-                node,
-                name: name.to_owned(),
-                value: Some(value),
-            })
-            .unwrap();
-        }
-        node
-    };
+    let add = |node_type, params| add_with(root, project, shot, node_type, params);
     let text = ParamValue::Text("Mara climbs the stairs".to_owned());
     let prompt = add("prompt", vec![("text", text)]);
     let source = add("asset_source", vec![("asset", ParamValue::Asset(asset))]);
@@ -390,10 +399,16 @@ fn endpoints_of_m5() -> Vec<EndpointDescriptor> {
         let mut endpoint =
             EndpointDescriptor::new(&format!("golden/{id}"), "golden", id, "1", &[capability]);
         endpoint.limits.speech.references = 2;
+        endpoint.limits.speech.own_voices = Some(VoiceSet { name: None });
         endpoint
     });
     let mut all = endpoints_of_m4();
     all.extend(added);
+    for endpoint in &mut all {
+        if endpoint.capabilities.contains(&Capability::TextToVideo) {
+            endpoint.limits.driving_audio = DrivingAudio::Optional;
+        }
+    }
     all
 }
 
@@ -420,13 +435,28 @@ fn graph_of_m5(root: &TestRoot) -> (ProjectId, ShotId, Vec<(&'static str, NodeId
         }],
     })
     .unwrap();
-    let created = root.send(Command::CreateVoice {
-        project,
-        name: "Mara".to_owned(),
-    });
-    let Ok(Reply::VoiceCreated { voice, .. }) = created else {
-        panic!("expected VoiceCreated, got {created:?}");
+    let create_voice = |name: &str| {
+        let created = root.send(Command::CreateVoice {
+            project,
+            name: name.to_owned(),
+        });
+        let Ok(Reply::VoiceCreated { voice, .. }) = created else {
+            panic!("expected VoiceCreated, got {created:?}");
+        };
+        voice
     };
+    let voice = create_voice("Mara");
+    let bound = create_voice("Ilse");
+    root.send(Command::AddVoiceBinding {
+        project,
+        voice: bound,
+        of: ProviderVoice {
+            provider: ProviderId("golden".to_owned()),
+            set: None,
+            voice_id: "calm".to_owned(),
+        },
+    })
+    .unwrap();
     root.send(Command::SetVoiceReferences {
         project,
         voice,
@@ -437,40 +467,33 @@ fn graph_of_m5(root: &TestRoot) -> (ProjectId, ShotId, Vec<(&'static str, NodeId
     })
     .unwrap();
 
-    let add = |node_type, params: &[(&str, ParamValue)]| {
-        let node = root.add_node(project, shot, node_type, []);
-        for (name, value) in params {
-            root.send(Command::SetParam {
-                project,
-                owner: shot.into(),
-                node,
-                name: (*name).to_owned(),
-                value: Some(value.clone()),
-            })
-            .unwrap();
-        }
-        node
-    };
+    let add = |node_type, params| add_with(root, project, shot, node_type, params);
     let text = ParamValue::Text("The light is out".to_owned());
-    let prompt = add("prompt", &[("text", text)]);
-    let picture = add("asset_source", &[("asset", ParamValue::Asset(still))]);
-    let set = add("set_source", &[]);
+    let prompt = add("prompt", vec![("text", text)]);
+    let picture = add("asset_source", vec![("asset", ParamValue::Asset(still))]);
+    let set = add("set_source", vec![]);
     let voice = ParamValue::Voice(Some(VoiceChoice::Voice(voice)));
-    let speech = add("text_to_speech", &[("voice", voice)]);
-    let alignment = add("alignment", &[]);
-    let gain = add("gain", &[]);
-    let fade = add("fade", &[]);
-    let trim = add("trim_pad_offset", &[]);
-    let loudness = add("loudness_normalize", &[]);
-    let silence = add("silence_trim", &[]);
-    let music = add("text_to_music", &[]);
-    let mix = add("mix", &[]);
-    let directed = add("text_to_video", &[]);
-    let foley = add("video_to_audio", &[]);
-    let lips = add("lip_sync", &[]);
-    let talking = add("talking_video", &[]);
+    let speech = add("text_to_speech", vec![("voice", voice)]);
+    let bound = ParamValue::Voice(Some(VoiceChoice::Voice(bound)));
+    let bound_speech = add("text_to_speech", vec![("voice", bound)]);
+    let driven = add("text_to_video", vec![]);
+    let alignment = add("alignment", vec![]);
+    let gain = add("gain", vec![]);
+    let fade = add("fade", vec![]);
+    let trim = add("trim_pad_offset", vec![]);
+    let loudness = add("loudness_normalize", vec![]);
+    let silence = add("silence_trim", vec![]);
+    let music = add("text_to_music", vec![]);
+    let mix = add("mix", vec![]);
+    let directed = add("text_to_video", vec![]);
+    let foley = add("video_to_audio", vec![]);
+    let lips = add("lip_sync", vec![]);
+    let talking = add("talking_video", vec![]);
     for (from, to) in [
         ((prompt, "text"), (speech, "text")),
+        ((prompt, "text"), (bound_speech, "text")),
+        ((prompt, "text"), (driven, "prompt")),
+        ((bound_speech, "audio"), (driven, "audio")),
         ((speech, "audio"), (alignment, "audio")),
         ((prompt, "text"), (alignment, "text")),
         ((speech, "audio"), (gain, "audio")),
@@ -494,6 +517,8 @@ fn graph_of_m5(root: &TestRoot) -> (ProjectId, ShotId, Vec<(&'static str, NodeId
     let nodes = vec![
         ("set source", set),
         ("speech by a recording", speech),
+        ("speech by a Provider's voice", bound_speech),
+        ("text to video led by a sound", driven),
         ("alignment", alignment),
         ("gain", gain),
         ("fade", fade),
@@ -510,7 +535,7 @@ fn graph_of_m5(root: &TestRoot) -> (ProjectId, ShotId, Vec<(&'static str, NodeId
     (project, shot, nodes)
 }
 
-const GOLDEN_OF_M5: [(&str, &str); 14] = [
+const GOLDEN_OF_M5: [(&str, &str); 16] = [
     (
         "set source",
         "096a5ea2cf0b963af116067a6e3a959ebf706469d0b0eafa6ca3c7b77a1a0f54",
@@ -518,6 +543,14 @@ const GOLDEN_OF_M5: [(&str, &str); 14] = [
     (
         "speech by a recording",
         "6a44c8bb4ef5a15e5c14779e000d44601469bd57fb3e2f5d324930833237aa55",
+    ),
+    (
+        "speech by a Provider's voice",
+        "c098856a7d61182c44d642c27ff4437d4a4576a899f2f3d7e3257507767a8fe1",
+    ),
+    (
+        "text to video led by a sound",
+        "6d921cbc0ad3364a2ee575762a9f5a579eee641707c9d8d74b68ef5f4a0ba724",
     ),
     (
         "alignment",

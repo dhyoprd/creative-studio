@@ -198,6 +198,9 @@ impl Waveforms {
         blobs: &BlobStore,
         stretch: Stretch,
     ) -> Result<Option<Waveform>, Error> {
+        if asset.kind().is_three_d() {
+            return Err(Error::AssetIsThreeD { asset: asset.id });
+        }
         if let Some(missing) = known_missing(&asset.spec) {
             return Err(missing.into_error(asset.id));
         }

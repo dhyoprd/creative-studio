@@ -11,7 +11,7 @@ use crate::asset::{Asset, AssetId};
 use crate::cue::CueId;
 use crate::error::Error;
 use crate::graph::NodeId;
-use crate::media::MediaSpec;
+use crate::media::{MediaKind, MediaSpec};
 use crate::mixing::{ClipSound, TrackSound};
 use crate::model::{EditRate, Project};
 use crate::owner::Owner;
@@ -574,7 +574,7 @@ impl Project {
     fn output_sound(&self, take: &Take, node: NodeId) -> Option<&Asset> {
         let output = take.outputs.iter().find(|output| output.node == node)?;
         let made = self.assets.iter().find(|asset| asset.id == output.asset)?;
-        (!made.kind().has_picture()).then_some(made)
+        (made.kind() == MediaKind::Audio).then_some(made)
     }
 
     /// The media that the Output Nodes of `take` made, in their order.
@@ -725,7 +725,9 @@ pub(crate) mod tests {
     use crate::compile::CacheKey;
     use crate::cue::Cue;
     use crate::graph::NodeId;
-    use crate::media::{AudioSpec, ImageSpec, MeshSpec, SoundLayout, Space, VideoSound, VideoSpec};
+    use crate::media::{
+        AudioSpec, BoundingBox, ImageSpec, MeshSpec, SoundLayout, VideoSound, VideoSpec,
+    };
     use crate::model::{Format, Revision};
     use crate::playback::{PlaybackSource, SeenAndHeard};
     use crate::storyboard::Shot;
@@ -947,7 +949,7 @@ pub(crate) mod tests {
             MediaSpec::Mesh(MeshSpec {
                 triangles: 12,
                 materials: 1,
-                space: Space {
+                bounds: BoundingBox {
                     from: [Millionths::ZERO; 3],
                     to: [Millionths::ONE; 3],
                 },

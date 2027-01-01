@@ -8,8 +8,8 @@
 
 use egui::{Align, Layout, RichText, Sense, Ui, UiBuilder, vec2};
 use studio_core::{
-    Asset, AssetId, DriftSource, MediaKind, MediaSpec, NodeTypeDescriptor, NodeTypeId, Project,
-    Rational, Space, VideoSound,
+    Asset, AssetId, BoundingBox, DriftSource, MediaKind, MediaSpec, NodeTypeDescriptor, NodeTypeId,
+    Project, Rational, VideoSound,
 };
 
 use crate::Panel;
@@ -96,7 +96,9 @@ fn row(ui: &mut Ui, asset: &Asset, buttons: impl FnOnce(&mut Ui)) {
     response.on_hover_text(match asset.kind() {
         MediaKind::Video | MediaKind::Image => "Drag into the Node Graph or onto a Track",
         MediaKind::Audio => "Drag into the Node Graph or onto an audio Track",
-        MediaKind::Mesh | MediaKind::Splat => "3D media is seen in a Set",
+        MediaKind::Mesh | MediaKind::Splat => {
+            "Drag into the Node Graph. It is seen in a Set, and not on the Timeline"
+        }
     });
 }
 
@@ -139,16 +141,17 @@ fn what(ui: &mut Ui, asset: &Asset) {
         MediaSpec::Mesh(mesh) => {
             ui.label(count_text(mesh.triangles, "triangle"));
             ui.label(count_text(mesh.materials.into(), "material"));
-            ui.label(space_text(&mesh.space));
+            ui.label(size_text_3d(&mesh.bounds));
             if mesh.animated {
                 ui.weak("Doesn't move here")
-                    .on_hover_text("The file has an animation, which is ignored");
+                    .on_hover_text("Its animation is ignored");
             }
         }
         MediaSpec::Splat(splat) => {
             ui.label(count_text(splat.gaussians, "Gaussian"));
-            ui.label(format!("degree {}", splat.degree));
-            ui.label(space_text(&splat.space));
+            ui.label(format!("degree {}", splat.degree))
+                .on_hover_text("How finely its colour changes with the side it is seen from");
+            ui.label(size_text_3d(&splat.bounds));
         }
     }
 }
@@ -193,8 +196,8 @@ fn count_text(count: u64, what: &str) -> String {
 }
 
 /// How wide, high and deep `space` is, in metres.
-fn space_text(space: &Space) -> String {
-    let side = |axis: usize| space.to[axis].value() - space.from[axis].value();
+fn size_text_3d(bounds: &BoundingBox) -> String {
+    let side = |axis: usize| bounds.to[axis].value() - bounds.from[axis].value();
     format!("{:.2} × {:.2} × {:.2} m", side(0), side(1), side(2))
 }
 
@@ -270,11 +273,11 @@ mod tests {
         assert_eq!(count_text(1, "material"), "1 material");
         assert_eq!(count_text(999, "triangle"), "999 triangles");
         assert_eq!(count_text(1_234_567, "triangle"), "1,234,567 triangles");
-        let space = Space {
+        let bounds = BoundingBox {
             from: [Millionths::ZERO; 3],
             to: [0.45, 0.9, 1.0].map(|metres| Millionths::new(metres).unwrap()),
         };
-        assert_eq!(space_text(&space), "0.45 × 0.90 × 1.00 m");
+        assert_eq!(size_text_3d(&bounds), "0.45 × 0.90 × 1.00 m");
     }
 
     #[test]

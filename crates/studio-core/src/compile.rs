@@ -324,7 +324,7 @@ impl DagNode {
     }
 
     /// The key over everything that determines this Node's outputs, given
-    /// its type and the keys of the Nodes feeding it. What the type gained
+    /// its type and the keys of the outputs feeding it. What the type gained
     /// since it was first Run counts only where the Node makes use of it: an
     /// optional input once it is connected, and an added param once it isn't
     /// at its default.
@@ -1220,7 +1220,7 @@ impl Keys {
     ///
     /// The camera of a Set is keyed without the rest of the Set, so that what
     /// was made by the camera alone isn't paid for again once something else
-    /// in the Set changes.
+    /// in the Set changes (ADR-0024).
     fn insert(&mut self, node: &DagNode, node_type: Option<&NodeTypeDescriptor>) {
         self.nodes.insert(node.id, node.key);
         let (Some(set), Some(node_type)) = (&node.set, node_type) else {
@@ -1386,18 +1386,18 @@ impl<'a> Compiler<'a> {
             });
             return None;
         };
-        if node.output && !node_type.outputs.iter().any(|p| p.ty.is_media()) {
-            self.errors
-                .push(CompileError::OutputNodeNotMedia { node: node.id });
-        }
-        let is_deliverable = |port: &PortDecl| {
-            let made = self.output_type(&PortRef::new(node.id, &port.name));
-            made.is_some_and(PortType::is_deliverable)
-        };
-        let puts_out_media = node_type.outputs.iter().any(|p| p.ty.is_media());
-        if node.output && puts_out_media && !node_type.outputs.iter().any(is_deliverable) {
-            self.errors
-                .push(CompileError::OutputNodeIsThreeD { node: node.id });
+        if node.output {
+            let is_deliverable = |port: &PortDecl| {
+                let made = self.output_type(&PortRef::new(node.id, &port.name));
+                made.is_some_and(PortType::is_deliverable)
+            };
+            if !node_type.outputs.iter().any(|p| p.ty.is_media()) {
+                self.errors
+                    .push(CompileError::OutputNodeNotMedia { node: node.id });
+            } else if !node_type.outputs.iter().any(is_deliverable) {
+                self.errors
+                    .push(CompileError::OutputNodeIsThreeD { node: node.id });
+            }
         }
         if self.owner.cue().is_some() {
             let has_picture = |port: &PortDecl| {
@@ -2227,10 +2227,11 @@ fn source_and_sound(
     media: &[(PortType, Extent)],
     text_length: Option<u32>,
 ) -> (Extent, Option<Format>, Option<SoundWish>) {
-    let picture = media.iter().find(|(port, _)| *port != PortType::Audio);
+    let has_picture = |port| !matches!(port, PortType::Audio | PortType::ThreeD);
+    let picture = media.iter().find(|(port, _)| has_picture(*port));
     let fills_up = capability.fills_up_its_sound();
     let timed = media.iter().filter(|(port, _)| match port {
-        PortType::Image => false,
+        PortType::Image | PortType::ThreeD => false,
         // It is as long as the video, whatever its sound is.
         PortType::Audio => !fills_up && !capability.takes_driving_audio(),
         _ => true,
@@ -2537,7 +2538,9 @@ mod tests {
     use crate::exec::{ExecCtx, ExecError, Executor, Values};
     use crate::fitting::{Durations, Limits};
     use crate::graph::Connection;
-    use crate::media::{AudioSpec, ImageSpec, MediaSpec, MeshSpec, Space, SplatSpec, VideoSpec};
+    use crate::media::{
+        AudioSpec, BoundingBox, ImageSpec, MediaSpec, MeshSpec, SplatSpec, VideoSpec,
+    };
     use crate::model::{EditRate, Format, Resolution};
     use crate::money::Usd;
     use crate::node_types::{CostClass, PortDecl};
@@ -2935,8 +2938,7 @@ mod tests {
         );
     }
 
-    /// A generation Node with something in every part of its key, and the
-    /// keys of the Nodes feeding it.
+    /// What is known when no output has a key of its own.
     fn known(nodes: &BTreeMap<NodeId, CacheKey>) -> Keys {
         Keys {
             nodes: nodes.clone(),
@@ -2944,6 +2946,8 @@ mod tests {
         }
     }
 
+    /// A generation Node with something in every part of its key, and the
+    /// keys of the Nodes feeding it.
     fn keyed_node() -> (DagNode, BTreeMap<NodeId, CacheKey>) {
         let input = |port: &str, from, out| DagInput {
             port: port.to_owned(),
@@ -2983,6 +2987,27 @@ mod tests {
             (NodeId(2), CacheKey(BlobHash::of(b"two"))),
         ]);
         (node, upstream)
+    }
+
+    #[test]
+    fn an_output_with_a_key_of_its_own_is_counted_by_that() {
+        let (node, nodes) = keyed_node();
+        let key = |outputs: &[(PortRef, CacheKey)]| {
+            let outputs = outputs.iter().cloned().collect();
+            let nodes = nodes.clone();
+            node.content_key(None, &Keys { nodes, outputs })
+        };
+        let own = CacheKey(BlobHash::of(b"its own"));
+        let plain = key(&[]);
+
+        assert_ne!(key(&[(PortRef::new(NodeId(1), "text"), own)]), plain);
+        let as_its_node = nodes[&NodeId(1)];
+        assert_eq!(
+            key(&[(PortRef::new(NodeId(1), "text"), as_its_node)]),
+            plain
+        );
+        let of_another = PortRef::new(NodeId(1), "other");
+        assert_eq!(key(&[(of_another, own)]), plain);
     }
 
     /// [`registry`] and the type `steered`: Text to video as it is after it
@@ -4462,20 +4487,20 @@ mod tests {
     /// A Take holds no mesh and no splat, and neither is a picture.
     #[test]
     fn three_d_media_is_no_deliverable_and_no_picture() {
-        let space = Space {
+        let bounds = BoundingBox {
             from: [Millionths::ZERO; 3],
             to: [Millionths::ONE; 3],
         };
         let mesh = MediaSpec::Mesh(MeshSpec {
             triangles: 12,
             materials: 1,
-            space,
+            bounds,
             animated: false,
         });
         let splat = MediaSpec::Splat(SplatSpec {
             gaussians: 1,
             degree: 0,
-            space,
+            bounds,
         });
         for spec in [mesh, splat] {
             let mut graph = Graph::default();
