@@ -79,6 +79,11 @@ pub enum WeightFormat {
     /// One file with all of its tensors inside, using only the operators
     /// ONNX Runtime brings.
     Onnx,
+    /// The same, but it keeps tensors in the [`WeightFormat::OnnxData`] file
+    /// beside it, which is called as it is with `_data` at the end.
+    OnnxGraph,
+    /// The tensors of a [`WeightFormat::OnnxGraph`]: plain numbers.
+    OnnxData,
     /// How a Model's prompts become numbers: the JSON file of Hugging Face's
     /// `tokenizers`. It holds no weights, but the Model is not the same
     /// without it, so it is pinned with them.
@@ -91,7 +96,8 @@ impl WeightFormat {
         match self {
             WeightFormat::Safetensors => "safetensors",
             WeightFormat::Gguf => "gguf",
-            WeightFormat::Onnx => "onnx",
+            WeightFormat::Onnx | WeightFormat::OnnxGraph => "onnx",
+            WeightFormat::OnnxData => "onnx_data",
             WeightFormat::Tokenizer => "json",
         }
     }
@@ -103,6 +109,8 @@ impl fmt::Display for WeightFormat {
             WeightFormat::Safetensors => "safetensors",
             WeightFormat::Gguf => "GGUF",
             WeightFormat::Onnx => "ONNX",
+            WeightFormat::OnnxGraph => "ONNX without its tensors",
+            WeightFormat::OnnxData => "ONNX tensors",
             WeightFormat::Tokenizer => "tokenizer JSON",
         })
     }
@@ -165,6 +173,10 @@ pub struct WeightManifest {
     pub endpoint: EndpointId,
     pub model: ModelId,
     pub files: Vec<WeightFile>,
+    /// What else is to be known of this build before it is used, in one
+    /// sentence or a few, such as that it marks nothing it makes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 impl WeightManifest {

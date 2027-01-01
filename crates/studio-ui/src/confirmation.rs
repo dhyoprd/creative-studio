@@ -1048,6 +1048,7 @@ mod tests {
             endpoint: endpoint.clone(),
             model: ModelId("a-model".to_owned()),
             files: vec![build],
+            note: None,
         };
         let needs = [
             above("0.10"),

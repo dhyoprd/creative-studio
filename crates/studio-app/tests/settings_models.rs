@@ -22,9 +22,10 @@ use studio_core::{
     Error, ModelState, ModelStatus, ProjectId, RunAcceptance, RunId, RunNeed, ShotId,
     WeightFailure, WeightStore,
 };
+use studio_ml::local::{CHATTERBOX_TURBO_FP16, CHATTERBOX_TURBO_Q4};
 use studio_ml::loopback::{Fault, Loopback};
 use studio_ml::weights::Disk;
-use studio_ml::weights::fixtures::{DEPTH, OPEN, RESTRICTED};
+use studio_ml::weights::fixtures::{DEPTH, OPEN, RESTRICTED, SPEECH};
 
 /// Long enough for whatever a test does meanwhile.
 const LONG: Duration = Duration::from_secs(60);
@@ -562,6 +563,21 @@ fn the_page_and_a_run_ask_for_the_same_licences() {
     assert!(gap().download, "a Run asks before it downloads it again");
     assert_eq!(gap().licences, [], "but not for the licence again");
     assert_eq!(status(&ui, RESTRICTED).licences_to_accept, []);
+}
+
+/// A build that marks nothing it makes, say, where its publisher leads one to
+/// think that it does.
+#[test]
+fn what_else_is_to_be_known_of_a_model_is_on_its_page() {
+    let ui = models(&host());
+
+    for endpoint in [SPEECH, CHATTERBOX_TURBO_FP16, CHATTERBOX_TURBO_Q4] {
+        let note = status(&ui, endpoint).manifest.note;
+        let note = note.expect("there is something to know");
+        assert!(says(&ui, &note), "{endpoint}: {note}");
+    }
+    let marks = status(&ui, CHATTERBOX_TURBO_Q4).manifest.note.unwrap();
+    assert!(marks.contains("no watermark"), "{marks}");
 }
 
 /// On either page, onwards and back.

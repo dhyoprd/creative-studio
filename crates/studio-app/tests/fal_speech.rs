@@ -117,8 +117,11 @@ fn two_characters_speak_in_one_shot(studio: &mut dyn Studio, bundles: &Path, ser
         let speech = speaks(film, choice, line);
         film.connect((speech, "audio"), (mix, &format!("audio_{}", at + 1)));
         film.set_output(mix);
-        let chosen = compiled(film, speech).endpoint.unwrap().id.0;
-        assert!([SPEECH_ENDPOINT, TURBO_SPEECH_ENDPOINT].contains(&&*chosen));
+        // The same Model on this machine is free, and both of fal's would do.
+        for rejected in compiled(film, speech).rejected {
+            let of_fal = [SPEECH_ENDPOINT, TURBO_SPEECH_ENDPOINT];
+            assert!(!of_fal.contains(&&*rejected.endpoint.0), "{rejected:?}");
+        }
         film.pin(speech, endpoint);
     }
     film.set_only_output(mix);

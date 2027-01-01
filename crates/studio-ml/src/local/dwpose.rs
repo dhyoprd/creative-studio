@@ -19,8 +19,8 @@ use studio_core::{
 };
 
 use super::boxes::{Found, distinct};
-use super::pictures::{Pictures, blend, invalid};
-use super::{NoResult, Task, onnx};
+use super::pictures::{Pictures, blend};
+use super::{NoResult, Task, invalid, onnx};
 use crate::weights::Lease;
 
 /// The longest side of the pictures it reads. A person is shown to the pose

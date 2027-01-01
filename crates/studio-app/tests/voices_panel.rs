@@ -34,6 +34,8 @@ fn open() -> Cast {
     let root = TestRoot::with_config(|config| {
         config.providers.test_provider.sounds = true;
         config.providers.test_provider.cloud = true;
+        // The Model on this machine would do for free.
+        config.models.jobs_download = false;
     });
     let mut ui = UiHarness::restored_in(root, None);
     let (project, bundle, _) = ui.root.create("Pilot", "");

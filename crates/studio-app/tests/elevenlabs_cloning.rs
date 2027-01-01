@@ -307,7 +307,11 @@ fn a_clone_that_was_deleted_at_elevenlabs_has_to_be_made_again() {
     let shot = film.shot;
 
     let port = server.port();
-    let root = root.restart_with(|config| config.providers.loopback_port = Some(port));
+    let root = root.restart_with(|config| {
+        config.providers.loopback_port = Some(port);
+        // The Model on this machine would do without the clone.
+        config.models.jobs_download = false;
+    });
     let mut studio = InProcess::new(&root.engine);
     studio.request(Request::new(set(ELEVENLABS, KEY))).unwrap();
     let path = root.bundles().join("Lighthouse.studio");

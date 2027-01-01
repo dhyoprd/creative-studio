@@ -32,3 +32,8 @@ A headless engine downloads for a Job only when started with `--allow-model-down
 - **The transformer is a reviewed community conversion.** Its publisher has no GGUF files. We pin those of [`leejet/Z-Image-Turbo-GGUF`](https://huggingface.co/leejet/Z-Image-Turbo-GGUF), by the author of stable-diffusion.cpp, with the publisher's files they were made from. The review can be repeated with `crates/studio-ml/reference/z_image_gguf.py`: it compares all names and shapes, quantizes a sample of every tensor from the publisher's numbers with ggml, and found no byte that differs.
 - **The text encoder is its own publisher's file.** Z-Image-Turbo's is Qwen3-4B, by the SHA-256 of all files it uses, and Qwen has GGUF files of that. The Q8_0 build has it in Q8_0, and the Q4_K build in Q4_K_M.
 - **The quantized path is a module of ours** in `studio-ml`, as candle's `z_image` has none. It asks for weights the way candle's own quantized Models do, so that it can go there.
+
+## ONNX files with their tensors beside them, 2027-01-01
+
+- **A graph and its tensors are two files of a manifest.** Chatterbox Turbo's are published so. The store refuses a graph that looks for its tensors anywhere but in the file beside it, which has the same name with `_data` at the end. As the store calls each file by its hash, the graph is told the real name as it is opened. Nothing on the disk changes.
+- **A manifest can have a note**, for what else is to be known of a build before it is used. The Models page shows it, and so does a Run before it downloads the build. Chatterbox Turbo's says that what it makes has no watermark: the publisher's own program adds one, and that part isn't among the files.

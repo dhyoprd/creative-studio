@@ -44,6 +44,7 @@ fn manifest(id: &str, hash: u8, permissive: bool) -> WeightManifest {
             output_rights: OutputRights::Commercial,
             converted_from: None,
         }],
+        note: None,
     }
 }
 

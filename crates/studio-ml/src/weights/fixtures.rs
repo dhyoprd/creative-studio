@@ -2,13 +2,14 @@
 //! with the `test-provider` feature has them, and the id of each of their
 //! Endpoints begins with `test/`, by which CI's release gate looks for them.
 //! No Model can be made of [`OPEN`] and [`RESTRICTED`]: they are sound files
-//! that hold nothing. [`DEPTH`], [`Z_IMAGES`], [`FACE`] and [`POSE`] run, on
-//! noise.
+//! that hold nothing. [`DEPTH`], [`Z_IMAGES`], [`FACE`], [`POSE`] and
+//! [`SPEECH`] run, on noise.
 
 pub(crate) mod depth;
 mod face;
 mod onnx;
 mod pose;
+mod speech;
 pub(crate) mod z_image;
 
 use std::collections::BTreeMap;
@@ -21,6 +22,7 @@ use studio_core::{
     WeightManifest,
 };
 
+use crate::local::speech_format;
 use crate::loopback::{Asked, Body, Exchange, Recording, Reply, Source};
 
 /// One permissively licensed safetensors file.
@@ -38,6 +40,13 @@ pub const FACE: &str = "test/sface-noise";
 /// Two small Models that stand in for those of DWPose, which the local
 /// Provider serves.
 pub const POSE: &str = "test/dwpose-noise";
+
+/// Small networks that stand in for those of Chatterbox Turbo, which the local
+/// Provider serves.
+pub const SPEECH: &str = "test/chatterbox-noise";
+/// How many tokens of speech [`SPEECH`] says each token of a text with. Each is
+/// a twenty-fifth of a second.
+pub use speech::EACH as SPEECH_TOKENS;
 
 /// Z-Image-Turbo with few and random numbers, which the local Provider
 /// serves on a CPU.
@@ -70,6 +79,7 @@ pub fn depth_manifest() -> WeightManifest {
             &open_licence(),
             OutputRights::Commercial,
         )],
+        note: None,
     }
 }
 
@@ -85,6 +95,7 @@ pub fn face_manifest() -> WeightManifest {
             &open_licence(),
             OutputRights::Commercial,
         )],
+        note: None,
     }
 }
 
@@ -107,6 +118,60 @@ pub fn pose_manifest() -> WeightManifest {
                 "5f469509af5be7d4dd6fbd028c693c05f9630155feb608d953194ac47c14e36f",
             ),
         ],
+        note: None,
+    }
+}
+
+/// The manifest of [`SPEECH`]: how it reads, and then each network with the file
+/// of its tensors.
+pub fn speech_manifest() -> WeightManifest {
+    let file = |name: &str, sha256| {
+        let rights = OutputRights::Commercial;
+        file(name, speech_format(name), sha256, &open_licence(), rights)
+    };
+    let files = [
+        (
+            "tokenizer.json",
+            "a294c1e7a4684852edf86783c8a9ea472328be5f53ba5465ed62e259a05684e8",
+        ),
+        (
+            "speech_encoder.onnx",
+            "3fd626140dde1f7cdda47f36943544895989b1f913013ad8f63fb83889fe6ffb",
+        ),
+        (
+            "speech_encoder.onnx_data",
+            "674985c284e5175a37483bbd88ef12de934b20f227deaa5a9c0edf5039640497",
+        ),
+        (
+            "embed_tokens.onnx",
+            "505ee3a3b7caf755f6487b4e08051b637597858f61c10d4cf63da9ac8e0ab427",
+        ),
+        (
+            "embed_tokens.onnx_data",
+            "a1818d41d57c51bd2e75addd506d70f7ce29ea381549017139847bf7bc59ff01",
+        ),
+        (
+            "language_model.onnx",
+            "cd24a3f0c7a49aecf95ed661fa393f2af01ab19192521ca54524e57ec625c6aa",
+        ),
+        (
+            "language_model.onnx_data",
+            "4d34127d1d095f0101a78ea8d853a1a94775ac670d06b14f1f561ca75ab4ed87",
+        ),
+        (
+            "conditional_decoder.onnx",
+            "9de375fb8e55ff599c09305698b1c1c8aa37f1f197dd7b4d355d8312fad34d52",
+        ),
+        (
+            "conditional_decoder.onnx_data",
+            "a48515f7515fbf58ce83c6affbd99904ba89214020ca4ce36e3c8509b4d6de31",
+        ),
+    ];
+    WeightManifest {
+        endpoint: EndpointId(SPEECH.to_owned()),
+        model: ModelId("test-chatterbox".to_owned()),
+        files: files.map(|(name, sha256)| file(name, sha256)).into(),
+        note: Some("What it says is noise.".to_owned()),
     }
 }
 
@@ -134,6 +199,7 @@ pub fn z_image_manifests() -> [WeightManifest; 3] {
                 "67ed92dc3fd26eba0f1d61804185c5f1b052c2c0df2f839e87c5d7736517f25d",
             ),
         ],
+        note: None,
     };
     let [plain, gguf] = [WeightFormat::Safetensors, WeightFormat::Gguf];
     [
@@ -179,8 +245,8 @@ pub fn z_image_manifests() -> [WeightManifest; 3] {
     ]
 }
 
-/// The manifests of [`OPEN`], [`RESTRICTED`], [`DEPTH`], [`Z_IMAGES`], [`FACE`]
-/// and [`POSE`].
+/// The manifests of [`OPEN`], [`RESTRICTED`], [`DEPTH`], [`Z_IMAGES`], [`FACE`],
+/// [`POSE`] and [`SPEECH`].
 pub fn manifests() -> Vec<WeightManifest> {
     let open = open_licence();
     let restricted = Licence {
@@ -202,6 +268,7 @@ pub fn manifests() -> Vec<WeightManifest> {
                 &open,
                 OutputRights::Commercial,
             )],
+            note: None,
         },
         WeightManifest {
             endpoint: EndpointId(RESTRICTED.to_owned()),
@@ -222,10 +289,12 @@ pub fn manifests() -> Vec<WeightManifest> {
                     OutputRights::NonCommercial,
                 ),
             ],
+            note: None,
         },
         depth_manifest(),
         face_manifest(),
         pose_manifest(),
+        speech_manifest(),
     ];
     all.extend(z_image_manifests());
     all
@@ -276,6 +345,8 @@ fn make(name: &str) -> Vec<u8> {
         "text_encoder-q4.gguf" => z_image::TEXT_ENCODER_Q4.to_vec(),
         "transformer-q4.gguf" => z_image::TRANSFORMER_Q4.to_vec(),
         "vae.safetensors" => z_image::vae(&z_image::shape()),
+        name if name.ends_with(".onnx_data") => speech::tensors(name.trim_end_matches("_data")),
+        name if name.ends_with(".onnx") => speech::graph(name),
         _ => panic!("no fixture weights are called {name}"),
     }
 }

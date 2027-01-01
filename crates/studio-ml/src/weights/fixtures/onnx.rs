@@ -2,6 +2,13 @@
 //! field numbers are from
 //! <https://github.com/onnx/onnx/blob/v1.19.0/onnx/onnx.proto>.
 
+use crate::weights::onnx::{put, put_number};
+
+/// The kinds of number, as ONNX counts them: 32-bit floats and 64-bit whole
+/// numbers.
+pub(super) const FLOAT: usize = 1;
+pub(super) const WHOLE: usize = 7;
+
 /// The file of a Model whose graph has `nodes`, and the tensors, inputs and
 /// outputs in `rest`, as the functions below write them.
 pub(super) fn model(nodes: &[Vec<u8>], rest: &[Vec<u8>]) -> Vec<u8> {
@@ -36,7 +43,7 @@ pub(super) fn int(name: &str, value: usize) -> Vec<u8> {
 /// A tensor of 32-bit floats that a graph has.
 pub(super) fn tensor(name: &str, sizes: &[usize], values: &[f32]) -> Vec<u8> {
     let mut tensor: Vec<u8> = sizes.iter().flat_map(|&size| number(1, size)).collect();
-    tensor.extend(number(2, 1));
+    tensor.extend(number(2, FLOAT));
     tensor.extend(bytes(8, name.as_bytes()));
     let values: Vec<u8> = values
         .iter()
@@ -46,54 +53,66 @@ pub(super) fn tensor(name: &str, sizes: &[usize], values: &[f32]) -> Vec<u8> {
     bytes(5, &tensor)
 }
 
-/// A tensor of whole numbers, such as the sizes of another one.
+/// A list of whole numbers, such as the sizes of another tensor.
 pub(super) fn sizes(name: &str, values: &[usize]) -> Vec<u8> {
-    let numbers: Vec<u8> = values
+    let values: Vec<i64> = values.iter().map(|&value| value as i64).collect();
+    whole(name, &[values.len()], &values)
+}
+
+/// A tensor of whole numbers, or a single one if it has no sizes.
+pub(super) fn whole(name: &str, sizes: &[usize], values: &[i64]) -> Vec<u8> {
+    let mut tensor: Vec<u8> = sizes.iter().flat_map(|&size| number(1, size)).collect();
+    tensor.extend(number(2, WHOLE));
+    tensor.extend(bytes(8, name.as_bytes()));
+    let values: Vec<u8> = values
         .iter()
-        .flat_map(|&value| (value as i64).to_le_bytes())
+        .flat_map(|value| value.to_le_bytes())
         .collect();
-    let tensor = [
-        number(1, values.len()),
-        number(2, 7),
-        bytes(8, name.as_bytes()),
-        bytes(9, &numbers),
-    ];
-    bytes(5, &tensor.concat())
+    tensor.extend(bytes(9, &values));
+    bytes(5, &tensor)
 }
 
 /// The input of a graph, a tensor of 32-bit floats.
 pub(super) fn input(name: &str, sizes: &[usize]) -> Vec<u8> {
-    bytes(11, &port(name, sizes))
+    input_of(name, FLOAT, sizes)
+}
+
+/// The same of any `kind` of number. A size of 0 may be any.
+pub(super) fn input_of(name: &str, kind: usize, sizes: &[usize]) -> Vec<u8> {
+    bytes(11, &port(name, kind, sizes))
 }
 
 /// An output of a graph, the same.
 pub(super) fn output(name: &str, sizes: &[usize]) -> Vec<u8> {
-    bytes(12, &port(name, sizes))
+    output_of(name, FLOAT, sizes)
 }
 
-fn port(name: &str, sizes: &[usize]) -> Vec<u8> {
-    let sizes = sizes.iter().flat_map(|&size| bytes(1, &number(1, size)));
+/// The same of any `kind` of number. A size of 0 may be any.
+pub(super) fn output_of(name: &str, kind: usize, sizes: &[usize]) -> Vec<u8> {
+    bytes(12, &port(name, kind, sizes))
+}
+
+fn port(name: &str, kind: usize, sizes: &[usize]) -> Vec<u8> {
+    let sizes = sizes.iter().flat_map(|&size| match size {
+        0 => bytes(1, &[]),
+        size => bytes(1, &number(1, size)),
+    });
     let shape: Vec<u8> = sizes.collect();
-    let tensor = [number(1, 1), bytes(2, &shape)].concat();
+    let tensor = [number(1, kind), bytes(2, &shape)].concat();
     [bytes(1, name.as_bytes()), bytes(2, &bytes(1, &tensor))].concat()
 }
 
 /// A field of a message that is a whole number.
-fn number(field: usize, value: usize) -> Vec<u8> {
-    [varint(field << 3), varint(value)].concat()
+pub(super) fn number(field: usize, value: usize) -> Vec<u8> {
+    let mut whole = Vec::new();
+    put_number(&mut whole, (field << 3) as u64);
+    put_number(&mut whole, value as u64);
+    whole
 }
 
 /// A field that is text, bytes or another message.
-fn bytes(field: usize, value: &[u8]) -> Vec<u8> {
-    [&varint(field << 3 | 2), &varint(value.len()), value].concat()
-}
-
-fn varint(mut value: usize) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    while value >= 0x80 {
-        bytes.push(value as u8 | 0x80);
-        value >>= 7;
-    }
-    bytes.push(value as u8);
-    bytes
+pub(super) fn bytes(field: usize, value: &[u8]) -> Vec<u8> {
+    let mut whole = Vec::new();
+    put(&mut whole, field as u64, value);
+    whole
 }

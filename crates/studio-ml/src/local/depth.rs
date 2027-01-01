@@ -20,8 +20,8 @@ use studio_core::{
 
 use super::depth_anything::{DepthAnything, PATCH, Shape, resize};
 use super::kept_depths::{self, KeptDepths};
-use super::pictures::{Pictures, invalid};
-use super::{NoResult, Stopped, Task};
+use super::pictures::Pictures;
+use super::{NoResult, Stopped, Task, invalid};
 use crate::weights::Lease;
 
 /// The mean and the spread of each colour in the pictures the Model learnt

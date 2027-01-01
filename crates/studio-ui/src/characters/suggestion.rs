@@ -568,6 +568,7 @@ mod tests {
             endpoint: studio_core::EndpointId("local/faces".to_owned()),
             model: studio_core::ModelId("faces".to_owned()),
             files: vec![weights::tests::file(1, 100)],
+            note: None,
         };
         let refused = Err(Error::AcceptanceRequired {
             new_cost: studio_core::Estimate::default(),

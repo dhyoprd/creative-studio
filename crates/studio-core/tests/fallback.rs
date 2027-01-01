@@ -109,6 +109,7 @@ impl Shelf {
                     output_rights: OutputRights::Commercial,
                     converted_from: None,
                 }],
+                note: None,
             },
             agreed: AtomicBool::new(false),
             accepted: AtomicBool::new(false),

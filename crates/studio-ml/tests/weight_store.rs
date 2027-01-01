@@ -49,6 +49,7 @@ fn manifest(name: &str, format: WeightFormat, bytes: &[u8]) -> WeightManifest {
             output_rights: OutputRights::Commercial,
             converted_from: None,
         }],
+        note: None,
     }
 }
 
@@ -500,6 +501,7 @@ fn what_is_no_weights_is_refused_whatever_the_manifest_says() {
         (WeightFormat::Safetensors, NAME),
         (WeightFormat::Gguf, "model.gguf"),
         (WeightFormat::Onnx, "model.onnx"),
+        (WeightFormat::OnnxGraph, "model.onnx"),
         (WeightFormat::Tokenizer, "tokenizer.json"),
     ];
     for (format, name) in formats {
@@ -529,6 +531,10 @@ fn one_format_is_no_other_and_a_name_that_says_another_is_not_even_asked_for() {
         (WeightFormat::Safetensors, fixtures::safetensors(100)),
         (WeightFormat::Gguf, fixtures::gguf()),
         (WeightFormat::Onnx, fixtures::onnx()),
+        (
+            WeightFormat::OnnxGraph,
+            graph_with_tensors_in("model.onnx_data"),
+        ),
         (
             WeightFormat::Tokenizer,
             br#"{"model":{"type":"BPE"}}"#.to_vec(),
@@ -654,8 +660,27 @@ fn model(graph: &[u8], domain: &str) -> Vec<u8> {
     join(&[&[0x08, 8], &field(7, graph), &field(8, &operators)])
 }
 
+/// An ONNX model whose one tensor is in the file `elsewhere`.
+fn graph_with_tensors_in(elsewhere: &str) -> Vec<u8> {
+    let entry = |key: &str, value: &str| {
+        let entry = [field(1, key.as_bytes()), field(2, value.as_bytes())];
+        field(13, &entry.concat())
+    };
+    let tensor = [
+        entry("location", elsewhere),
+        entry("offset", "0"),
+        entry("length", "4"),
+        vec![0x70, 1],
+    ];
+    model(&field(5, &tensor.concat()), "")
+}
+
 fn onnx_outcome(bytes: Vec<u8>) -> Result<(), String> {
-    let place = Place::with("model.onnx", WeightFormat::Onnx, bytes);
+    onnx_outcome_as(WeightFormat::Onnx, bytes)
+}
+
+fn onnx_outcome_as(format: WeightFormat, bytes: Vec<u8>) -> Result<(), String> {
+    let place = Place::with("model.onnx", format, bytes);
     match place.download() {
         Ok(()) => Ok(()),
         Err(WeightError::Failed(WeightFailure::WrongFormat { reason, .. })) => Err(reason),
@@ -704,6 +729,54 @@ fn an_onnx_file_that_keeps_tensors_elsewhere_is_refused_wherever_it_says_so() {
             let refused = onnx_outcome(join(&[&sound, &more])).unwrap_err();
             assert!(refused.contains("another file"), "{place}: {refused}");
         }
+    }
+}
+
+/// A large Model has its tensors in a second file, which the manifest pins as
+/// well. No other may be opened for it.
+#[test]
+fn an_onnx_graph_keeps_tensors_only_in_the_file_beside_it() {
+    let outcome = |bytes| onnx_outcome_as(WeightFormat::OnnxGraph, bytes);
+    assert_eq!(outcome(graph_with_tensors_in("model.onnx_data")), Ok(()));
+    for elsewhere in [
+        "other.onnx_data",
+        "../model.onnx_data",
+        "/etc/passwd",
+        "model.onnx_data/..",
+        "",
+    ] {
+        let refused = outcome(graph_with_tensors_in(elsewhere)).unwrap_err();
+        assert!(refused.contains("another file"), "{elsewhere}: {refused}");
+    }
+    // A tensor that is elsewhere and doesn't say where.
+    let lost = model(&field(5, &[0x70, 1]), "");
+    assert!(outcome(lost).is_err());
+    // It has to hold itself to the rest too.
+    let custom = join(&[
+        &graph_with_tensors_in("model.onnx_data"),
+        &model(b"", "my.ops"),
+    ]);
+    assert!(outcome(custom).unwrap_err().contains("my.ops"));
+}
+
+/// Any numbers will do, but nothing that is known to hold code.
+#[test]
+fn the_tensors_of_an_onnx_graph_are_numbers() {
+    let numbers = Place::with("model.onnx_data", WeightFormat::OnnxData, vec![7; 64]);
+    numbers.download().unwrap();
+    for other in [
+        b"PK\x03\x04 archive/data.pkl".to_vec(),
+        b"\x80\x02}q\x00.".to_vec(),
+        b"\x7fELF\x02\x01\x01".to_vec(),
+        Vec::new(),
+    ] {
+        let place = Place::with("model.onnx_data", WeightFormat::OnnxData, other);
+        let failed = failure(place.download());
+        assert!(
+            matches!(failed, WeightFailure::WrongFormat { .. }),
+            "{failed:?}"
+        );
+        place.assert_nothing_is_kept();
     }
 }
 
@@ -1426,4 +1499,21 @@ fn agreeing_to_a_download_accepts_no_licence_and_neither_is_forgotten_for_the_ot
 
     std::fs::write(&licences_file, "?").unwrap();
     assert_eq!(store.consent_gap(manifest), both, "nothing is assumed");
+}
+
+/// ONNX Runtime looks for the tensors there, and nobody would notice before the
+/// whole build was downloaded.
+#[test]
+fn a_graph_without_its_tensors_has_them_beside_it_in_the_catalog() {
+    for manifest in studio_ml::weights::catalog() {
+        let named = |format: WeightFormat| {
+            let files = manifest.files.iter();
+            let names = files.filter(move |file| file.format == format);
+            names.map(|file| file.name.clone())
+        };
+        let graphs = named(WeightFormat::OnnxGraph);
+        let needed: BTreeSet<_> = graphs.map(|name| format!("{name}_data")).collect();
+        let there: BTreeSet<_> = named(WeightFormat::OnnxData).collect();
+        assert_eq!(there, needed, "{}", manifest.endpoint);
+    }
 }

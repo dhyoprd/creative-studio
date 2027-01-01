@@ -11,6 +11,7 @@ use studio_core::{ComputeDevice, DeviceNeed, DeviceTier, Machine, UnavailableTie
 
 use super::queue::Queue;
 use super::residents::Residents;
+use crate::onnx_runtime;
 
 /// The devices of this machine.
 #[derive(Clone)]
@@ -31,6 +32,16 @@ pub(super) struct Compute {
 }
 
 impl Compute {
+    /// What a Model on ONNX Runtime runs on, for a Job that has this device. It
+    /// has no tier of its own for Metal.
+    pub fn onnx_tier(&self) -> onnx_runtime::DeviceTier {
+        match self.has.tier {
+            DeviceTier::Cuda => onnx_runtime::DeviceTier::Cuda,
+            DeviceTier::CoreMl => onnx_runtime::DeviceTier::CoreMl,
+            DeviceTier::Cpu | DeviceTier::Metal => onnx_runtime::DeviceTier::Cpu,
+        }
+    }
+
     fn new(tier: DeviceTier, vram_bytes: Option<u64>, device: Device) -> Compute {
         Compute {
             has: ComputeDevice { tier, vram_bytes },

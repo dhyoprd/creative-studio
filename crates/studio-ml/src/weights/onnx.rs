@@ -2,8 +2,9 @@
 //! another file, at a path the model names, and lets a model use operators
 //! that only a library of their maker's brings. ONNX Runtime adds an operator
 //! that wraps a Model compiled for one device, which can be in another file
-//! too. None of them is ever needed here: a model with any is refused, so ONNX
-//! Runtime opens nothing but the file it is given.
+//! too. A model with any of them is refused, but for one thing: if its manifest
+//! pins a file for its tensors, it may keep them there. So ONNX Runtime opens
+//! nothing but what was checked.
 //!
 //! An ONNX file is a Protocol Buffers message. This walks through it without
 //! keeping any of it, so a file of gigabytes costs no memory. The field
@@ -22,14 +23,21 @@ const DOMAINS: [&str; 4] = ["", "ai.onnx", "ai.onnx.ml", "com.microsoft"];
 /// own set that names a file:
 /// <https://github.com/microsoft/onnxruntime/blob/v1.32.0/onnxruntime/core/graph/contrib_ops/contrib_defs.cc#L4234>.
 const COMPILED: &str = "EPContext";
+/// Which file a tensor is in, among what a model says of one that is elsewhere.
+pub(crate) const LOCATION: &[u8] = b"location";
+/// The fields with the name and the value of each such thing.
+pub(crate) const KEY: u64 = 1;
+pub(crate) const VALUE: u64 = 2;
 /// The longest name of a domain worth reading.
 const LONGEST_DOMAIN: u64 = 256;
+/// The longest thing worth reading that a model says of a tensor elsewhere.
+const LONGEST_ENTRY: u64 = 1024;
 /// How deep graphs may nest. Each level takes a few messages.
 const DEEPEST: u32 = 100;
 
 /// The messages that can lead to a tensor or an operator. Others are skipped.
 #[derive(Clone, Copy, PartialEq)]
-enum Message {
+pub(crate) enum Message {
     Model,
     Graph,
     Node,
@@ -42,7 +50,7 @@ enum Message {
 }
 
 /// What a field of a [`Message`] is to this walk.
-enum Field {
+pub(crate) enum Field {
     Message(Message),
     /// The name of an operator set.
     Domain,
@@ -55,7 +63,7 @@ enum Field {
 }
 
 impl Message {
-    fn field(self, number: u64) -> Option<Field> {
+    pub(crate) fn field(self, number: u64) -> Option<Field> {
         use Message::*;
         Some(Field::Message(match (self, number) {
             (Model, 7) | (Training, 1 | 2) | (Attribute, 6 | 11) => Graph,
@@ -75,30 +83,72 @@ impl Message {
     }
 }
 
-/// Checks the ONNX file of `size` bytes that `reader` is at the start of.
-pub(super) fn check<R: Read + Seek>(reader: BufReader<R>, size: u64) -> Result<(), Flaw> {
+/// What the file is called that holds the tensors of the graph called `graph`.
+pub(crate) fn data_of(graph: &str) -> String {
+    format!("{graph}_data")
+}
+
+/// Adds the field `number` to `message`, which is text, bytes or another
+/// message.
+pub(crate) fn put(message: &mut Vec<u8>, number: u64, content: &[u8]) {
+    put_number(message, number << 3 | 2);
+    put_number(message, content.len() as u64);
+    message.extend(content);
+}
+
+/// Adds a varint.
+pub(crate) fn put_number(message: &mut Vec<u8>, mut value: u64) {
+    while value >= 0x80 {
+        message.push(value as u8 | 0x80);
+        value >>= 7;
+    }
+    message.push(value as u8);
+}
+
+/// Checks the ONNX file of `size` bytes that `reader` is at the start of. It
+/// keeps tensors in the file called `beside`, if there is one, and in no other.
+pub(super) fn check<R: Read + Seek>(
+    reader: BufReader<R>,
+    size: u64,
+    beside: Option<&str>,
+) -> Result<(), Flaw> {
     let mut walk = Walk {
         reader,
+        beside,
         at: 0,
         graphs: 0,
         operator_sets: 0,
+        outside: 0,
+        located: 0,
     };
     walk.message(Message::Model, size, 0)?;
     if walk.graphs == 0 || walk.operator_sets == 0 {
         return Flaw::refused("it holds no model");
     }
+    if walk.located < walk.outside {
+        return Flaw::refused("it doesn't say where all of its tensors are");
+    }
+    if beside.is_some() && walk.located == 0 {
+        return Flaw::refused("it has all of its tensors inside");
+    }
     Ok(())
 }
 
-struct Walk<R> {
+struct Walk<'a, R> {
     reader: BufReader<R>,
+    /// The one other file that tensors may be in.
+    beside: Option<&'a str>,
     /// How far into the file the reader is.
     at: u64,
     graphs: u32,
     operator_sets: u32,
+    /// How many tensors are said to be outside this file, and for how many it
+    /// says where.
+    outside: u64,
+    located: u64,
 }
 
-impl<R: Read + Seek> Walk<R> {
+impl<'a, R: Read + Seek> Walk<'a, R> {
     /// Walks through the `message` that ends at `end`.
     fn message(&mut self, message: Message, end: u64, depth: u32) -> Result<(), Flaw> {
         if depth > DEEPEST {
@@ -121,10 +171,11 @@ impl<R: Read + Seek> Walk<R> {
                 (Some(Field::Operator), 2) => self.operator(end)?,
                 (Some(Field::DataLocation), 0) => {
                     if self.number(end)? != 0 {
-                        return external_data();
+                        self.elsewhere()?;
+                        self.outside += 1;
                     }
                 }
-                (Some(Field::ExternalData), 2) => return external_data(),
+                (Some(Field::ExternalData), 2) => self.entry(end)?,
                 (Some(_), _) => return malformed(),
                 (None, 0) => {
                     self.number(end)?;
@@ -169,6 +220,45 @@ impl<R: Read + Seek> Walk<R> {
                  file"
             ));
         }
+        Ok(())
+    }
+
+    /// The file that tensors outside this one may be in.
+    fn elsewhere(&self) -> Result<&'a str, Flaw> {
+        match self.beside {
+            Some(beside) => Ok(beside),
+            None => Flaw::refused(
+                "it keeps tensors in another file, and its manifest pins none for them",
+            ),
+        }
+    }
+
+    /// Reads one thing it says of a tensor that is outside this file.
+    fn entry(&mut self, end: u64) -> Result<(), Flaw> {
+        let beside = self.elsewhere()?;
+        let to = self.length(end)?;
+        if to - self.at > LONGEST_ENTRY {
+            return malformed();
+        }
+        let (mut key, mut value) = (Vec::new(), Vec::new());
+        while self.at < to {
+            let tag = self.number(to)?;
+            let part_ends = self.length(to)?;
+            match (tag >> 3, tag & 7) {
+                (KEY, 2) => key = self.read_to(part_ends)?,
+                (VALUE, 2) => value = self.read_to(part_ends)?,
+                _ => return malformed(),
+            }
+        }
+        if key != LOCATION {
+            return Ok(());
+        }
+        if value != beside.as_bytes() {
+            return Flaw::refused(format!(
+                "it keeps tensors in another file than {beside}, which is the only one it may"
+            ));
+        }
+        self.located += 1;
         Ok(())
     }
 
@@ -218,10 +308,6 @@ impl<R: Read + Seek> Walk<R> {
         self.at = to;
         Ok(())
     }
-}
-
-fn external_data<T>() -> Result<T, Flaw> {
-    Flaw::refused("it keeps tensors in another file, and only complete files are taken")
 }
 
 fn malformed<T>() -> Result<T, Flaw> {
