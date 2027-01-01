@@ -8516,7 +8516,7 @@
         },
         "picture": {
           "$ref": "#/$defs/PictureLimits",
-          "description": "The pictures it works from. Any unless it says otherwise."
+          "description": "The pictures it works from, and those of a video whose lips it moves.\nAny unless it says otherwise."
         },
         "refuses": {
           "description": "The parts of a request that it takes one of each pair of, but not both.",
@@ -10075,6 +10075,11 @@
         {
           "const": "started_minute",
           "description": "Each minute of video or audio made, a started one as a whole one.",
+          "type": "string"
+        },
+        {
+          "const": "minute_in_seconds",
+          "description": "Each minute of video or audio made, and of a part of one a sixtieth for\neach second, a started one as a whole one.",
           "type": "string"
         },
         {

@@ -51,6 +51,9 @@ pub enum PriceUnit {
     StartedSecond,
     /// Each minute of video or audio made, a started one as a whole one.
     StartedMinute,
+    /// Each minute of video or audio made, and of a part of one a sixtieth for
+    /// each second, a started one as a whole one.
+    MinuteInSeconds,
     /// Each million pixels of a picture.
     Megapixel,
     /// Each million pixels of a picture for each second it is made for.
@@ -140,6 +143,7 @@ impl Price {
             PriceUnit::OutputSecond => seconds,
             PriceUnit::StartedSecond => seconds.map(|(num, den)| (num.div_ceil(den), 1)),
             PriceUnit::StartedMinute => seconds.map(|(num, den)| (num.div_ceil(60 * den), 1)),
+            PriceUnit::MinuteInSeconds => seconds.map(|(num, den)| (num.div_ceil(den), 60)),
             PriceUnit::Megapixel => megapixels,
             PriceUnit::SecondMegapixel => seconds.zip(megapixels).map(|(s, m)| {
                 // At most 2^63 by 2^64, and 2^32 by 10^6.
@@ -314,6 +318,25 @@ mod tests {
                 exactly(cost),
                 "{length:?}"
             );
+        }
+        assert_eq!(price.estimate(&made(None, None), None), AT_LEAST_NOTHING);
+    }
+
+    /// Eight dollars have no sixtieth that can be written down.
+    #[test]
+    fn a_price_per_minute_is_exact_for_a_part_of_one() {
+        let price = price("8", PriceUnit::MinuteInSeconds);
+
+        for (length, cost) in [
+            ((0, 1), "0"),
+            ((3, 1), "0.40"),
+            ((29, 10), "0.40"),
+            ((15, 1), "2"),
+            ((60, 1), "8"),
+            ((90, 1), "12"),
+        ] {
+            let made = made(None, Some(length));
+            assert_eq!(price.estimate(&made, None), exactly(cost), "{length:?}");
         }
         assert_eq!(price.estimate(&made(None, None), None), AT_LEAST_NOTHING);
     }

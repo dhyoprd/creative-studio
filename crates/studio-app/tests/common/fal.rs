@@ -51,6 +51,16 @@ pub const TURBO_SPEECH_ENDPOINT: &str = "fal-ai/chatterbox/text-to-speech/turbo"
 pub const MUSIC_ENDPOINT: &str = "fal-ai/stable-audio-25/text-to-audio";
 /// Its Endpoint for the sound that goes with a video.
 pub const FOLEY_ENDPOINT: &str = "mirelo-ai/sfx2.1/video-to-audio";
+/// Its better Endpoint for lip-sync.
+pub const LIP_SYNC_ENDPOINT: &str = "fal-ai/sync-lipsync/v3";
+/// Its Endpoint for lip-sync that costs less.
+pub const CHEAPER_LIP_SYNC_ENDPOINT: &str = "fal-ai/sync-lipsync/v2";
+/// Its Endpoint that has somebody in a picture talk.
+pub const TALKING_ENDPOINT: &str = "bytedance/omnihuman/v2";
+/// [`TALKING_ENDPOINT`]'s, for short lines.
+pub const SHORT_TALKING_ENDPOINT: &str = "fal-ai/bytedance/omnihuman/v1.5";
+/// Its Endpoint that makes video by a sound.
+pub const DRIVEN_ENDPOINT: &str = "fal-ai/ltx-2.3-22b/distilled/audio-to-video";
 /// The prompt of `fal/still_made`, `fal/video_made` and
 /// `fal/picture_animated`.
 pub const PROMPT: &str = "A lighthouse at dusk";
@@ -173,9 +183,9 @@ pub fn depth_of(video: &Path) -> JobRequest {
     }
 }
 
-/// A user of fal's depth maps, whose requests differ only in the video they
-/// are of. So fal's server here has to have most of the videos already.
-pub struct Mapping {
+/// What an Endpoint makes of a video, where requests differ in nothing else. So
+/// fal's server here has to have most of the videos already.
+pub struct OfVideos {
     pub hosts: Loopback,
     /// With the file of the links to those videos.
     pub config: ProvidersConfig,
@@ -185,10 +195,28 @@ pub struct Mapping {
     pub dir: tempfile::TempDir,
 }
 
-pub fn mapping() -> Mapping {
+/// What is recorded about depth maps, as the answers of `endpoint` to what
+/// `request` asks of each video, with the files of that, which is sent as `input` has it with the link
+/// to that. `others` are on the server beside the videos.
+pub fn of_videos(
+    endpoint: &str,
+    request: impl Fn(&Path) -> (JobRequest, Vec<PathBuf>),
+    input: impl Fn(&str) -> serde_json::Value,
+    others: &[Recording],
+) -> OfVideos {
     let dir = tempfile::tempdir().unwrap();
     let mut recordings = recordings(["fal/video_mapped", "fal/maps_more"]);
-    let is_submission = |exchange: &&Exchange| exchange.request.url.ends_with(DEPTH_ENDPOINT);
+    for recording in &mut recordings {
+        answered_by(recording, endpoint);
+        for Exchange { request, .. } in &mut recording.exchanges {
+            if let Some(Body::Json(asked)) = &mut request.body
+                && request.url.ends_with(endpoint)
+            {
+                *asked = input(asked["video_url"].as_str().unwrap());
+            }
+        }
+    }
+    let is_submission = |exchange: &&Exchange| exchange.request.url.ends_with(endpoint);
     let submissions = recordings[1].exchanges.iter().filter(is_submission);
     let submissions: Vec<_> = submissions.cloned().collect();
     let shades = (1..submissions.len() as u8).map(|shade| {
@@ -205,10 +233,10 @@ pub fn mapping() -> Mapping {
         ..ProvidersConfig::default()
     };
     for (video, mut submission) in videos.iter().zip(submissions) {
-        let Some(Body::Json(input)) = &submission.request.body else {
+        let Some(Body::Json(asked)) = &submission.request.body else {
             panic!("a submission has an input");
         };
-        let link = input["video_url"].as_str().unwrap().to_owned();
+        let link = asked["video_url"].as_str().unwrap().to_owned();
         // All that is wanted is the upload before it.
         submission.response.status = 422;
         submission.response.body = None;
@@ -218,14 +246,16 @@ pub fn mapping() -> Mapping {
         before = serde_json::from_str(&json.replace(&first, &link)).unwrap();
         before.exchanges.truncate(2);
         before.exchanges.push(submission);
-        upload_only(&config, before, video);
+        let exchanges = others.iter().cloned().chain([before]).collect();
+        let (request, files) = request(video);
+        upload_only(&config, exchanges, endpoint, &request, &files);
         recordings[1].exchanges.push(file_at(&link, b"a video"));
     }
     let link = uploaded_to(&recordings[0]);
     recordings[1].exchanges.push(file_at(&link, b"a video"));
     videos.insert(0, footage());
-    let hosts = Loopback::replay(recordings);
-    Mapping {
+    let hosts = Loopback::replay(recordings.into_iter().chain(others.iter().cloned()));
+    OfVideos {
         config: config(hosts.port()),
         hosts,
         videos,
@@ -233,19 +263,39 @@ pub fn mapping() -> Mapping {
     }
 }
 
-/// Has the adapter upload `video` and remember its link, on a server that
-/// refuses the submission after that.
-fn upload_only(config: &impl Fn(u16) -> ProvidersConfig, exchanges: Recording, video: &Path) {
-    let hosts = Loopback::replay([exchanges]);
+/// Has every submission in `recording` and what comes of it be to `endpoint`.
+fn answered_by(recording: &mut Recording, endpoint: &str) {
+    let app = |endpoint: &str| {
+        let mut parts = endpoint.split('/');
+        [parts.next().unwrap(), parts.next().unwrap()].join("/")
+    };
+    let requests = |endpoint| format!("https://queue.fal.run/{}/requests", app(endpoint));
+    let json = serde_json::to_string(recording).unwrap();
+    let json = json.replace(&requests(DEPTH_ENDPOINT), &requests(endpoint));
+    let at = |endpoint| format!("https://queue.fal.run/{endpoint}\"");
+    *recording = serde_json::from_str(&json.replace(&at(DEPTH_ENDPOINT), &at(endpoint))).unwrap();
+}
+
+/// Has the adapter upload `files`, those of `request`, and remember the links,
+/// on a server that refuses the submission after that.
+fn upload_only(
+    config: &impl Fn(u16) -> ProvidersConfig,
+    exchanges: Vec<Recording>,
+    endpoint: &str,
+    request: &JobRequest,
+    files: &[PathBuf],
+) {
+    let hosts = Loopback::replay(exchanges);
     let provider = fal_from(&config(hosts.port()), Some(KEY));
-    let endpoint = super::local::endpoint(&*provider, DEPTH_ENDPOINT);
-    let (request, workspace) = (depth_of(video), Workspace::with_inputs(&[video]));
+    let endpoint = super::local::endpoint(&*provider, endpoint);
+    let files = Vec::from_iter(files.iter().map(PathBuf::as_path));
+    let workspace = Workspace::with_inputs(&files);
     let submit = || {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
-        runtime.block_on(provider.submit(&endpoint, &request, &workspace.workspace))
+        runtime.block_on(provider.submit(&endpoint, request, &workspace.workspace))
     };
     // A test may have a runtime of its own on this thread.
     let submitted = std::thread::scope(|scope| scope.spawn(submit).join().unwrap());
@@ -392,6 +442,36 @@ pub fn upload_of_a_video() -> (Recording, String) {
     let mut upload: Recording = serde_json::from_str(&recorded.replace(&link, &own)).unwrap();
     upload.exchanges.push(file_at(&own, b"a video"));
     (upload, own)
+}
+
+/// A server that takes a sound, whatever its bytes. With where it has it.
+pub fn upload_of_a_sound() -> (Recording, String) {
+    let mut upload = Recording::load("fal/speech_made");
+    let link = uploaded_to(&upload);
+    upload.exchanges.truncate(2);
+    let own = link.replace("scrubbed", "line");
+    let recorded = serde_json::to_string(&upload).unwrap();
+    let mut upload: Recording = serde_json::from_str(&recorded.replace(&link, &own)).unwrap();
+    upload.exchanges.push(file_at(&own, b"a sound"));
+    (upload, own)
+}
+
+/// Everything recorded about animating a picture, as the answers of `endpoint` to
+/// what `input` has it told for a prompt, a seed and the links to [`picture`]
+/// and to a sound.
+pub fn a_picture_and_a_sound(
+    endpoint: &str,
+    input: impl Fn(&str, u64, [&str; 2]) -> serde_json::Value,
+) -> Vec<Recording> {
+    let (pictures, links) = uploads(&[std::fs::read(picture()).unwrap()]);
+    let (sound, sound_at) = upload_of_a_sound();
+    let mut recordings = recordings(["fal/picture_animated", "fal/animations_more"]);
+    recordings[0].exchanges.drain(..2);
+    submit_to(&mut recordings, endpoint, |prompt, seed| {
+        input(prompt, seed, [&links[0], &sound_at])
+    });
+    recordings.extend([pictures, sound]);
+    recordings
 }
 
 /// Everything recorded about speech, as the answers of `endpoint`. One sound is

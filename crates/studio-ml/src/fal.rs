@@ -26,9 +26,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use reqwest::header::HeaderMap;
 use serde_json::Value;
 use studio_core::{
-    BlobHash, CancelOutcome, EndpointDescriptor, FailureKind, JobFailure, JobHandle, JobInput,
-    JobOutput, JobPhase, JobRequest, JobStatus, JobWorkspace, KeyCheck, KeyReader, MediaRef,
-    MediaSpec, PhaseSink, Price, Provider, ProviderError, ProviderFuture, ProviderId, ProviderKey,
+    BlobHash, CancelOutcome, EndpointDescriptor, FailureKind, JobFailure, JobHandle, JobOutput,
+    JobPhase, JobRequest, JobStatus, JobWorkspace, KeyCheck, KeyReader, MediaSpec, PhaseSink,
+    Price, Provider, ProviderError, ProviderFuture, ProviderId, ProviderKey,
 };
 use tokio::time::timeout;
 
@@ -164,11 +164,6 @@ impl Fal {
                 Upload::picture(given, largest.unwrap_or(u64::MAX)).await?;
             }
         }
-        let steady_link = async |steady: Steady, media: &MediaRef, given: &JobInput| {
-            let (copy, how) = (steady.copy(given, workspace), steady.to_string());
-            let link = self.storage.link(&client, media, &how, copy, workspace);
-            unless_cancelled(workspace, link).await
-        };
         for media in request.inputs() {
             let given = given(workspace, media)?;
             let (field, link) = match model.takes {
@@ -183,14 +178,26 @@ impl Fal {
                     let link = self.storage.link(&client, media, "", picture, workspace);
                     (field, unless_cancelled(workspace, link).await?)
                 }
-                Takes::Several { largest, .. } => {
+                Takes::Several {
+                    largest,
+                    largest_sound,
+                    ..
+                } => {
                     let link = match &media.spec {
-                        MediaSpec::Video(_) => {
-                            steady_link(Steady::of(request)?, media, given).await?
+                        MediaSpec::Video(video) => {
+                            let steady = Steady::of(request, video)?;
+                            let copy = steady.copy(given, workspace);
+                            let how = steady.to_string();
+                            let link = self.storage.link(&client, media, &how, copy, workspace);
+                            unless_cancelled(workspace, link).await?
                         }
                         MediaSpec::Audio(_) => {
-                            let sound = Upload::sound(given, workspace);
-                            let link = self.storage.link(&client, media, "", sound, workspace);
+                            let how = largest_sound
+                                .map(|largest| format!(" in {largest} bytes"))
+                                .unwrap_or_default();
+                            let largest = largest_sound.unwrap_or(u64::MAX);
+                            let sound = Upload::sound(given, largest, workspace);
+                            let link = self.storage.link(&client, media, &how, sound, workspace);
                             unless_cancelled(workspace, link).await?
                         }
                         MediaSpec::Image(_) => {
@@ -201,15 +208,6 @@ impl Fal {
                     };
                     links.push(link);
                     continue;
-                }
-                Takes::Video { field } => {
-                    let MediaSpec::Video(video) = &media.spec else {
-                        return Err(ProviderError::Unsupported {
-                            reason: "it takes a video".to_owned(),
-                        });
-                    };
-                    let steady = Steady::all_of(video)?;
-                    (field, steady_link(steady, media, given).await?)
                 }
                 Takes::VideoToMap { field, frames } => {
                     let video = Source::of(given, frames, workspace);

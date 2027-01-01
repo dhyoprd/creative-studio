@@ -10,8 +10,8 @@ use std::io::Read;
 use std::path::Path;
 
 use studio_core::{
-    CancelSignal, FailureKind, JobFailure, JobInput, JobWorkspace, MediaError, MediaSpec,
-    ProviderError, SampleDepth, SoundFormat,
+    AudioSpec, CancelSignal, FailureKind, JobFailure, JobInput, JobWorkspace, MediaError,
+    MediaSpec, ProviderError, SampleDepth, SoundFormat, SoundLayout,
 };
 
 use super::depth::{Services, apart, not_copied, written_in};
@@ -23,9 +23,10 @@ const WHAT: &str = "sound";
 const BLOCK: usize = 48_000;
 
 impl Upload {
-    /// `input`, a sound, or its copy in `workspace`.
+    /// `input`, a sound, or its copy in `workspace`, in `largest` bytes at most.
     pub async fn sound(
         input: &JobInput,
+        largest: u64,
         workspace: &JobWorkspace,
     ) -> Result<Upload, ProviderError> {
         let MediaSpec::Audio(spec) = &input.media.spec else {
@@ -34,9 +35,11 @@ impl Upload {
             });
         };
         let (from, dir) = (input.file.clone(), workspace.dir.clone());
-        let (services, format) = (Services::of(workspace), SoundFormat::of(spec));
+        let services = Services::of(workspace);
+        let format = fitting(spec, largest);
         apart(move |stop| {
-            if let Some(length) = length_of_mp3(&from).map_err(unreadable)? {
+            let length = length_of_mp3(&from).map_err(unreadable)?;
+            if let Some(length) = length.filter(|length| *length <= largest) {
                 return Ok(Upload {
                     what: WHAT,
                     content_type: "audio/mpeg",
@@ -45,12 +48,39 @@ impl Upload {
                     _made: None,
                 });
             }
+            let format = format.ok_or_else(|| ProviderError::Unsupported {
+                reason: format!("the Model takes a sound of {largest} bytes at most"),
+            })?;
             written_in(&dir, WHAT, "audio/wav", |made| {
                 copy(&services, &from, format, made, stop)
             })
         })
         .await
     }
+}
+
+/// How a copy of `sound` is written so that it has `largest` bytes at most: as
+/// the sound is if that fits, or else with one channel, and then with fewer
+/// samples too, which is still more than enough for a voice.
+fn fitting(sound: &AudioSpec, largest: u64) -> Option<SoundFormat> {
+    /// What a WAV has beside its samples is far less.
+    const HEADER: u64 = 1024;
+    const ENOUGH: u32 = 24_000;
+    let whole = SoundFormat::of(sound);
+    let mono = SoundFormat {
+        layout: SoundLayout::Mono,
+        ..whole
+    };
+    let slower = SoundFormat {
+        sample_rate: whole.sample_rate.min(ENOUGH),
+        ..mono
+    };
+    [whole, mono, slower].into_iter().find(|format| {
+        let a_second = u128::from(format.sample_rate) * format.layout.channels() as u128 * 2;
+        let seconds = u128::try_from(sound.duration.num()).unwrap_or(0);
+        let samples = (a_second * seconds).div_ceil(sound.duration.den().into());
+        samples + u128::from(HEADER) <= largest.into()
+    })
 }
 
 /// How many bytes `file` has, if it is an MP3: it begins with a tag, or with a

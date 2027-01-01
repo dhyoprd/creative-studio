@@ -54,7 +54,8 @@ pub struct Limits {
     /// The most Frames of a video it works from. Without it, any number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_frames: Option<u64>,
-    /// The pictures it works from. Any unless it says otherwise.
+    /// The pictures it works from, and those of a video whose lips it moves.
+    /// Any unless it says otherwise.
     #[serde(default, skip_serializing_if = "PictureLimits::is_any")]
     pub picture: PictureLimits,
     /// How it takes a camera, if it makes video. In words unless it says
@@ -509,7 +510,8 @@ pub struct Wishes {
     /// The Control Maps that are to steer it.
     pub controls: Vec<ControlWish>,
     /// How large the picture is that it works from, where that is known and what
-    /// is made has its shape but a size of its own. It isn't part of `source`.
+    /// is made has its shape but a size of its own, or the picture of the video
+    /// whose lips are moved. It isn't part of `source`.
     pub picture: Option<Format>,
     /// How it is to be said, for a Node that speaks. Its text is in `source`.
     pub speech: Option<SpeechWish>,

@@ -2189,12 +2189,15 @@ fn source_and_sound(
             (source, picture, sound)
         }
         _ if fills_up => {
+            // What lip-sync makes is as large as what it works from.
+            let is_lip_sync = capability == Capability::LipSync;
+            let picture = source.frame_size.filter(|_| is_lip_sync);
             // It is filled up to the end of the video before it is sent.
             let sound = match (source.duration, sound_input) {
                 (Some(video), _) => Some(SoundWish::Lasts(video)),
                 (None, sound) => sound.map(SoundWish::AtLeast),
             };
-            (source, None, sound)
+            (source, picture, sound)
         }
         _ => (source, None, None),
     }

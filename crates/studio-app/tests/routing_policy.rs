@@ -31,13 +31,14 @@ fn needs_a_gpu(rejection: &Rejection) -> bool {
     Z_IMAGE_TURBO.contains(&&*rejection.endpoint.0)
 }
 
-/// Whether it says that its Endpoint is for Characters, Control Maps or a
-/// camera that moves, none of which a Node here has.
+/// Whether it says that its Endpoint is for Characters, Control Maps, a camera
+/// that moves or driving audio, none of which a Node here has.
 fn needs_more(rejection: &Rejection) -> bool {
     let more = [
         LimitUnmet::CharacterNeeded,
         LimitUnmet::ControlNeeded,
         LimitUnmet::CameraNeeded,
+        LimitUnmet::DrivingAudioNeeded,
     ];
     let mut more = more
         .map(|unmet| RejectionReason::LimitUnmet { unmet })
