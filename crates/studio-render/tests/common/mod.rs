@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 pub mod panorama;
+pub mod splats;
 pub mod studio;
 
 use serde::Deserialize;

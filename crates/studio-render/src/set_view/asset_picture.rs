@@ -159,17 +159,22 @@ impl SetRenderer {
         check_size(&self.gpu, size.0, size.1)?;
         let aspect = f64::from(size.0) / f64::from(size.1);
         let (view, drawing) = of.view(aspect);
-        let (states, meshes) = self.pieces(&view, |_| file.clone());
+        let (states, meshes, splats) = self.pieces(&view, |_| file.clone());
         match states.into_iter().next() {
             Some(DrawState::Drawn) => {}
             Some(DrawState::Refused(why)) => return Ok(Pictured::Refused(why)),
             Some(DrawState::Waiting) | None => return Ok(Pictured::Waiting),
         }
         let targets = Targets::new(&self.gpu, size.0, size.1);
-        let held = Held { meshes, sky: None };
+        let held = Held {
+            meshes,
+            splats,
+            sky: None,
+        };
         self.paint(&view, &view.view(aspect), drawing, &held, &targets);
         drop(held);
         self.gpu.meshes.make_room_beside_what_is_awaited();
+        self.gpu.splats.make_room_beside_what_is_awaited();
         Ok(Pictured::Drawn(targets.texture))
     }
 }

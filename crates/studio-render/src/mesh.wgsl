@@ -39,6 +39,10 @@ struct Material {
 @group(2) @binding(9) var emissive_picture: texture_2d<f32>;
 @group(2) @binding(10) var emissive_sampler: sampler;
 
+// What the splats in the picture came to be, for what is drawn after them.
+@group(3) @binding(0) var layer: texture_2d<f32>;
+@group(3) @binding(1) var layer_ahead: texture_2d<f32>;
+
 struct Corner {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
@@ -64,6 +68,7 @@ struct Drawn {
     @location(3) uvs: vec4<f32>,
     @location(4) color: vec4<f32>,
     @location(5) @interpolate(flat) mirrors: f32,
+    @location(6) ahead: f32,
 }
 
 @vertex
@@ -79,14 +84,16 @@ fn corner(in: Corner, place: Place) -> Drawn {
     let normal = cross(columns[1], columns[2]) * in.normal.x
         + cross(columns[2], columns[0]) * in.normal.y
         + cross(columns[0], columns[1]) * in.normal.z;
+    let position = eye.to_clip * vec4<f32>(at, 1.0);
     return Drawn(
-        eye.to_clip * vec4<f32>(at, 1.0),
+        position,
         at,
         normal * mirrors,
         vec4<f32>(in.tangent.xyz * rows, in.tangent.w * mirrors),
         in.uvs,
         in.color,
         mirrors,
+        position.w,
     );
 }
 
@@ -200,14 +207,27 @@ fn lit_by(light: Light, surface: Surface) -> vec3<f32> {
     return (mirrors + scatters) * falls * light.color * nearness * cone * cone;
 }
 
-// Linear light, and how solid it is.
 @fragment
 fn paint(in: Drawn, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
+    return shaded(in, is_front);
+}
+
+@fragment
+fn paint_among_splats(
+    in: Drawn,
+    @builtin(front_facing) is_front: bool,
+) -> @location(0) vec4<f32> {
+    let seen = seen_among_splats(layer, layer_ahead, vec2<i32>(in.position.xy), in.ahead);
+    return shaded(in, is_front) * vec4<f32>(1.0, 1.0, 1.0, seen);
+}
+
+// Linear light, and how solid it is.
+fn shaded(in: Drawn, is_front: bool) -> vec4<f32> {
     let covered = textureSample(color_picture, color_sampler, laid(0u, in.uvs));
     let color = material.color * in.color * covered;
     let metallic_roughness =
         textureSample(metallic_roughness_picture, metallic_roughness_sampler, laid(1u, in.uvs));
-    let shaded = textureSample(occlusion_picture, occlusion_sampler, laid(3u, in.uvs)).r;
+    let hollow = textureSample(occlusion_picture, occlusion_sampler, laid(3u, in.uvs)).r;
     let emitted = textureSample(emissive_picture, emissive_sampler, laid(4u, in.uvs)).rgb;
     let bumpy = bumped(in);
     if color.a < material.holes {
@@ -228,7 +248,7 @@ fn paint(in: Drawn, @builtin(front_facing) is_front: bool) -> @location(0) vec4<
     let head_on = mix(vec3<f32>(0.04), color.rgb, metallic);
     let surface = Surface(color.rgb, metallic, roughness, head_on, in.at, normal, away);
     let around = lit_around(surface, fallen, mirrors);
-    var light = around * mix(1.0, shaded, material.occlusion) + material.emissive * emitted;
+    var light = around * mix(1.0, hollow, material.occlusion) + material.emissive * emitted;
     for (var i = 0u; i < u32(surroundings.lights); i++) {
         light += lit_by(lights[i], surface);
     }

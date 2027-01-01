@@ -139,6 +139,11 @@ pub fn a_box_along(
         // Neither smooth nor in other sizes.
         gltf["samplers"] = json!([{"magFilter": 9728, "minFilter": 9728}]);
     }
+    packed_glb(&gltf, &bin)
+}
+
+/// A `.glb` of `gltf`, whose only buffer is `bin`.
+pub fn packed_glb(gltf: &Value, bin: &[u8]) -> Vec<u8> {
     let mut json = gltf.to_string().into_bytes();
     json.resize(json.len().next_multiple_of(4), b' ');
     let mut glb = Vec::new();
@@ -150,7 +155,7 @@ pub fn a_box_along(
     glb.extend(&json);
     glb.extend((bin.len() as u32).to_le_bytes());
     glb.extend(b"BIN\0");
-    glb.extend(&bin);
+    glb.extend(bin);
     glb
 }
 

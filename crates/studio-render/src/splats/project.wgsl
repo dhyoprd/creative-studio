@@ -1,26 +1,33 @@
-// What a pixel needs to know of each Gaussian, and how far away it is.
+// What a pixel needs to know of each Gaussian of a splat, and how far away it is.
 
-// The same as in `draw.wgsl`.
-struct View {
+/// One part of a splat, and from where it is seen.
+struct Part {
+    /// From its own space to the eye's: x to the right, y up and z backward.
     to_eye: mat4x4<f32>,
-    at: vec3<f32>,
+    /// Where the eye is in its own space.
+    eye: vec3<f32>,
+    /// How many Gaussians of the picture come before its own.
+    first: u32,
+    /// How many pixels something as large as it is far away is across and up.
+    focal: vec2<f32>,
+    /// Half of the picture's size, in pixels.
+    half: vec2<f32>,
+    /// What the depth of something is, and how much that falls by one over how far
+    /// ahead it is.
+    depth: vec2<f32>,
     length: u32,
-    /// In pixels.
-    size: vec2<f32>,
-    focal: f32,
     degree: u32,
-    near: f32,
-    far: f32,
+    /// Whether its colours are amounts of light.
+    is_linear: u32,
 }
 
 struct Splat {
     at: vec3<f32>,
-    /// Halves: red and green, blue and opacity.
-    colour: vec2<u32>,
-    /// Halves: the logarithms of its three scales, and its turn's x.
-    scale: vec2<u32>,
-    /// The turn's y and z. Its w is what is left of 1.
-    turn: u32,
+    colour: vec3<f32>,
+    opacity: f32,
+    scale: vec3<f32>,
+    /// A quaternion of length 1.
+    turn: vec4<f32>,
 }
 
 // The same as in `draw.wgsl`.
@@ -31,6 +38,7 @@ struct Shown {
     /// along the other.
     longer: u32,
     shorter: u32,
+    /// Halves: red and green, blue and opacity.
     colour: vec2<u32>,
 }
 
@@ -45,21 +53,48 @@ const LONGEST: f32 = 8192.0;
 /// How far outside the picture one is still laid out as it would be there, as a
 /// share of the picture. Beside the camera there is no end to how long one gets.
 const BESIDE: f32 = 1.2;
+/// Of a key, which sorts the nearest last.
+const NOT_SEEN: u32 = 0xffffffffu;
 
-@group(0) @binding(0) var<uniform> eye: View;
+@group(0) @binding(0) var<uniform> part: Part;
 @group(0) @binding(1) var<storage, read> splats: array<array<u32, 8>>;
 @group(0) @binding(2) var<storage, read> harmonics: array<u32>;
 @group(0) @binding(3) var<storage, read_write> shown: array<Shown>;
 @group(0) @binding(4) var<storage, read_write> order: array<vec2<u32>>;
 
+/// As `words` in `mod.rs` packs it.
 fn splat(index: u32) -> Splat {
     let words = splats[index];
+    let blue_opacity = unpack2x16float(words[4]);
+    let third = unpack2x16float(words[6]).x;
     return Splat(
         bitcast<vec3<f32>>(vec3(words[0], words[1], words[2])),
-        vec2(words[3], words[4]),
-        vec2(words[5], words[6]),
-        words[7],
+        vec3(unpack2x16float(words[3]), blue_opacity.x),
+        blue_opacity.y,
+        exp(vec3(unpack2x16float(words[5]), third)),
+        turn(words[6] >> 16u, words[7]),
     );
+}
+
+/// Its largest part is what the others leave of 1.
+fn turn(low: u32, high: u32) -> vec4<f32> {
+    let parts = vec3(low, high, high >> 16u) & vec3(0x7fffu);
+    let others = (vec3<f32>(parts) - 16383.0) / 16383.0 * sqrt(0.5);
+    let largest = sqrt(max(0.0, 1.0 - dot(others, others)));
+    switch (low >> 15u) | (((high >> 15u) & 1u) << 1u) {
+        case 0u: {
+            return vec4(largest, others);
+        }
+        case 1u: {
+            return vec4(others.x, largest, others.yz);
+        }
+        case 2u: {
+            return vec4(others.xy, largest, others.z);
+        }
+        default: {
+            return vec4(others, largest);
+        }
+    }
 }
 
 /// The nth number of the Gaussian at `index`, three to a harmonic.
@@ -74,25 +109,25 @@ fn harmonic(index: u32, nth: u32) -> vec3<f32> {
 }
 
 fn numbers() -> u32 {
-    return ((eye.degree + 1u) * (eye.degree + 1u) - 1u) * 3u;
+    return ((part.degree + 1u) * (part.degree + 1u) - 1u) * 3u;
 }
 
 /// What it adds to its colour, seen along `d`.
 fn towards(index: u32, d: vec3<f32>) -> vec3<f32> {
     var sum = vec3(0.0);
-    if eye.degree >= 1u {
+    if part.degree >= 1u {
         sum += harmonic(index, 0u) * (-0.4886025 * d.y);
         sum += harmonic(index, 1u) * (0.4886025 * d.z);
         sum += harmonic(index, 2u) * (-0.4886025 * d.x);
     }
-    if eye.degree >= 2u {
+    if part.degree >= 2u {
         sum += harmonic(index, 3u) * (1.0925484 * d.x * d.y);
         sum += harmonic(index, 4u) * (-1.0925484 * d.y * d.z);
         sum += harmonic(index, 5u) * (0.3153916 * (3.0 * d.z * d.z - 1.0));
         sum += harmonic(index, 6u) * (-1.0925484 * d.x * d.z);
         sum += harmonic(index, 7u) * (0.5462742 * (d.x * d.x - d.y * d.y));
     }
-    if eye.degree >= 3u {
+    if part.degree >= 3u {
         let x2 = d.x * d.x;
         let y2 = d.y * d.y;
         let z2 = d.z * d.z;
@@ -119,40 +154,41 @@ fn turned(q: vec4<f32>) -> mat3x3<f32> {
     );
 }
 
+/// As sRGB encodes `light`.
+fn encoded(light: vec3<f32>) -> vec3<f32> {
+    let high = 1.055 * pow(light, vec3(1.0 / 2.4)) - 0.055;
+    return select(high, light * 12.92, light <= vec3(0.0031308));
+}
+
 @compute @workgroup_size(256)
 fn project(@builtin(global_invocation_id) id: vec3<u32>) {
-    let index = id.x;
-    if index >= eye.length {
+    if id.x >= part.length {
         return;
     }
+    let index = part.first + id.x;
     // Last, and nothing of it is drawn.
-    order[index] = vec2(0xffffffffu, index);
+    order[index] = vec2(NOT_SEEN, index);
     shown[index] = Shown(vec3(0.0), 0u, 0u, vec2(0u));
 
-    let splat = splat(index);
-    let at = (eye.to_eye * vec4(splat.at, 1.0)).xyz;
-    let away = -at.z;
-    if away < eye.near || away > eye.far {
+    let splat = splat(id.x);
+    let at = (part.to_eye * vec4(splat.at, 1.0)).xyz;
+    let ahead = -at.z;
+    let depth = part.depth.x - part.depth.y / ahead;
+    if ahead <= 0.0 || depth < 0.0 || depth > 1.0 {
         return;
     }
-    let first = unpack2x16float(splat.scale.x);
-    let second = unpack2x16float(splat.scale.y);
-    let yz = unpack2x16snorm(splat.turn);
-    let xyz = vec3(second.y, yz);
-    let turn = turned(vec4(xyz, sqrt(max(0.0, 1.0 - dot(xyz, xyz)))));
-    let scale = exp(vec3(first, second.x));
-    let view = mat3x3(eye.to_eye[0].xyz, eye.to_eye[1].xyz, eye.to_eye[2].xyz);
-    let sides = view * turn * mat3x3(
-        vec3(scale.x, 0.0, 0.0),
-        vec3(0.0, scale.y, 0.0),
-        vec3(0.0, 0.0, scale.z),
+    let to_eye = mat3x3(part.to_eye[0].xyz, part.to_eye[1].xyz, part.to_eye[2].xyz);
+    let sides = to_eye * turned(splat.turn) * mat3x3(
+        vec3(splat.scale.x, 0.0, 0.0),
+        vec3(0.0, splat.scale.y, 0.0),
+        vec3(0.0, 0.0, splat.scale.z),
     );
     // How the picture changes with where it is.
-    let share = eye.focal / away;
-    let edge = eye.size / (2.0 * eye.focal) * BESIDE;
-    let aside = clamp(at.xy / away, -edge, edge);
-    let right = transpose(sides) * vec3(share, 0.0, share * aside.x);
-    let up = transpose(sides) * vec3(0.0, share, share * aside.y);
+    let share = part.focal / ahead;
+    let edge = part.half / part.focal * BESIDE;
+    let aside = clamp(at.xy / ahead, -edge, edge);
+    let right = transpose(sides) * vec3(share.x, 0.0, share.x * aside.x);
+    let up = transpose(sides) * vec3(0.0, share.y, share.y * aside.y);
     let xx = dot(right, right) + BLUR;
     let xy = dot(right, up);
     let yy = dot(up, up) + BLUR;
@@ -165,22 +201,19 @@ fn project(@builtin(global_invocation_id) id: vec3<u32>) {
 
     let centre = at.xy * share;
     let reach = REACH * long;
-    if any(abs(centre) - reach > eye.size / 2.0) {
+    if any(abs(centre) - reach > part.half) {
         return;
     }
-    let direction = normalize(splat.at - eye.at);
-    let red_green = unpack2x16float(splat.colour.x);
-    let blue_opacity = unpack2x16float(splat.colour.y);
-    let colour = vec3(red_green, blue_opacity.x) + towards(index, direction);
-    let depth = eye.far * (away - eye.near) / (away * (eye.far - eye.near));
+    let direction = normalize(splat.at - part.eye);
+    var colour = max(splat.colour + towards(id.x, direction), vec3(0.0));
+    if part.is_linear != 0u {
+        colour = encoded(colour);
+    }
     shown[index] = Shown(
-        vec3(centre * 2.0 / eye.size, depth),
+        vec3(centre / part.half, depth),
         pack2x16float(along * reach),
         pack2x16float(vec2(-along.y, along.x) * REACH * short),
-        vec2(
-            pack2x16float(max(colour.xy, vec2(0.0))),
-            pack2x16float(vec2(max(colour.z, 0.0), blue_opacity.y)),
-        ),
+        vec2(pack2x16float(colour.xy), pack2x16float(vec2(colour.z, splat.opacity))),
     );
     // The farthest first.
     order[index].x = ~bitcast<u32>(length(at));

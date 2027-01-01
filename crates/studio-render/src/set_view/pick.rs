@@ -1,13 +1,14 @@
 //! What is where the pointer is in the last picture of a Set, and what things stand
 //! on there.
 
-use studio_core::{Light, LightKind, ResolvedSetPiece, SetItemId};
+use studio_core::{Light, LightKind, MediaSpec, ResolvedSetPiece, SetItemId};
 
 use super::drawing::{self, SHINES};
 use super::place::{bounds, placed};
 use super::{DrawState, Drawn, Eye, SetRenderer};
-use crate::meshes::Placed;
+use crate::meshes::GpuMesh;
 use crate::solid::{Ray, Solid, heights_over, outline};
+use crate::uploads::Placed;
 use crate::view::{Matrix, View, along, apply, cross, dot, inverse, length, unit, values};
 
 /// Something in a picture that can be pointed at.
@@ -37,8 +38,8 @@ struct Met {
 /// What there is of a Set Piece, in the picture and for the pointer.
 struct PieceInPicture<'a> {
     piece: &'a ResolvedSetPiece,
-    /// Without one it is the box that it is in.
-    mesh: Option<&'a Placed>,
+    /// Without one, as for a splat, it is the box that it is in.
+    mesh: Option<&'a Placed<GpuMesh>>,
 }
 
 impl PieceInPicture<'_> {
@@ -48,7 +49,7 @@ impl PieceInPicture<'_> {
         let own = ray.through(&back);
         let (far, normal) = match self.mesh {
             Some(placed) => {
-                let solids = placed.mesh.solids();
+                let solids = placed.upload.solids();
                 let hits = solids.filter_map(|solid| solid.hit(&own, near));
                 hits.min_by(|(a, _), (b, _)| a.total_cmp(b))?
             }
@@ -80,7 +81,11 @@ impl PieceInPicture<'_> {
             }
         };
         match self.mesh {
-            Some(placed) => placed.mesh.solids().flat_map(Solid::corners).for_each(take),
+            Some(placed) => placed
+                .upload
+                .solids()
+                .flat_map(Solid::corners)
+                .for_each(take),
             None => corners(bounds(self.piece)).for_each(&mut take),
         }
         extent
@@ -111,7 +116,7 @@ impl PieceInPicture<'_> {
         let [x, y, z, _] = place.map(|[x, y, z, _]| [x, y, z]);
         let mirrored = dot(cross(x, y), z).signum();
         let is_below = &is_below;
-        let floors = mesh.mesh.solids().flat_map(|solid| {
+        let floors = mesh.upload.solids().flat_map(|solid| {
             solid.triangles().filter_map(move |triangle| {
                 let [a, b, c] = triangle.map(|corner| put(&place, corner));
                 let side = |to: [f64; 3]| [0, 1, 2].map(|i| to[i] - a[i]);
@@ -195,9 +200,9 @@ impl Drawn {
         pieces.map(move |(piece, state)| PieceInPicture {
             piece,
             // There is one for each that is drawn, in the same order.
-            mesh: match state {
-                DrawState::Drawn => meshes.next(),
-                DrawState::Waiting | DrawState::Refused(_) => None,
+            mesh: match (state, &piece.media.spec) {
+                (DrawState::Drawn, MediaSpec::Mesh(_)) => meshes.next(),
+                _ => None,
             },
         })
     }
