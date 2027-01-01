@@ -9,7 +9,10 @@ use flate2::read::GzDecoder;
 use ruzstd::decoding::StreamingDecoder;
 use studio_core::{Correction, MediaError, Millionths};
 
-use super::{Gaussian, MAX_DEGREE, Splat, checked_count, color, harmonics, quaternion};
+use super::{
+    Gaussian, MAX_DEGREE, MOST_HARMONICS, Splat, checked_count, color, harmonic_count, quaternion,
+};
+use crate::set_view::{cross, dot};
 use crate::three_d::{MAX_FILE, damaged, too_large, unreadable, unsupported};
 
 /// What one begins with, once it is unpacked if need be.
@@ -34,39 +37,38 @@ pub(in crate::three_d) fn read(mut file: File) -> Result<Option<Splat>, MediaErr
     }
     let mut head = [0; HEADER];
     file.read_exact(&mut head[..2]).map_err(unreadable)?;
-    let unpacked = match head.starts_with(GZIP) {
+    let splat = match head.starts_with(GZIP) {
         true => {
             let whole = io::Cursor::new([head[0], head[1]]).chain(file);
             let mut unpacked = GzDecoder::new(BufReader::new(whole));
-            let found = unpacked.by_ref().take(HEADER as u64);
-            let length = fill(found, &mut head)?;
+            let length = read_up_to(&mut unpacked, &mut head)?;
             if !head.starts_with(MAGIC) {
                 return Ok(None);
             }
             if length < HEADER {
                 return Err(cut_short());
             }
-            let header = Header::read(&head)?;
-            let columns = header.columns(|length| filled(&mut unpacked, length))?;
-            // To the end, where it says whether all was right.
-            let rest = taken(&mut unpacked, MAX_EXTENSIONS)?;
-            let axes = match header.has_extensions {
-                true => axes(&rest)?,
-                false => Axes::usual(),
-            };
-            header.splat(&columns, axes)
+            in_one_stream(&Header::read(&head)?, unpacked)
         }
         false => {
             let mut bytes = head[..2].to_vec();
             file.read_to_end(&mut bytes).map_err(unreadable)?;
-            new(&bytes)
+            in_many_streams(&bytes)
         }
     };
-    unpacked?.checked().map(Some)
+    splat?.checked().map(Some)
 }
 
-/// Reads one of version 4 or later, which is `bytes`.
-fn new(bytes: &[u8]) -> Result<Splat, MediaError> {
+/// Reads one until version 3, of which `unpacked` is all behind the `header`.
+fn in_one_stream(header: &Header, mut unpacked: impl Read) -> Result<Splat, MediaError> {
+    let columns = header.columns(|length| read_exactly(&mut unpacked, length))?;
+    // To the end, where it says whether all was right.
+    let extensions = read_rest(&mut unpacked, MAX_EXTENSIONS)?;
+    header.splat(&columns, &extensions)
+}
+
+/// Reads one since version 4, which is `bytes`.
+fn in_many_streams(bytes: &[u8]) -> Result<Splat, MediaError> {
     let head = bytes.first_chunk::<NEW_HEADER>().ok_or_else(cut_short)?;
     let header = Header::read(head)?;
     let (streams, places) = (usize::from(head[15]), word(&head[16..]) as usize);
@@ -88,18 +90,12 @@ fn new(bytes: &[u8]) -> Result<Splat, MediaError> {
             .ok_or_else(cut_short)?;
         streamed = after;
         let mut stream = StreamingDecoder::new(stream).map_err(|why| wrongly_packed(&why))?;
-        let found = filled(&mut stream, length)?;
+        let found = read_exactly(&mut stream, length)?;
         // One that goes on holds something else than it says.
-        match taken(&mut stream, 0)?.is_empty() {
-            true => Ok(found),
-            false => Err(wrong()),
-        }
+        read_rest(&mut stream, 0)?;
+        Ok(found)
     })?;
-    let axes = match header.has_extensions {
-        true => axes(extensions)?,
-        false => Axes::usual(),
-    };
-    header.splat(&columns, axes)
+    header.splat(&columns, extensions)
 }
 
 struct Header {
@@ -143,7 +139,7 @@ impl Header {
     }
 
     /// How many bytes a rotation takes.
-    fn rotation(&self) -> usize {
+    fn rotation_length(&self) -> usize {
         match self.version {
             2 => 3,
             _ => 4,
@@ -161,24 +157,28 @@ impl Header {
             opacities: next(self.count)?,
             colors: next(self.count * 3)?,
             scales: next(self.count * 3)?,
-            rotations: next(self.count * self.rotation())?,
+            rotations: next(self.count * self.rotation_length())?,
             harmonics: match self.degree {
                 0 => Vec::new(),
-                degree => next(self.count * harmonics(degree) * 3)?,
+                degree => next(self.count * harmonic_count(degree) * 3)?,
             },
         })
     }
 
-    fn splat(&self, columns: &Columns, axes: Axes) -> Result<Splat, MediaError> {
+    fn splat(&self, columns: &Columns, extensions: &[u8]) -> Result<Splat, MediaError> {
+        let axes = match self.has_extensions {
+            true => axes(extensions)?,
+            false => Axes::usual(),
+        };
         let degree = self.degree.min(MAX_DEGREE);
         let mut splat = Splat::new(degree, axes.upright);
         splat.reserve(self.count);
         let fraction = (-f32::from(self.fraction)).exp2();
-        let kept = harmonics(degree);
+        let (kept, turn) = (harmonic_count(degree), self.rotation_length());
         for nth in 0..self.count {
             let three = |column: &[u8]| [0, 1, 2].map(|i| f32::from(column[nth * 3 + i]));
             let position = &columns.positions[nth * 9..][..9];
-            let rotation = &columns.rotations[nth * self.rotation()..][..self.rotation()];
+            let rotation = &columns.rotations[nth * turn..][..turn];
             let mut gaussian = Gaussian {
                 position: [0, 1, 2].map(|i| fixed(&position[i * 3..]) as f32 * fraction),
                 scale: three(&columns.scales).map(|x| (x / 16.0 - 10.0).exp()),
@@ -189,8 +189,8 @@ impl Header {
                 color: three(&columns.colors).map(|x| color((x / 255.0 - 0.5) / COLOR)),
                 opacity: f32::from(columns.opacities[nth]) / 255.0,
             };
-            let each = harmonics(self.degree) * 3;
-            let mut harmonics = [0.0; 45];
+            let each = harmonic_count(self.degree) * 3;
+            let mut harmonics = [0.0; MOST_HARMONICS];
             let found = &columns.harmonics[nth * each..][..kept * 3];
             for (harmonic, byte) in harmonics.iter_mut().zip(found) {
                 *harmonic = (f32::from(*byte) - 128.0) / 128.0;
@@ -227,12 +227,7 @@ impl Axes {
 
     /// By where x, y and z point to.
     fn new([mut x, y, z]: [[f64; 3]; 3]) -> Axes {
-        let across = [
-            y[1] * z[2] - y[2] * z[1],
-            y[2] * z[0] - y[0] * z[2],
-            y[0] * z[1] - y[1] * z[0],
-        ];
-        let is_mirrored = (0..3).map(|i| x[i] * across[i]).sum::<f64>() < 0.0;
+        let is_mirrored = dot(x, cross(y, z)) < 0.0;
         if is_mirrored {
             x = x.map(|side| -side);
         }
@@ -283,7 +278,7 @@ fn axes(mut extensions: &[u8]) -> Result<Axes, MediaError> {
 
 /// Turns `gaussian` and its harmonics into what is seen of them in a mirror that
 /// x goes through.
-fn mirror(gaussian: &mut Gaussian, harmonics: &mut [f32; 45]) {
+fn mirror(gaussian: &mut Gaussian, harmonics: &mut [f32; MOST_HARMONICS]) {
     gaussian.position[0] *= -1.0;
     gaussian.rotation[1] *= -1.0;
     gaussian.rotation[2] *= -1.0;
@@ -331,7 +326,7 @@ fn word(bytes: &[u8]) -> u32 {
 }
 
 /// As many bytes as `length`, or what there is of them.
-fn fill(mut from: impl Read, bytes: &mut [u8]) -> Result<usize, MediaError> {
+fn read_up_to(from: &mut impl Read, bytes: &mut [u8]) -> Result<usize, MediaError> {
     let mut length = 0;
     while length < bytes.len() {
         match from.read(&mut bytes[length..]) {
@@ -345,7 +340,7 @@ fn fill(mut from: impl Read, bytes: &mut [u8]) -> Result<usize, MediaError> {
 }
 
 /// Exactly `length` bytes. Memory is taken only as they come.
-fn filled(from: &mut impl Read, length: usize) -> Result<Vec<u8>, MediaError> {
+fn read_exactly(from: &mut impl Read, length: usize) -> Result<Vec<u8>, MediaError> {
     let mut bytes = Vec::new();
     let found = from.by_ref().take(length as u64).read_to_end(&mut bytes);
     found.map_err(|error| wrongly_packed(&error))?;
@@ -356,7 +351,7 @@ fn filled(from: &mut impl Read, length: usize) -> Result<Vec<u8>, MediaError> {
 }
 
 /// All that is left, which may be `most` bytes.
-fn taken(from: &mut impl Read, most: u64) -> Result<Vec<u8>, MediaError> {
+fn read_rest(from: &mut impl Read, most: u64) -> Result<Vec<u8>, MediaError> {
     let mut bytes = Vec::new();
     let found = from.by_ref().take(most + 1).read_to_end(&mut bytes);
     found.map_err(|error| wrongly_packed(&error))?;

@@ -12,6 +12,7 @@ mod nodes;
 mod pack;
 mod splat;
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Seek};
@@ -82,10 +83,9 @@ impl ThreeD {
 fn of_gltf(bytes: &[u8]) -> Result<ThreeD, MediaError> {
     let document = Document::open(bytes)?;
     let (nodes, places) = (nodes::drawn(&document), nodes::places(&document)?);
-    let is_splat = nodes.iter().filter_map(Node::mesh).any(|mesh| {
-        let mut parts = document.splattings.keys();
-        parts.any(|(of, _)| *of == mesh.index())
-    });
+    let splats: BTreeSet<usize> = document.splattings.keys().map(|(mesh, _)| *mesh).collect();
+    let mut meshes = nodes.iter().filter_map(Node::mesh);
+    let is_splat = meshes.any(|mesh| splats.contains(&mesh.index()));
     if is_splat {
         return splat::of_gltf(&document, &nodes, &places).map(ThreeD::Splat);
     }

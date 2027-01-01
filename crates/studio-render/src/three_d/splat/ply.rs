@@ -6,7 +6,8 @@ use std::io::{BufRead, BufReader, Read};
 
 use studio_core::{Correction, MediaError, Millionths};
 
-use super::{Gaussian, MAX_DEGREE, Splat, checked_count, color, harmonics};
+use super::{Gaussian, MAX_DEGREE, Splat, checked_count, color, harmonic_count};
+use crate::three_d::document::shortened;
 use crate::three_d::{damaged, unreadable, unsupported};
 
 /// What every `.ply` begins with.
@@ -62,12 +63,21 @@ struct Header {
     /// How long it is itself, in bytes.
     length: u64,
     count: u64,
+    /// Whether the vertices come before all else.
+    is_first: bool,
     /// How many bytes one vertex takes.
     stride: usize,
-    /// Where each number of a vertex is in it, and of what type.
-    properties: BTreeMap<String, (usize, String)>,
+    properties: BTreeMap<String, Property>,
     /// The other things it has, such as faces.
     others: Vec<String>,
+}
+
+/// One number of every vertex.
+struct Property {
+    /// Where in the vertex it is, in bytes.
+    at: usize,
+    /// The name of its type.
+    kind: String,
 }
 
 impl Header {
@@ -75,6 +85,7 @@ impl Header {
         let mut header = Header {
             length: 0,
             count: 0,
+            is_first: false,
             stride: 0,
             properties: BTreeMap::new(),
             others: Vec::new(),
@@ -89,20 +100,23 @@ impl Header {
             if !line.ends_with(b"\n") {
                 return Err(damaged("its header has no end"));
             }
-            let line = str::from_utf8(&line).map_err(|_| damaged("its header is no text"))?;
+            // A comment may be in any encoding.
+            let line = String::from_utf8_lossy(&line);
             let words: Vec<&str> = line.split_whitespace().collect();
             match words[..] {
                 ["end_header"] => return Ok(header),
                 ["format", "binary_little_endian", _] => {}
                 ["format", format, ..] => {
                     return Err(unsupported(format!(
-                        "its numbers are {format}, and only binary_little_endian is read"
+                        "its numbers are {}, and only binary_little_endian is read",
+                        shortened(format)
                     )));
                 }
                 ["element", name, count] => {
-                    is_vertex = name == "vertex" && header.others.is_empty();
+                    is_vertex = name == "vertex";
                     match is_vertex {
                         true => {
+                            header.is_first = header.others.is_empty();
                             let count = count.parse().ok();
                             header.count = count
                                 .ok_or_else(|| damaged("its header has no count of vertices"))?;
@@ -126,13 +140,20 @@ impl Header {
             "double" | "float64" => 8,
             _ => {
                 return Err(unsupported(format!(
-                    "its vertices have a {kind}, which no splat has"
+                    "its vertices have a {}, which no splat has",
+                    shortened(kind)
                 )));
             }
         };
-        let place = (self.stride, kind.to_owned());
-        if self.properties.insert(name.to_owned(), place).is_some() {
-            return Err(damaged(format!("its vertices have two {name}")));
+        let property = Property {
+            at: self.stride,
+            kind: kind.to_owned(),
+        };
+        if self.properties.insert(name.to_owned(), property).is_some() {
+            return Err(damaged(format!(
+                "its vertices have two {}",
+                shortened(name)
+            )));
         }
         self.stride += size;
         Ok(())
@@ -157,9 +178,19 @@ impl Header {
                 "it is {what}, and only splats are read from .ply"
             )));
         }
+        if !self.is_first {
+            return Err(unsupported(
+                "something comes before its vertices, which no splat is written with",
+            ));
+        }
+        if !has("scale_2") {
+            return Err(unsupported(
+                "its Gaussians are flat, and only those with three sides are read",
+            ));
+        }
         let rest = self.properties.keys();
         let rest = rest.filter(|name| name.starts_with("f_rest_")).count();
-        let degree = (0..=MAX_DEGREE).find(|degree| harmonics(*degree) * 3 == rest);
+        let degree = (0..=MAX_DEGREE).find(|degree| harmonic_count(*degree) * 3 == rest);
         let degree = degree.ok_or_else(|| {
             unsupported(format!(
                 "its Gaussians have {rest} numbers of harmonics each, which is no degree from 0 \
@@ -167,8 +198,10 @@ impl Header {
             ))
         })?;
         let place = |name: String| match self.properties.get(&name) {
-            Some((at, kind)) if matches!(&**kind, "float" | "float32") => Ok(*at),
-            Some((_, kind)) => Err(unsupported(format!("its {name} is a {kind}, not a float"))),
+            Some(Property { at, kind }) => match &**kind {
+                "float" | "float32" => Ok(*at),
+                _ => Err(unsupported(format!("its {name} is a {kind}, not a float"))),
+            },
             None => Err(damaged(format!("its Gaussians have no {name}"))),
         };
         let three = |name: &str| -> Result<[usize; 3], MediaError> {
@@ -178,7 +211,7 @@ impl Header {
         let [x, y, z] = ["x", "y", "z"].map(|name| place(name.to_owned()));
         let [w, i, j, k] = [0, 1, 2, 3].map(|nth| place(format!("rot_{nth}")));
         // All that are red come first, then all that are green.
-        let each = harmonics(degree);
+        let each = harmonic_count(degree);
         let rest = (0..each).flat_map(|nth| [nth, each + nth, 2 * each + nth]);
         let rest = rest.map(|nth| place(format!("f_rest_{nth}")));
         Ok(Layout {

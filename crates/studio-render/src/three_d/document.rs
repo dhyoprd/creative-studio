@@ -29,6 +29,9 @@ const MAX_LISTED: u64 = 200_000;
 /// The most values that its description has. Each takes far more memory once it
 /// is read than it has letters.
 const MAX_VALUES: usize = 4_000_000;
+/// The most that the description of its meshes has if they are splats. They are
+/// few, and every value of them is taken apart.
+const MAX_SPLAT_VALUES: usize = 400_000;
 /// The most memory that what is unpacked may take, in bytes.
 const MAX_UNPACKED: u64 = 2 << 30;
 
@@ -226,6 +229,9 @@ fn readable(json: &[u8], outline: &Outline) -> Result<(Vec<u8>, Splattings), Med
     if outline.has_splats()
         && let Some(raw) = fields.get("meshes")
     {
+        if values(raw.get().as_bytes()) > MAX_SPLAT_VALUES {
+            return Err(unsupported("its splats are in more parts than are read"));
+        }
         let mut read: Vec<Value> = serde_json::from_str(raw.get()).map_err(unparsed)?;
         for (mesh, value) in read.iter_mut().enumerate() {
             let parts = value.get_mut("primitives").and_then(Value::as_array_mut);

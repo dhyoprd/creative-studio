@@ -58,9 +58,12 @@ pub struct Gaussian {
     pub opacity: f32,
 }
 
+/// How many numbers the harmonics of one Gaussian are at most.
+const MOST_HARMONICS: usize = harmonic_count(MAX_DEGREE) * 3;
+
 /// How many harmonics there are up to `degree`, without the constant one.
-fn harmonics(degree: u8) -> usize {
-    let side = usize::from(degree) + 1;
+const fn harmonic_count(degree: u8) -> usize {
+    let side = degree as usize + 1;
     side * side - 1
 }
 
@@ -84,14 +87,15 @@ impl Splat {
     fn reserve(&mut self, count: usize) {
         self.gaussians.reserve_exact(count);
         self.harmonics
-            .reserve_exact(count * harmonics(self.degree) * 3);
+            .reserve_exact(count * harmonic_count(self.degree) * 3);
     }
 
     /// Adds `gaussian`, unless it makes no sense. Captures have a few of those,
     /// where training went astray.
     fn push(&mut self, mut gaussian: Gaussian, harmonics: impl Iterator<Item = f32>) {
-        let length = gaussian.rotation.iter().map(|x| x * x).sum::<f32>().sqrt();
-        gaussian.rotation = gaussian.rotation.map(|x| x / length);
+        let rotation = gaussian.rotation.map(f64::from);
+        let length = rotation.iter().map(|x| x * x).sum::<f64>().sqrt();
+        gaussian.rotation = rotation.map(|x| (x / length) as f32);
         gaussian.opacity = gaussian.opacity.clamp(0.0, 1.0);
         let is_near = |x: &f32| x.abs() <= REACH;
         let is_size = |x: &f32| (0.0..=REACH).contains(x);

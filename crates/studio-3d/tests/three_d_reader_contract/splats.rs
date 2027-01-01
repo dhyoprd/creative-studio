@@ -37,7 +37,7 @@ fn read(name: &str) -> Vec<u8> {
     std::fs::read(fixture(name)).unwrap()
 }
 
-/// `name` with `to` where it says `from`, which is as long.
+/// `name` with `to` where it says `from`.
 fn replaced(name: &str, from: &[u8], to: &[u8]) -> Vec<u8> {
     let mut bytes = read(name);
     let at = bytes.windows(from.len()).position(|part| part == from);
@@ -114,6 +114,12 @@ pub(super) fn what_is_no_splat_is_refused_with_what_it_is(reader: &dyn ThreeDRea
         element face 1\r\nproperty list uchar int vertex_indices\r\nend_header\r\n\0";
     let text = replaced("splat.ply", b"binary_little_endian", b"ascii");
     let fewer = replaced("splat.ply", b"property float f_rest_44\n", b"");
+    let flat = replaced("splat.ply", b"property float scale_2\n", b"");
+    let behind = replaced(
+        "splat.ply",
+        b"element vertex 5\n",
+        b"element camera 1\nproperty float fov\nelement vertex 5\n",
+    );
     let double = replaced("splat.ply", b"float scale_1", b"double scale_1");
     let both = changed("splat.glb", |json| {
         let part = json!({"attributes": {"POSITION": 0}, "mode": 0});
@@ -126,6 +132,8 @@ pub(super) fn what_is_no_splat_is_refused_with_what_it_is(reader: &dyn ThreeDRea
         (&text, "ascii"),
         (&read("splat.compressed.ply"), "compressed .ply"),
         (&fewer, "44 numbers"),
+        (&flat, "flat"),
+        (&behind, "before its vertices"),
         (&double, "double"),
         (&both, "both splats and meshes"),
     ] {
@@ -144,6 +152,7 @@ pub(super) fn versions_and_kernels_that_are_not_read_are_named(reader: &dyn Thre
             part["extensions"]["KHR_gaussian_splatting"][name] = value;
         })
     };
+    let packed = json!({"KHR_gaussian_splatting_compression_spz_2": {"bufferView": 0}});
     let node = |node: Value| changed("splat.glb", |json| json["nodes"] = json!([node]));
     let compressed = changed("splat.glb", |json| {
         json["extensionsRequired"] = json!(["KHR_gaussian_splatting_compression_spz_2"]);
@@ -158,6 +167,11 @@ pub(super) fn versions_and_kernels_that_are_not_read_are_named(reader: &dyn Thre
         (splatting("kernel", json!("cube")), "kernel cube"),
         (splatting("colorSpace", json!("rec2020")), "rec2020"),
         (splatting("projection", json!("fisheye")), "fisheye"),
+        (splatting("sortingMethod", json!("zDepth")), "zDepth"),
+        (
+            splatting("extensions", packed),
+            "KHR_gaussian_splatting_compression_spz_2",
+        ),
         (compressed, "KHR_gaussian_splatting_compression_spz_2"),
         (node(json!({"mesh": 0, "scale": [1, 2, 1]})), "stretched"),
         (node(json!({"mesh": 0, "scale": [-1, 1, 1]})), "mirrored"),
@@ -168,6 +182,54 @@ pub(super) fn versions_and_kernels_that_are_not_read_are_named(reader: &dyn Thre
         let reason = reason(&refusal);
         assert!(reason.contains(expected), "{expected}: {reason}");
     }
+}
+
+/// What the format asks for and isn't there is not taken for something else.
+pub(super) fn a_splat_that_says_too_little_is_damaged(reader: &dyn ThreeDReader) {
+    for name in ["kernel", "colorSpace"] {
+        let less = changed("splat.glb", |json| {
+            let part = &mut json["meshes"][0]["primitives"][0];
+            let splatting = &mut part["extensions"]["KHR_gaussian_splatting"];
+            splatting.as_object_mut().unwrap().remove(name);
+        });
+        let refusal = refused(reader, &less);
+
+        assert!(matches!(refusal, MediaError::Decode { .. }));
+        assert!(reason(&refusal).contains("doesn't say"), "{name}");
+    }
+}
+
+/// A comment may be in whatever encoding its writer had.
+pub(super) fn a_comment_may_be_in_any_encoding(reader: &dyn ThreeDReader) {
+    let bytes = replaced(
+        "splat.ply",
+        b"element vertex",
+        b"comment Jos\xE9\nelement vertex",
+    );
+    assert_eq!(found(reader, &bytes).gaussians, 5);
+}
+
+/// A few kilobytes name every part of a mesh in every node, which would be far
+/// more than there is memory for.
+pub(super) fn parts_shown_again_and_again_are_refused(reader: &dyn ThreeDReader) {
+    let many = changed("splat.glb", |json| {
+        for accessor in json["accessors"].as_array_mut().unwrap() {
+            accessor.as_object_mut().unwrap().remove("bufferView");
+            accessor["count"] = json!(1);
+        }
+        let part = json["meshes"][0]["primitives"][0].clone();
+        json["meshes"][0]["primitives"] = json!(vec![part; 1100]);
+        json["nodes"] = json!(vec![json!({"mesh": 0}); 1100]);
+        json["scenes"] = json!([{"nodes": (0..1100).collect::<Vec<_>>()}]);
+    });
+    let refusal = reason(&refused(reader, &many));
+    assert!(refusal.contains("more than 1 million parts"), "{refusal}");
+
+    let long = changed("splat.glb", |json| {
+        json["meshes"][0]["weights"] = json!(vec![0; 400_001]);
+    });
+    let refusal = reason(&refused(reader, &long));
+    assert!(refusal.contains("more parts than are read"), "{refusal}");
 }
 
 /// A file that ends early is never taken for a smaller one.

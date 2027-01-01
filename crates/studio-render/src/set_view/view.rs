@@ -175,7 +175,7 @@ impl Orbit {
 }
 
 /// `matrix` times `point`.
-fn apply(matrix: &Matrix, point: [f64; 4]) -> [f64; 4] {
+pub(crate) fn apply(matrix: &Matrix, point: [f64; 4]) -> [f64; 4] {
     std::array::from_fn(|row| {
         (0..4)
             .map(|column| matrix[column][row] * point[column])
@@ -188,8 +188,16 @@ pub(crate) fn after(matrix: &Matrix, other: &Matrix) -> Matrix {
     other.map(|column| apply(matrix, column))
 }
 
-pub(super) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub(crate) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+pub(crate) fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 
 /// `length` from `from` in the direction `axis`.

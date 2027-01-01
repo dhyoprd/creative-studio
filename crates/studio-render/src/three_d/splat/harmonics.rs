@@ -1,7 +1,7 @@
 //! Turning the spherical harmonics that colour a Gaussian by where it is seen
 //! from.
 
-use super::harmonics;
+use super::harmonic_count;
 
 /// The harmonics of the first three degrees along `d`, without the constant one.
 /// Their order and signs are those that captures are trained with.
@@ -39,7 +39,7 @@ impl Turning {
     pub(super) fn new(degree: u8, turn: [[f64; 3]; 3]) -> Turning {
         let before = |d: [f64; 3]| turn.map(|column| (0..3).map(|i| column[i] * d[i]).sum());
         let degrees = (1..=degree).map(|degree| {
-            let (first, size) = (harmonics(degree - 1), 2 * usize::from(degree) + 1);
+            let (first, size) = (harmonic_count(degree - 1), 2 * usize::from(degree) + 1);
             // What is seen along enough directions after the turn is what was
             // seen along where they were before it.
             let directions = directions(size);

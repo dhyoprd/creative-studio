@@ -19,13 +19,13 @@ impl ThreeDReader for Reader {
             Some(ThreeD::Mesh(mesh)) => MediaSpec::Mesh(MeshSpec {
                 triangles: mesh.triangles(),
                 materials: mesh.materials() as u32,
-                bounds: exact(mesh.bounds())?,
+                bounds: bounding_box(mesh.bounds())?,
                 animated: mesh.animated,
             }),
             Some(ThreeD::Splat(splat)) => MediaSpec::Splat(SplatSpec {
                 gaussians: splat.gaussians.len() as u64,
                 degree: splat.degree,
-                bounds: exact(splat.bounds())?,
+                bounds: bounding_box(splat.bounds())?,
                 upright: splat.upright,
             }),
             None => {
@@ -47,8 +47,8 @@ impl ThreeDReader for Reader {
     }
 }
 
-/// What is exactly as large as `corners` are apart.
-fn exact(corners: Option<[[f32; 3]; 2]>) -> Result<BoundingBox, MediaError> {
+/// The box between `corners`.
+fn bounding_box(corners: Option<[[f32; 3]; 2]>) -> Result<BoundingBox, MediaError> {
     let [from, to] = corners.ok_or_else(|| MediaError::Unsupported {
         reason: "there is nothing in it".to_owned(),
     })?;

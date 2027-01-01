@@ -3,7 +3,7 @@
 
 use studio_core::{Camera, CameraKey, CameraPath, Format, Millionths, Rational};
 
-use super::view::{View, along, dot};
+use super::view::{View, along, cross, dot};
 
 /// Colours in linear light.
 type Colour = [f32; 3];
@@ -259,14 +259,6 @@ pub(super) fn position(camera: &Camera) -> [f64; 3] {
 fn unit(vector: [f64; 3]) -> [f64; 3] {
     let length = dot(vector, vector).sqrt();
     vector.map(|x| x / length)
-}
-
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
 }
 
 #[cfg(test)]

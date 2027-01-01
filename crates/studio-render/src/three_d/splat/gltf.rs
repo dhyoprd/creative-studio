@@ -5,19 +5,28 @@ use std::collections::BTreeMap;
 use gltf::Node;
 use gltf::mesh::Mode;
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 use serde_json::Value;
 use studio_core::{Correction, MediaError};
 
 use super::harmonics::Turning;
-use super::{Gaussian, MAX_DEGREE, Splat, checked_count, color, harmonics, quaternion, turned};
-use crate::set_view::Matrix;
-use crate::three_d::document::Document;
+use super::{
+    Gaussian, MAX_DEGREE, MOST_HARMONICS, Splat, checked_count, color, harmonic_count, quaternion,
+    turned,
+};
+use crate::set_view::{Matrix, apply, cross, dot};
+use crate::three_d::document::{Document, shortened};
+use crate::three_d::mesh::{MAX_SURFACES, within};
 use crate::three_d::{damaged, unsupported};
 
 /// What begins the name of each attribute that only a splat has. The crate that
 /// reads glTF takes none of those.
 const OWN: &str = "KHR_gaussian_splatting:";
 pub(in crate::three_d) const NAME: &str = "KHR_gaussian_splatting";
+
+/// The colour spaces: as sRGB encodes them, and as amounts of light.
+const ENCODED: &str = "srgb_rec709_display";
+const LINEAR: &str = "lin_rec709_display";
 
 /// How unlike its sides a node may be scaled, or how far from right angles they
 /// may be, and still only turn and scale.
@@ -34,12 +43,13 @@ pub(in crate::three_d) struct Splatting {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Way {
-    #[serde(default)]
-    kernel: String,
-    #[serde(default)]
-    color_space: String,
-    #[serde(default)]
+    kernel: Option<String>,
+    color_space: Option<String>,
     projection: Option<String>,
+    sorting_method: Option<String>,
+    /// What changes any of that, or how the splat is packed.
+    #[serde(default)]
+    extensions: BTreeMap<String, IgnoredAny>,
 }
 
 impl Splatting {
@@ -78,28 +88,40 @@ impl Splatting {
 
     /// Refuses what isn't drawn as the Gaussians that we know.
     fn check(&self) -> Result<(), MediaError> {
-        let Way {
-            kernel,
-            color_space,
-            projection,
-        } = &self.way;
-        let what = match () {
-            _ if kernel != "ellipse" => format!("kernel {kernel}"),
-            _ if !["srgb_rec709_display", "lin_rec709_display"].contains(&&**color_space) => {
-                format!("colours in {color_space}")
+        let way = &self.way;
+        let known: [(&str, &Option<String>, &[&str]); 4] = [
+            ("kernel", &way.kernel, &["ellipse"]),
+            ("colour space", &way.color_space, &[ENCODED, LINEAR]),
+            ("projection", &way.projection, &["perspective"]),
+            ("sorting method", &way.sorting_method, &["cameraDistance"]),
+        ];
+        for (what, found, known) in known {
+            match found {
+                Some(found) if !known.contains(&&**found) => {
+                    return Err(unsupported(format!(
+                        "its splat has the {what} {}, which isn't read",
+                        shortened(found)
+                    )));
+                }
+                _ => {}
             }
-            _ => match projection.as_deref() {
-                None | Some("perspective") => return Ok(()),
-                Some(projection) => format!("projection {projection}"),
-            },
-        };
-        Err(unsupported(format!(
-            "its splat has the {what}, which isn't read"
-        )))
+        }
+        if way.kernel.is_none() || way.color_space.is_none() {
+            return Err(damaged(
+                "it doesn't say what its splat's kernel and colour space are",
+            ));
+        }
+        match way.extensions.keys().next() {
+            Some(name) => Err(unsupported(format!(
+                "its splat needs {}, which isn't supported",
+                shortened(name)
+            ))),
+            None => Ok(()),
+        }
     }
 
     fn is_linear(&self) -> bool {
-        self.way.color_space == "lin_rec709_display"
+        self.way.color_space.as_deref() == Some(LINEAR)
     }
 
     /// The highest degree that it has harmonics of.
@@ -131,18 +153,16 @@ pub(in crate::three_d) fn read(
     nodes: &[Node<'_>],
     places: &[Matrix],
 ) -> Result<Splat, MediaError> {
-    let shown = nodes.iter().filter_map(|node| Some((node, node.mesh()?)));
-    let parts: Vec<_> = shown
-        .flat_map(|(node, mesh)| {
-            let place = places[node.index()];
-            mesh.primitives()
-                .map(move |part| (place, mesh.index(), part))
-        })
-        .collect();
     let mut splattings = Vec::new();
     let mut count = 0;
-    for (place, mesh, part) in &parts {
-        let Some(splatting) = document.splattings.get(&(*mesh, part.index())) else {
+    let shown = nodes.iter().filter_map(|node| Some((node, node.mesh()?)));
+    let parts = shown.flat_map(|(node, mesh)| {
+        let of = (&places[node.index()], mesh.index());
+        mesh.primitives().map(move |part| (of, part))
+    });
+    for ((place, mesh), part) in parts {
+        within(splattings.len() as u64 + 1, MAX_SURFACES, "parts")?;
+        let Some(splatting) = document.splattings.get(&(mesh, part.index())) else {
             return Err(unsupported(
                 "it has both splats and meshes, and an Asset is one or the other",
             ));
@@ -207,9 +227,9 @@ fn add(
     let turning = Turning::new(degree, stands.turn);
     let turn = quaternion(stands.turn).map(|part| part as f32);
     let size = stands.size as f32;
-    let all = harmonics(splat.degree) * 3;
+    let all = harmonic_count(splat.degree) * 3;
     for (nth, position) in positions.into_iter().enumerate() {
-        let mut harmonics = [0.0; 45];
+        let mut harmonics = [0.0; MOST_HARMONICS];
         for (harmonic, found) in harmonics.as_chunks_mut::<3>().0.iter_mut().zip(&found) {
             *harmonic = found[nth];
         }
@@ -240,25 +260,19 @@ struct Stands {
 impl Stands {
     fn at(place: &Matrix) -> Result<Stands, MediaError> {
         let [x, y, z, _] = place.map(|[x, y, z, _]| [x, y, z]);
-        let dot = |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| a[i] * b[i]).sum::<f64>();
         let sizes = [x, y, z].map(|side| dot(side, side).sqrt());
         let size = sizes.iter().sum::<f64>() / 3.0;
         let turn = [x, y, z].map(|side| side.map(|part| part / size));
         let [x, y, z] = turn;
-        let across = [
-            x[1] * y[2] - x[2] * y[1],
-            x[2] * y[0] - x[0] * y[2],
-            x[0] * y[1] - x[1] * y[0],
-        ];
         let is_even = sizes.iter().all(|side| (side / size - 1.0).abs() < EVEN)
             && [dot(x, y), dot(y, z), dot(z, x)]
                 .iter()
                 .all(|off| off.abs() < EVEN)
-            && dot(across, z) > 0.0;
+            && dot(cross(x, y), z) > 0.0;
         if !is_even {
             return Err(unsupported(
-                "its splat is stretched, skewed or mirrored by its node, and Gaussians can only \
-                 be turned and scaled",
+                "its splat is stretched, skewed or mirrored by its node, and it is read only as \
+                 turned and scaled evenly",
             ));
         }
         Ok(Stands {
@@ -271,7 +285,7 @@ impl Stands {
 
     fn place(&self, position: [f32; 3]) -> [f32; 3] {
         let [x, y, z] = position.map(f64::from);
-        let [right, up, back, at] = self.place;
-        [0, 1, 2].map(|i| (right[i] * x + up[i] * y + back[i] * z + at[i]) as f32)
+        let [x, y, z, _] = apply(&self.place, [x, y, z, 1.0]);
+        [x, y, z].map(|side| side as f32)
     }
 }

@@ -12,10 +12,10 @@ use studio_core::MediaError;
 
 use super::document::Document;
 use super::{MAX_TRIANGLES, MAX_VERTICES, damaged, draco, unsupported};
-use crate::set_view::{Matrix, after};
+use crate::set_view::{Matrix, after, cross, dot};
 
 /// The most surfaces that one is made of, wherever they are.
-const MAX_SURFACES: u64 = 1_000_000;
+pub(super) const MAX_SURFACES: u64 = 1_000_000;
 
 /// Everything that is drawn of a mesh.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -537,7 +537,7 @@ fn used(corners: &[u32], count: usize) -> (Vec<u32>, Vec<u32>) {
     (used, corners)
 }
 
-fn within(count: u64, most: u64, what: &str) -> Result<(), MediaError> {
+pub(super) fn within(count: u64, most: u64, what: &str) -> Result<(), MediaError> {
     match count <= most {
         true => Ok(()),
         false => Err(unsupported(format!(
@@ -569,7 +569,7 @@ impl Turn {
     fn of(place: Matrix) -> Turn {
         let [x, y, z] = [0, 1, 2].map(|i| [place[i][0], place[i][1], place[i][2]]);
         let across = cross(y, z);
-        let mirrors = (0..3).map(|i| x[i] * across[i]).sum::<f64>() < 0.0;
+        let mirrors = dot(x, across) < 0.0;
         let sign = if mirrors { -1.0 } else { 1.0 };
         let upright = [across, cross(z, x), cross(x, y)].map(|column| column.map(|v| sign * v));
         Turn {
@@ -595,14 +595,6 @@ fn flatten(vertices: &mut [Vertex], indices: &[u32]) {
             vertices[corner].normal = normal;
         }
     }
-}
-
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
 }
 
 fn minus(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {

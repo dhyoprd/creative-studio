@@ -17392,14 +17392,13 @@
         },
         "upright": {
           "$ref": "#/$defs/Correction",
-          "description": "What makes it upright, by what its format says of its axes."
+          "description": "What makes it upright, by what its format says of its axes. An Asset of it\nstarts with this, and from then on only the Asset's own correction counts."
         }
       },
       "required": [
         "gaussians",
         "degree",
-        "bounds",
-        "upright"
+        "bounds"
       ],
       "type": "object"
     },

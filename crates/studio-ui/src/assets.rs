@@ -9,7 +9,7 @@
 use egui::{Align, Layout, RichText, Sense, Ui, UiBuilder, vec2};
 use studio_core::{
     Asset, AssetId, BoundingBox, DriftSource, MediaKind, MediaSpec, NodeTypeDescriptor, NodeTypeId,
-    Project, Rational, VideoSound,
+    Project, Rational, SplatSpec, VideoSound,
 };
 
 use crate::Panel;
@@ -155,10 +155,11 @@ fn what(ui: &mut Ui, asset: &Asset) {
             ui.label(size_text_3d(&splat.bounds.corrected(&asset.correction)));
             if splat.is_heavy() {
                 ui.colored_label(legible::warning(ui.visuals()), "Heavy")
-                    .on_hover_text(
-                        "It has more than a million Gaussians, and a Set with it may be slow to \
-                         draw. Fewer are made by programs that edit splats",
-                    );
+                    .on_hover_text(format!(
+                        "It has more than {}, and a Set with it may be slow to draw. A program \
+                         that edits splats can make one with fewer",
+                        count_text(SplatSpec::BUDGET, "Gaussian")
+                    ));
             }
         }
     }

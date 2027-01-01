@@ -610,6 +610,9 @@ contract_suite!(
         a_changed_byte_does_no_harm,
         counts_that_lie_are_refused,
         what_unpacks_to_more_than_it_says_is_refused,
+        a_splat_that_says_too_little_is_damaged,
+        a_comment_may_be_in_any_encoding,
+        parts_shown_again_and_again_are_refused,
         gaussians_that_make_no_sense_are_left_out,
         other_compressed_files_are_left_to_others,
     ]

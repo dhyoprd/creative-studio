@@ -222,16 +222,21 @@ pub struct SplatSpec {
     pub degree: u8,
     /// Where the Gaussians' middles are.
     pub bounds: BoundingBox,
-    /// What makes it upright, by what its format says of its axes.
+    /// What makes it upright, by what its format says of its axes. An Asset of it
+    /// starts with this, and from then on only the Asset's own correction counts.
+    #[serde(default, skip_serializing_if = "Correction::is_none")]
     pub upright: Correction,
 }
 
 impl SplatSpec {
-    /// Whether it has more Gaussians than are drawn smoothly: one is drawn
-    /// whole, however small it is to be seen. What is heavy is a matter of the
-    /// GPU, and a million leaves some room on one of the middle range.
+    /// The most Gaussians of one that isn't heavy. All of them are drawn, however
+    /// small it is to be seen, and a million leave some room on a GPU of the
+    /// middle range.
+    pub const BUDGET: u64 = 1_000_000;
+
+    /// Whether it has more than are sure to be drawn smoothly.
     pub fn is_heavy(&self) -> bool {
-        self.gaussians > 1_000_000
+        self.gaussians > Self::BUDGET
     }
 }
 
@@ -274,7 +279,8 @@ impl BoundingBox {
                 pick(row[axis] * from, row[axis] * to)
             });
             let side = parts.sum::<f64>() * correction.scale.value();
-            Millionths::new(side).unwrap_or(Millionths::MAX)
+            let most = Millionths::MAX.value();
+            Millionths::new(side.clamp(-most, most)).unwrap_or(Millionths::MAX)
         };
         BoundingBox {
             from: turn.map(|row| side(row, f64::min)),
@@ -838,6 +844,13 @@ mod tests {
         assert_eq!(bounds.corrected(&Correction::NONE), bounds);
         assert_eq!(corrected.from, corner([-2.0, -10.0, 0.0]));
         assert_eq!(corrected.to, corner([2.0, 6.0, 4.0]));
+        let vast = Correction {
+            scale: Millionths::MAX,
+            ..Correction::NONE
+        };
+        let corrected = bounds.corrected(&vast);
+        assert_eq!(corrected.from[0].value(), -Millionths::MAX.value());
+        assert_eq!(corrected.to[0], Millionths::MAX);
     }
 
     /// Bundles store an Asset's spec as this JSON, so what an older project
@@ -856,6 +869,10 @@ mod tests {
             (
                 r#"{"kind":"mesh","triangles":12,"materials":1,"bounds":{"from":[-500000,0,-500000],"to":[500000,1000000,500000]},"animated":true}"#,
                 MediaKind::Mesh,
+            ),
+            (
+                r#"{"kind":"splat","gaussians":1000,"degree":3,"bounds":{"from":[0,0,0],"to":[1,1,1]}}"#,
+                MediaKind::Splat,
             ),
             (
                 r#"{"kind":"splat","gaussians":1000,"degree":3,"bounds":{"from":[0,0,0],"to":[1,1,1]},"upright":{"rotation":[0,0,1000000,0],"scale":1000000}}"#,
