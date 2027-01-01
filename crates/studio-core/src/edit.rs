@@ -905,21 +905,16 @@ impl Change {
                 };
                 (Edit::All(edits), Some(report))
             }
-            Change::ImportMedia(Ingested {
-                name,
-                blob,
-                spec,
-                correction,
-            }) => {
+            Change::ImportMedia(Ingested { name, blob, spec }) => {
                 let id = state.next_ids.asset();
                 let asset = Asset {
                     id,
                     name,
                     blob,
+                    correction: spec.upright(),
                     spec,
                     user_media: true,
                     made_with: Vec::new(),
-                    correction,
                 };
                 (Edit::InsertAsset { asset }, Some(Report::Asset(id)))
             }

@@ -74,7 +74,6 @@ pub(crate) struct Ingested {
     pub(crate) name: String,
     pub(crate) blob: BlobHash,
     pub(crate) spec: MediaSpec,
-    pub(crate) correction: Correction,
 }
 
 /// What reads the media that comes from outside, which may be of any kind.
@@ -104,7 +103,7 @@ pub(crate) fn ingest_any(
     };
     let found = (readers.three_d.inspect(staged.path())).map_err(|error| refused(path, error))?;
     match found {
-        Some(found) => keep(staged, path, found.spec, found.correction),
+        Some(spec) => keep(staged, path, spec),
         None => probe(staged, &*readers.media, path),
     }
 }
@@ -132,26 +131,16 @@ fn stage<'a>(blobs: &'a BlobStore, path: &Path) -> Result<Staged<'a>, Error> {
 fn probe(staged: Staged<'_>, reader: &dyn MediaReader, path: &Path) -> Result<Ingested, Error> {
     let spec = reader.probe(staged.path());
     let spec = spec.map_err(|error| refused(path, error))?;
-    keep(staged, path, spec, Correction::NONE)
+    keep(staged, path, spec)
 }
 
-fn keep(
-    staged: Staged<'_>,
-    path: &Path,
-    spec: MediaSpec,
-    correction: Correction,
-) -> Result<Ingested, Error> {
+fn keep(staged: Staged<'_>, path: &Path, spec: MediaSpec) -> Result<Ingested, Error> {
     let blob = staged.place().map_err(Error::storage)?;
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| blob.to_hex());
-    Ok(Ingested {
-        name,
-        blob,
-        spec,
-        correction,
-    })
+    Ok(Ingested { name, blob, spec })
 }
 
 fn unreadable(path: &Path, reason: String) -> Error {

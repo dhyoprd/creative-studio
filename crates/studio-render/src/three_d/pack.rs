@@ -13,7 +13,7 @@ use serde_json::value::{RawValue, to_raw_value};
 use studio_core::MediaError;
 
 use super::document::{Outline, shortened, unparsed};
-use super::{MAX_FILE, container, damaged, read, unsupported};
+use super::{MAX_FILE, container, damaged, gltf, opened, unsupported};
 
 /// A part of a description, of which nothing is read but the names in it.
 type Fields = BTreeMap<String, Box<RawValue>>;
@@ -21,7 +21,8 @@ type Fields = BTreeMap<String, Box<RawValue>>;
 /// The `.glb` that the glTF at `file` is together with the files it needs, all
 /// of them below its own folder. `None` if it needs none, or is no glTF.
 pub(crate) fn packed(file: &Path) -> Result<Option<Vec<u8>>, MediaError> {
-    let Some(bytes) = read(file)? else {
+    let (opened, head) = opened(file)?;
+    let Some(bytes) = gltf(opened, &head)? else {
         return Ok(None);
     };
     let container = container::open(&bytes)?;

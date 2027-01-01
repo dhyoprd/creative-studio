@@ -10,7 +10,7 @@ use crate::frames::{FrameError, FrameOptions, FramePublisher, FrameSubscriptionH
 use crate::machine::Machine;
 use crate::media::{
     Frame, FrameRequest, FrameStream, MediaError, MediaReader, MediaSink, MediaSpec, MediaWriter,
-    ThreeDFound, ThreeDReader, VideoEncoding,
+    ThreeDReader, VideoEncoding,
 };
 use crate::node_types::NodeRegistry;
 use crate::playback::{
@@ -135,7 +135,7 @@ impl MediaReader for NoMedia {
 }
 
 impl ThreeDReader for NoMedia {
-    fn inspect(&self, _: &Path) -> Result<Option<ThreeDFound>, MediaError> {
+    fn inspect(&self, _: &Path) -> Result<Option<MediaSpec>, MediaError> {
         Ok(None)
     }
 

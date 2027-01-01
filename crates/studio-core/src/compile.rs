@@ -4506,6 +4506,7 @@ mod tests {
         let splat = MediaSpec::Splat(SplatSpec {
             gaussians: 1,
             degree: 0,
+            upright: Default::default(),
             bounds,
         });
         for spec in [mesh, splat] {

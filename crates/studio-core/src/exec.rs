@@ -563,6 +563,7 @@ mod tests {
         let splat = MediaSpec::Splat(SplatSpec {
             gaussians: 1,
             degree: 0,
+            upright: Default::default(),
             bounds: BoundingBox {
                 from: [Millionths::ZERO; 3],
                 to: [Millionths::ZERO; 3],

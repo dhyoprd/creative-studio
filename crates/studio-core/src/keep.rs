@@ -6,7 +6,7 @@ use crate::error::Error;
 use crate::exec::MediaRef;
 use crate::graph::PortRef;
 use crate::made_with::{self, Behind, MadeWith};
-use crate::media::{Correction, MediaReader};
+use crate::media::MediaReader;
 use crate::model::Project;
 use crate::node_types::NodeRegistry;
 use crate::ordered::check_name;
@@ -39,12 +39,11 @@ impl Made {
         Asset {
             id,
             name,
+            correction: self.media.spec.upright(),
             blob: self.media.blob,
             spec: self.media.spec,
             user_media: self.user_media,
             made_with: self.made_with,
-            // What a Node makes in 3D is a mesh, which is upright.
-            correction: Correction::NONE,
         }
     }
 }

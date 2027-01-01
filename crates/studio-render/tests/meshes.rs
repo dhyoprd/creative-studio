@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use studio_render::{Gltf, Mesh, Vertex};
+use studio_render::{Mesh, ThreeD, Vertex};
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -13,8 +13,14 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 fn mesh(name: &str) -> Mesh {
-    let gltf = Gltf::open(&fixture(name)).unwrap().expect("it is a glTF");
-    gltf.mesh().unwrap()
+    read(&fixture(name))
+}
+
+fn read(file: &Path) -> Mesh {
+    match ThreeD::read(file).unwrap() {
+        Some(ThreeD::Mesh(mesh)) => mesh,
+        other => panic!("expected a mesh, got {other:?}"),
+    }
 }
 
 /// The `.glb` at `name` with `to`, which is no longer, where its JSON says
@@ -31,7 +37,7 @@ fn changed(name: &str, from: &str, to: &str) -> Mesh {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("changed.glb");
     std::fs::write(&file, changed).unwrap();
-    Gltf::open(&file).unwrap().unwrap().mesh().unwrap()
+    read(&file)
 }
 
 /// The corners of every triangle, in an order that no packing changes.

@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use studio_core::{CameraPath, ColorMeta, ColorRange, Format, Frame, PixelFormat, Rational};
 
-pub(crate) use view::after;
 pub use view::{Matrix, Orbit, View};
+pub(crate) use view::{after, apply, cross, dot};
 
 use crate::compositor::{CANVAS, check_size, extent};
 use crate::display::{Display, canvas_texture, display_texture};

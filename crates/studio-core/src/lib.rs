@@ -164,8 +164,7 @@ pub use media::{
     AudioSpec, BoundingBox, ColorMeta, ColorRange, Correction, Frame, FrameRequest, FrameStream,
     ImageSpec, MediaError, MediaKind, MediaReader, MediaSink, MediaSpec, MediaWriter, MeshSpec,
     PixelFormat, PlaybackStream, SampleDepth, SampleSink, SampleStream, SoundFormat, SoundLayout,
-    SplatSpec, ThreeDFound, ThreeDReader, VideoCodec, VideoEncoding, VideoSound, VideoSpec,
-    YuvMatrix,
+    SplatSpec, ThreeDReader, VideoCodec, VideoEncoding, VideoSound, VideoSpec, YuvMatrix,
 };
 pub use mixing::{ClipSound, ClipSoundChange, Gain, Pan, TrackSound};
 pub use model::{EditRate, Format, Project, ProjectId, Resolution, Revision};

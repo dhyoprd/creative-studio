@@ -21,6 +21,7 @@ use serde_json::value::RawValue;
 use studio_core::MediaError;
 
 use super::pack::picture_type;
+use super::splat::{self, Splatting};
 use super::{container, damaged, meshopt, of_version, unsupported};
 
 /// The most of one thing, such as nodes or materials, that is read.
@@ -28,12 +29,16 @@ const MAX_LISTED: u64 = 200_000;
 /// The most values that its description has. Each takes far more memory once it
 /// is read than it has letters.
 const MAX_VALUES: usize = 4_000_000;
+/// The most that the description of its meshes has if they are splats. They are
+/// few, and every value of them is taken apart.
+const MAX_SPLAT_VALUES: usize = 400_000;
 /// The most memory that what is unpacked may take, in bytes.
 const MAX_UNPACKED: u64 = 2 << 30;
 
 /// What it may insist on. What only changes how a surface looks is accepted
 /// too: whatever isn't drawn of that leaves the surface as it is without.
-const READ: [&str; 5] = [
+const READ: [&str; 6] = [
+    splat::NAME,
     "KHR_draco_mesh_compression",
     "EXT_meshopt_compression",
     "KHR_meshopt_compression",
@@ -43,12 +48,17 @@ const READ: [&str; 5] = [
 const PASSED_OVER: [&str; 2] = ["KHR_materials_", "KHR_lights_punctual"];
 const BASIS: &str = "KHR_texture_basisu";
 
+type Splattings = BTreeMap<(usize, usize), Splatting>;
+
 /// A glTF Asset that is complete in itself.
 pub(super) struct Document<'a> {
     /// Without its animations.
     pub(super) gltf: Gltf,
     /// Whether it has any.
     pub(super) animated: bool,
+    /// What the parts of its meshes that are splats say of that, by the mesh and
+    /// the part.
+    pub(super) splattings: Splattings,
     /// `None` for one without bytes of its own, as meshopt's have that only say
     /// how much is unpacked from elsewhere.
     buffers: Vec<Option<Cow<'a, [u8]>>>,
@@ -106,7 +116,13 @@ struct OutlineTexture {
 #[derive(Deserialize)]
 struct OutlineMesh {
     #[serde(default)]
-    primitives: Vec<IgnoredAny>,
+    primitives: Vec<OutlinePart>,
+}
+
+#[derive(Deserialize)]
+struct OutlinePart {
+    #[serde(default)]
+    extensions: BTreeMap<String, IgnoredAny>,
 }
 
 impl Outline {
@@ -124,6 +140,12 @@ impl Outline {
         }
         let outline: Outline = serde_json::from_slice(json).map_err(unparsed)?;
         Ok(outline.asset.version.is_some().then_some(outline))
+    }
+
+    /// Whether a part of a mesh is a splat.
+    fn has_splats(&self) -> bool {
+        let mut parts = self.meshes.iter().flat_map(|mesh| &mesh.primitives);
+        parts.any(|part| part.extensions.contains_key(splat::NAME))
     }
 
     /// Refuses what isn't read, and what is too much.
@@ -196,12 +218,34 @@ pub(super) fn unparsed(why: serde_json::Error) -> MediaError {
     damaged(format!("its description can't be read: {why}"))
 }
 
-/// `json` without its animations, which aren't read: an extension may animate
-/// what nothing here knows of.
-fn without_animations(json: &[u8]) -> serde_json::Result<Vec<u8>> {
-    let mut fields: BTreeMap<String, &RawValue> = serde_json::from_slice(json)?;
+/// `json` without what the crate that reads it can't name: its animations, as an
+/// extension may animate what nothing here knows of, and what makes splats of the
+/// parts of its meshes, which is returned beside it.
+fn readable(json: &[u8], outline: &Outline) -> Result<(Vec<u8>, Splattings), MediaError> {
+    let mut fields: BTreeMap<String, &RawValue> = serde_json::from_slice(json).map_err(unparsed)?;
+    let mut splattings = BTreeMap::new();
     fields.remove("animations");
-    serde_json::to_vec(&fields)
+    let meshes;
+    if outline.has_splats()
+        && let Some(raw) = fields.get("meshes")
+    {
+        if values(raw.get().as_bytes()) > MAX_SPLAT_VALUES {
+            return Err(unsupported("its splats are in more parts than are read"));
+        }
+        let mut read: Vec<Value> = serde_json::from_str(raw.get()).map_err(unparsed)?;
+        for (mesh, value) in read.iter_mut().enumerate() {
+            let parts = value.get_mut("primitives").and_then(Value::as_array_mut);
+            for (part, value) in parts.into_iter().flatten().enumerate() {
+                if let Some(splatting) = Splatting::taken(value)? {
+                    splattings.insert((mesh, part), splatting);
+                }
+            }
+        }
+        meshes = serde_json::value::to_raw_value(&read).map_err(unparsed)?;
+        fields.insert("meshes".to_owned(), &meshes);
+    }
+    let json = serde_json::to_vec(&fields).map_err(unparsed)?;
+    Ok((json, splattings))
 }
 
 impl<'a> Document<'a> {
@@ -212,9 +256,12 @@ impl<'a> Document<'a> {
             .ok_or_else(|| damaged("its description is of no glTF, or is cut short"))?;
         outline.check()?;
         let animated = !outline.animations.is_empty();
-        let json = match animated {
-            true => Cow::Owned(without_animations(container.json).map_err(unparsed)?),
-            false => Cow::Borrowed(container.json),
+        let (json, splattings) = match animated || outline.has_splats() {
+            true => {
+                let (json, splattings) = readable(container.json, &outline)?;
+                (Cow::Owned(json), splattings)
+            }
+            false => (Cow::Borrowed(container.json), Splattings::new()),
         };
         let mut root: Root = serde_json::from_slice(&json).map_err(unparsed)?;
         // Checked above, against what is read here and not by the crate.
@@ -244,6 +291,7 @@ impl<'a> Document<'a> {
         Ok(Document {
             gltf,
             animated,
+            splattings,
             buffers,
             unpacked,
             left,
