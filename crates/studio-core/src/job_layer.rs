@@ -479,6 +479,7 @@ impl JobLayer {
                 handle,
                 ports: job.ports,
                 passed_on: job.passed_on,
+                three_d_kind: job.three_d_kind,
                 makes_clone: job.record.cloning.is_some(),
                 live,
                 home: JobHome {
@@ -577,6 +578,7 @@ impl Submission {
             local: self.endpoint.local,
             handle,
             passed_on: self.request.passed_on().cloned(),
+            three_d_kind: self.request.three_d_kind(),
             makes_clone: self.request.makes_clone(),
             ports: self.ports,
             live: self.live,

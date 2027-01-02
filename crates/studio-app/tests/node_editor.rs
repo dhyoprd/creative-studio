@@ -208,6 +208,9 @@ fn a_client_sees_which_inputs_are_optional_over_both_transports() {
         assert_eq!(
             optional,
             [
+                ("image_to_3d", "left"),
+                ("image_to_3d", "back"),
+                ("image_to_3d", "right"),
                 ("image_to_video", "camera"),
                 ("image_to_video", "audio"),
                 ("image_to_video", "depth"),

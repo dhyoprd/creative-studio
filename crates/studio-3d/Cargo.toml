@@ -1,6 +1,6 @@
 [package]
 name = "studio-3d"
-description = "Feature: Sets, 3D Assets and the Render Set Node."
+description = "Feature: Sets, 3D Assets, and the Nodes that film Sets and make 3D media."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

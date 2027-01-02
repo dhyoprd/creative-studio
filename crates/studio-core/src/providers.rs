@@ -39,6 +39,9 @@ pub enum Capability {
     LipSync,
     /// A still come to life: whoever is seen in it says what is heard.
     TalkingVideo,
+    /// A mesh or a splat of what one or more images show.
+    #[serde(rename = "image_to_3d")]
+    ImageTo3D,
     /// A text said in a Voice. An Endpoint that makes video with sound of its
     /// own doesn't offer it: what is said there is in nobody's Voice.
     TextToSpeech,
@@ -68,6 +71,7 @@ impl Capability {
             | Capability::VideoToAudio
             | Capability::LipSync
             | Capability::TalkingVideo
+            | Capability::ImageTo3D
             | Capability::TextToSpeech
             | Capability::VoiceClone
             | Capability::Alignment
@@ -90,6 +94,7 @@ impl Capability {
             | Capability::TextToMusic
             | Capability::VideoToAudio
             | Capability::TalkingVideo
+            | Capability::ImageTo3D
             | Capability::TextToSpeech
             | Capability::VoiceClone
             | Capability::Alignment
@@ -111,6 +116,7 @@ impl Capability {
             | Capability::VideoToAudio
             | Capability::LipSync
             | Capability::TalkingVideo
+            | Capability::ImageTo3D
             | Capability::TextToSpeech
             | Capability::VoiceClone
             | Capability::Alignment
@@ -133,6 +139,7 @@ impl Capability {
             | Capability::VideoToAudio
             | Capability::LipSync
             | Capability::TalkingVideo
+            | Capability::ImageTo3D
             | Capability::TextToSpeech => true,
             Capability::VoiceClone
             | Capability::Alignment
@@ -155,6 +162,7 @@ impl fmt::Display for Capability {
             Capability::VideoToAudio => "video_to_audio",
             Capability::LipSync => "lip_sync",
             Capability::TalkingVideo => "talking_video",
+            Capability::ImageTo3D => "image_to_3d",
             Capability::TextToSpeech => "text_to_speech",
             Capability::VoiceClone => "voice_clone",
             Capability::Alignment => "alignment",

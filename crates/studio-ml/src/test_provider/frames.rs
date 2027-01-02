@@ -242,8 +242,9 @@ impl Frames {
             | JobRequest::TextToMusic { .. }
             | JobRequest::VideoToAudio { .. }
             | JobRequest::TextToSpeech { .. }
+            | JobRequest::ImageTo3D { .. }
             | JobRequest::VoiceClone { .. } => {
-                return Err(unsupported("a sound has no frames".to_owned()));
+                return Err(unsupported("a sound and a shape have no frames".to_owned()));
             }
             analysis @ (JobRequest::DepthEstimation { .. }
             | JobRequest::FaceDetection { .. }
@@ -744,7 +745,8 @@ fn content_hash(request: &JobRequest) -> u64 {
         | JobRequest::TextToMusic { .. }
         | JobRequest::VideoToAudio { .. }
         | JobRequest::TextToSpeech { .. }
-        | JobRequest::VoiceClone { .. } => unreachable!("a sound has no frames"),
+        | JobRequest::ImageTo3D { .. }
+        | JobRequest::VoiceClone { .. } => unreachable!("a sound and a shape have no frames"),
         JobRequest::DepthEstimation { .. }
         | JobRequest::FaceDetection { .. }
         | JobRequest::FaceEmbedding { .. }

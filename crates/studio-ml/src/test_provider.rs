@@ -10,7 +10,9 @@
 //! [`TestProviderConfig::faces`] it finds [`MadeUpFace`]s and embeds them, and
 //! with [`TestProviderConfig::sounds`] it makes [`Tone`]s for sound effects and
 //! speech, which says whose it is, as [`SpokenStamp::read`] reads it, and finds
-//! the words of a text in any sound. It syncs lips in a video too, as far as
+//! the words of a text in any sound. With [`TestProviderConfig::three_d`] it
+//! makes meshes and splats, whose [`ShapeStamp`] says of which images. It syncs
+//! lips in a video too, as far as
 //! stamping it goes. With [`TestProviderConfig::accounts`] it
 //! takes a Provider Key, which says whose account it is for, and clones Voices
 //! there. With
@@ -33,11 +35,14 @@
 //! Preview with [`PREVIEW_MARKER`], reports a value with [`ANALYSE_MARKER`],
 //! gets the last of its Word Timings wrong with a [`mistime_marker`] and
 //! reports what it cost with a [`charge_marker`]. Otherwise it says
-//! nothing of its cost. Inside [`only_on`] they count on one Endpoint alone.
+//! nothing of its cost. Image to 3D has no prompt, so its markers are behind the
+//! end of the file of its front image, as [`marked`] puts them. There it also
+//! makes the [`WRONG_KIND_MARKER`] and the [`CUT_SHORT_MARKER`]. Inside [`only_on`] they count on one Endpoint alone.
 
 mod clones;
 mod faces;
 mod frames;
+mod shapes;
 mod tones;
 
 use std::collections::HashMap;
@@ -57,8 +62,9 @@ use studio_core::{
     MediaRef, MediaSink, Millionths, ModelId, MoveDirection, OutputRights, PictureLimits,
     PixelFormat, Price, PriceUnit, Provider, ProviderError, ProviderFuture, ProviderId,
     ProviderVoice, Rational, ReadyMadeVoice, RequestPart, Resolution, ResolutionPrice, SamePerson,
-    ShapeRange, SideRange, Similarity, SoundFormat, SpeechLimits, StrengthRange, UsageTerms, Usd,
-    Value, VideoCodec, VideoEncoding, VoiceCloner, VoiceDirectory, VoiceSet, VoiceSource,
+    ShapeRange, SideRange, SideView, Similarity, SoundFormat, SpeechLimits, StrengthRange,
+    ThreeDKind, ThreeDLimits, UsageTerms, Usd, Value, VideoCodec, VideoEncoding, VoiceCloner,
+    VoiceDirectory, VoiceSet, VoiceSource,
 };
 
 pub use clones::{ACCOUNT_PERMISSION, BLIND_KEY, UNREACHABLE_KEY, UNVERIFIED_KEY, account_of_key};
@@ -69,6 +75,8 @@ pub use frames::{
     read_stamp,
 };
 use serde::{Deserialize, Serialize};
+use shapes::Shape;
+pub use shapes::ShapeStamp;
 use tones::Tones;
 pub use tones::{LEVEL as TONE_LEVEL, SoundStamp, SpokenStamp, Tone};
 
@@ -164,6 +172,15 @@ pub const LONGEST_TALKING: i64 = 4;
 /// As width to height: 2:5 and 5:2.
 pub const TALKING_SHAPES: [(u32, u32); 2] = [(2, 5), (5, 2)];
 pub const TALKING_SIDES: [u32; 2] = [MIN_SIDE, 2048];
+/// An Endpoint for `Capability::ImageTo3D` that makes meshes of one image, with
+/// physically based materials if they are needed, for $0.30. Each of the three
+/// takes images of [`THREE_D_SIDES`].
+pub const MESH_ENDPOINT: &str = "test/image-to-mesh";
+/// One that makes meshes of any views, without such materials, for $0.20.
+pub const MESH_OF_VIEWS_ENDPOINT: &str = "test/views-to-mesh";
+/// One that makes splats of one image, for $0.10.
+pub const SPLAT_ENDPOINT: &str = "test/image-to-splat";
+pub const THREE_D_SIDES: [u32; 2] = [MIN_SIDE, 2048];
 /// An Endpoint for `Capability::TextToVideo` and `Capability::ImageToVideo`
 /// that works only from driving audio of [`SHORTEST_DRIVING`] to
 /// [`LONGEST_DRIVING`] seconds, for five cents a second. It follows a Camera
@@ -225,6 +242,12 @@ pub const PREVIEW_MARKER: &str = "[test-provider:preview]";
 /// as text, after its video.
 pub const ANALYSE_MARKER: &str = "[test-provider:analyse]";
 
+/// A front image with this makes the Job give a splat for a mesh, or the other
+/// way round.
+pub const WRONG_KIND_MARKER: &str = "[test-provider:wrong-kind]";
+/// A front image with this makes the Job's file end halfway.
+pub const CUT_SHORT_MARKER: &str = "[test-provider:cut-short]";
+
 /// How a [`mistime_marker`] starts.
 const MISTIME_MARKER: &str = "[test-provider:mistime:";
 
@@ -282,6 +305,24 @@ fn script(prompt: &str, endpoint: &str) -> String {
         script.push_str(rest);
     }
     script
+}
+
+/// The `image`, a file's bytes, with `markers` behind its end, where nothing
+/// that decodes it looks.
+pub fn marked(image: &[u8], markers: &str) -> Vec<u8> {
+    [image, MARKED.as_bytes(), markers.as_bytes()].concat()
+}
+
+/// What comes before the markers of an image.
+const MARKED: &str = "[test-provider:markers]";
+
+/// The markers behind the end of the `image` that [`marked`] put there.
+fn markers(image: &[u8]) -> String {
+    let marked = image
+        .windows(MARKED.len())
+        .rposition(|at| at == MARKED.as_bytes());
+    let markers = marked.map_or(&[][..], |at| &image[at + MARKED.len()..]);
+    String::from_utf8_lossy(markers).into_owned()
 }
 
 /// What the script's [`charge_marker`] says, if it has one.
@@ -353,6 +394,7 @@ fn prompt(request: &JobRequest) -> &str {
         }
         // It has none.
         JobRequest::LipSync { .. }
+        | JobRequest::ImageTo3D { .. }
         | JobRequest::DepthEstimation { .. }
         | JobRequest::FaceDetection { .. }
         | JobRequest::FaceEmbedding { .. }
@@ -484,12 +526,17 @@ impl TestProvider {
             }
             Capability::VoiceClone => can_clone(&ours, request)?,
             _ if analyses(request) => {}
+            Capability::ImageTo3D => can_make(&ours, request)?,
             _ => {
                 is_as_long_as_its_video(request)?;
                 drop(Frames::new(request)?);
             }
         }
-        let script = script(prompt(request), &endpoint.id.0);
+        let written = match request {
+            JobRequest::ImageTo3D { front, .. } => markers_of(front, workspace).await,
+            _ => prompt(request).to_owned(),
+        };
+        let script = script(&written, &endpoint.id.0);
         if let Some(refused) = scripted(&script, refuse_marker) {
             return Err(ProviderError::Failed(refused));
         }
@@ -771,6 +818,36 @@ fn can_clone(endpoint: &EndpointDescriptor, request: &JobRequest) -> Result<(), 
         })
 }
 
+/// Whether `endpoint` makes what `request` asks for in 3D, out of what it has.
+fn can_make(endpoint: &EndpointDescriptor, request: &JobRequest) -> Result<(), ProviderError> {
+    let JobRequest::ImageTo3D {
+        sides,
+        kind,
+        pbr_materials,
+        ..
+    } = request
+    else {
+        return Ok(());
+    };
+    let limits = &endpoint.limits.three_d;
+    let can = limits.kinds.contains(kind)
+        && sides.iter().all(|side| limits.views.contains(&side.view))
+        && (limits.pbr_materials || !pbr_materials);
+    can.then_some(()).ok_or_else(|| ProviderError::Unsupported {
+        reason: format!("{} makes no such {kind} of that", endpoint.id),
+    })
+}
+
+/// The markers in the `image` that `workspace` has, if it has it.
+async fn markers_of(image: &MediaRef, workspace: &JobWorkspace) -> String {
+    let given = workspace.inputs.iter().find(|input| input.media == *image);
+    let Some(given) = given else {
+        return String::new();
+    };
+    let bytes = tokio::fs::read(&given.file).await;
+    markers(&bytes.unwrap_or_default())
+}
+
 /// Whether the sound that lips or a video are driven by is as long as its
 /// video, to a hundredth of a second.
 fn is_as_long_as_its_video(request: &JobRequest) -> Result<(), ProviderError> {
@@ -879,6 +956,37 @@ fn write(job: &Job, workspace: &JobWorkspace, file: PathBuf) -> JobStatus {
                 }
             }
             Err(error) => unwritten(&error),
+        };
+    }
+    if let JobRequest::ImageTo3D {
+        front,
+        sides,
+        kind,
+        pbr_materials,
+        seed,
+    } = request
+    {
+        let other = match kind {
+            ThreeDKind::Mesh => ThreeDKind::Splat,
+            ThreeDKind::Splat => ThreeDKind::Mesh,
+        };
+        let shape = Shape {
+            stamp: shapes::stamp(&front.blob, sides, *pbr_materials, *seed),
+            kind: match script.contains(WRONG_KIND_MARKER) {
+                true => other,
+                false => *kind,
+            },
+            cut_short: script.contains(CUT_SHORT_MARKER),
+        };
+        workspace.phases.enter(JobPhase::Saving);
+        let file = file.with_extension(shape.extension());
+        return match shape.write(&file) {
+            Ok(()) => JobStatus::Succeeded {
+                outputs: vec![JobOutput::File(file)],
+            },
+            Err(error) => JobStatus::Failed(JobFailure::other(format!(
+                "cannot write the output: {error}"
+            ))),
         };
     }
     let mut generated = match Frames::new(request) {
@@ -1190,6 +1298,37 @@ fn music_and_foley() -> [EndpointDescriptor; 2] {
     ]
 }
 
+/// The Endpoints that make 3D media.
+fn making_three_d() -> [EndpointDescriptor; 3] {
+    use ThreeDKind::{Mesh, Splat};
+    let [fewest, most] = THREE_D_SIDES;
+    let making = |id, kind, views: &[SideView], pbr_materials, cents| EndpointDescriptor {
+        limits: Limits {
+            three_d: ThreeDLimits {
+                kinds: vec![kind],
+                views: views.to_vec(),
+                pbr_materials,
+            },
+            picture: PictureLimits {
+                sides: Some(SideRange { fewest, most }),
+                ..PictureLimits::default()
+            },
+            ..Limits::default()
+        },
+        price: Some(Price::new(
+            Usd::from_cents(cents),
+            PriceUnit::Job,
+            PRICED_ON,
+        )),
+        ..endpoint(id, Capability::ImageTo3D)
+    };
+    [
+        making(MESH_ENDPOINT, Mesh, &[], true, 30),
+        making(MESH_OF_VIEWS_ENDPOINT, Mesh, &SideView::ALL, false, 20),
+        making(SPLAT_ENDPOINT, Splat, &[], false, 10),
+    ]
+}
+
 /// The Endpoints that sync lips, have a still talk, or generate video driven
 /// by sound.
 fn moving_lips() -> [EndpointDescriptor; 3] {
@@ -1366,6 +1505,9 @@ impl Provider for TestProvider {
                 )),
                 ..endpoint(ALIGNMENT_ENDPOINT, Capability::Alignment)
             });
+        }
+        if self.config.three_d {
+            endpoints.extend(making_three_d());
         }
         if self.config.sounds && self.clones.is_some() {
             let mut clone = endpoint(VOICE_CLONE_ENDPOINT, Capability::VoiceClone);

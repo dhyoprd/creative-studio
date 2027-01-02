@@ -39,6 +39,7 @@ mod fitting;
 mod frame_subscriptions;
 mod frames;
 mod graph;
+mod image_to_3d;
 mod in_flight;
 mod job_cancel;
 mod job_layer;
@@ -157,10 +158,14 @@ pub use graph::{
     Connection, EditorPosition, Node, NodeEditor, NodeGraph, NodeId, NodePin, ParamKind,
     ParamValue, PortRef,
 };
+pub use image_to_3d::{
+    FRONT_INPUT, KIND_PARAM, PBR_MATERIALS_PARAM, SideView, ThreeDKind, ThreeDLimits, ThreeDWish,
+};
 pub use job_slots::JobLimit;
 pub use jobs::{
     CancelOutcome, CancelSignal, CharacterImages, FailureKind, JobFailure, JobHandle, JobId,
-    JobInput, JobOutput, JobPhase, JobRequest, JobStatus, JobWorkspace, PhaseSink, VoiceSource,
+    JobInput, JobOutput, JobPhase, JobRequest, JobStatus, JobWorkspace, PhaseSink, SideImage,
+    VoiceSource,
 };
 pub use ledger::{JobRecord, JobRecordId, JobState, Spend, Timestamp};
 pub use lights::{

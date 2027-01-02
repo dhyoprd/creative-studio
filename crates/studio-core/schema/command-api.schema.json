@@ -805,6 +805,11 @@
           "type": "string"
         },
         {
+          "const": "image_to_3d",
+          "description": "A mesh or a splat of what one or more images show.",
+          "type": "string"
+        },
+        {
           "const": "text_to_speech",
           "description": "A text said in a Voice. An Endpoint that makes video with sound of its\nown doesn't offer it: what is said there is in nobody's Voice.",
           "type": "string"
@@ -9159,6 +9164,70 @@
             "limit"
           ],
           "type": "object"
+        },
+        {
+          "description": "It doesn't make the kind of 3D media that the Node asks for.",
+          "properties": {
+            "asked": {
+              "$ref": "#/$defs/ThreeDKind"
+            },
+            "limit": {
+              "const": "three_d_kind",
+              "type": "string"
+            },
+            "offered": {
+              "items": {
+                "$ref": "#/$defs/ThreeDKind"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "limit",
+            "asked",
+            "offered"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Node has views of a thing, beside its front, that it doesn't take.",
+          "properties": {
+            "limit": {
+              "const": "views",
+              "type": "string"
+            },
+            "refused": {
+              "items": {
+                "$ref": "#/$defs/SideView"
+              },
+              "type": "array"
+            },
+            "taken": {
+              "items": {
+                "$ref": "#/$defs/SideView"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "limit",
+            "refused",
+            "taken"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Node needs physically based materials.",
+          "properties": {
+            "limit": {
+              "const": "pbr_materials",
+              "type": "string"
+            }
+          },
+          "required": [
+            "limit"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -9261,6 +9330,10 @@
         "speech": {
           "$ref": "#/$defs/SpeechLimits",
           "description": "What it takes of Voices, if it speaks, and how much text. No Voice\nunless it says otherwise."
+        },
+        "three_d": {
+          "$ref": "#/$defs/ThreeDLimits",
+          "description": "What it makes in 3D, and from which views, if it does. Nothing unless it\nsays otherwise."
         }
       },
       "type": "object"
@@ -10305,7 +10378,8 @@
         "strength",
         "number",
         "place",
-        "voice"
+        "voice",
+        "three_d_kind"
       ],
       "type": "string"
     },
@@ -10541,6 +10615,19 @@
           },
           "required": [
             "voice"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Which 3D media a Node is to make.",
+          "properties": {
+            "three_d_kind": {
+              "$ref": "#/$defs/ThreeDKind"
+            }
+          },
+          "required": [
+            "three_d_kind"
           ],
           "type": "object"
         }
@@ -18943,6 +19030,15 @@
       ],
       "type": "object"
     },
+    "SideView": {
+      "description": "A side that a thing may be shown from beside its front. `Left` is the\nthing's own left, as a person's is.",
+      "enum": [
+        "left",
+        "back",
+        "right"
+      ],
+      "type": "string"
+    },
     "SilentReason": {
       "description": "Why nothing is heard of a playback that has sound.",
       "oneOf": [
@@ -19421,6 +19517,41 @@
         "node",
         "key",
         "asset"
+      ],
+      "type": "object"
+    },
+    "ThreeDKind": {
+      "description": "A kind of 3D media that can be made from images.",
+      "enum": [
+        "mesh",
+        "splat"
+      ],
+      "type": "string"
+    },
+    "ThreeDLimits": {
+      "description": "What an Endpoint makes in 3D, and from what. Nothing unless it says\notherwise.",
+      "properties": {
+        "kinds": {
+          "description": "The kinds it makes.",
+          "items": {
+            "$ref": "#/$defs/ThreeDKind"
+          },
+          "type": "array"
+        },
+        "pbr_materials": {
+          "description": "Whether it makes physically based materials.",
+          "type": "boolean"
+        },
+        "views": {
+          "description": "The views it takes beside the front.",
+          "items": {
+            "$ref": "#/$defs/SideView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "kinds"
       ],
       "type": "object"
     },

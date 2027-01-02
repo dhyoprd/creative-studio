@@ -1,5 +1,6 @@
-//! Feature: Sets, 3D Assets and the Render Set Node.
+//! Feature: Sets, 3D Assets, and the Nodes that film Sets and make 3D media.
 
+mod image_to_3d;
 mod reader;
 mod render_set;
 mod shapes;
@@ -12,6 +13,7 @@ use studio_core::{
     PortType, Value, Values,
 };
 
+pub use image_to_3d::IMAGE_TO_3D;
 pub use reader::Reader;
 pub use render_set::{RENDER_SET, RENDER_SET_STILL};
 pub use shapes::simple_shape;
@@ -26,6 +28,7 @@ pub fn node_types() -> Vec<(NodeTypeDescriptor, Arc<dyn Executor>)> {
         (set_source(), Arc::new(SetSource)),
         render_set::node_type(),
         render_set::still_node_type(),
+        image_to_3d::node_type(),
     ]
 }
 

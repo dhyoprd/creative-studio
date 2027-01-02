@@ -18,6 +18,7 @@ use crate::character_lock::{CharacterLimits, CharacterWish, left_out};
 use crate::compile::CompileWarning;
 use crate::control::{self, ControlKind, ControlLimits, ControlWish, FittedControl, is_short};
 use crate::error::Error;
+use crate::image_to_3d::{self, SideView, ThreeDKind, ThreeDLimits, ThreeDWish};
 use crate::media::MediaKind;
 use crate::model::{EditRate, Format, Resolution};
 use crate::pricing::Extent;
@@ -92,6 +93,10 @@ pub struct Limits {
     /// longest length are in `sound`.
     #[serde(default, skip_serializing_if = "DrivingAudio::is_none")]
     pub driving_audio: DrivingAudio,
+    /// What it makes in 3D, and from which views, if it does. Nothing unless it
+    /// says otherwise.
+    #[serde(default, skip_serializing_if = "ThreeDLimits::is_nothing")]
+    pub three_d: ThreeDLimits,
 }
 
 /// A part of a request that not every other goes with.
@@ -518,16 +523,18 @@ pub struct Wishes {
     pub first_image: bool,
     /// The Control Maps that are to steer it.
     pub controls: Vec<ControlWish>,
-    /// How large the picture is that it works from, where that is known and what
-    /// is made has its shape but a size of its own, or the picture of the video
-    /// whose lips are moved. It isn't part of `source`.
-    pub picture: Option<Format>,
+    /// How large each picture is that it works from, where that is known and what
+    /// is made has its shape but a size of its own, or is no picture, or the
+    /// picture of the video whose lips are moved. They aren't part of `source`.
+    pub pictures: Vec<Format>,
     /// How it is to be said, for a Node that speaks. Its text is in `source`.
     pub speech: Option<SpeechWish>,
     /// Whether nobody may sing in it, for a Node that makes music.
     pub instrumental: bool,
     /// Whether a video-making Node is driven by sound on its `audio` input.
     pub driving_audio: bool,
+    /// What a Node is to make in 3D, and from which views, if it does.
+    pub three_d: Option<ThreeDWish>,
 }
 
 impl Wishes {
@@ -724,6 +731,21 @@ pub enum LimitUnmet {
     /// The Node wants music that nobody sings in.
     #[error("it can't promise that nobody sings")]
     Instrumental,
+    /// It doesn't make the kind of 3D media that the Node asks for.
+    #[error("{}", image_to_3d::makes_no(*asked, offered))]
+    ThreeDKind {
+        asked: ThreeDKind,
+        offered: Vec<ThreeDKind>,
+    },
+    /// The Node has views of a thing, beside its front, that it doesn't take.
+    #[error("{}", image_to_3d::takes_no(refused, taken))]
+    Views {
+        refused: Vec<SideView>,
+        taken: Vec<SideView>,
+    },
+    /// The Node needs physically based materials.
+    #[error("it makes no physically based materials")]
+    PbrMaterials,
 }
 
 impl Limits {
@@ -744,6 +766,8 @@ impl Limits {
     ///   of each, and a warning if that isn't all.
     /// - **Control Maps:** all of them, each as strong as asked.
     /// - **Instrumental:** only if these limits promise it.
+    /// - **3D media:** of the kind asked for, from every view there is, and with
+    ///   physically based materials if they are needed.
     /// - **Driving audio:** ruled out if given to an Endpoint that takes none
     ///   or omitted for one that needs it; its fitted video length is held
     ///   against `sound`.
@@ -761,7 +785,10 @@ impl Limits {
         {
             return Err(LimitUnmet::SourceFrames { given, most });
         }
-        if let Some(given) = wishes.picture {
+        if let Some(wished) = &wishes.three_d {
+            self.three_d.take(wished)?;
+        }
+        for &given in &wishes.pictures {
             self.picture.take(given)?;
         }
         if wishes.instrumental && !self.instrumental {
@@ -1183,7 +1210,7 @@ mod tests {
 
         let given = size(299, 300);
         let talking = Wishes {
-            picture: Some(given),
+            pictures: vec![given],
             ..Wishes::default()
         };
         let unmet = LimitUnmet::PictureSides {

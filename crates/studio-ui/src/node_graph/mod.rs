@@ -334,9 +334,9 @@ fn node_type_buttons(
 }
 
 /// A Node type's name as the user reads it: `text_to_video` is "Text to
-/// video".
+/// video", and `image_to_3d` is "Image to 3D".
 pub(crate) fn type_title(id: &NodeTypeId) -> String {
-    let words = id.0.replace(['_', '-'], " ");
+    let words = id.0.replace(['_', '-'], " ").replace("3d", "3D");
     let mut chars = words.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),

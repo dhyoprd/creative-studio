@@ -15,6 +15,7 @@ use crate::character::CharacterId;
 use crate::control::Strength;
 use crate::error::Error;
 use crate::fitting::ResolutionChoice;
+use crate::image_to_3d::ThreeDKind;
 use crate::model::{EditRate, Format};
 use crate::node_types::{NodeTypeDescriptor, NodeTypeId, PortType};
 use crate::place::Place;
@@ -226,6 +227,8 @@ pub enum ParamValue {
     /// Who speaks, which compile resolves to a Voice. `None` until somebody is
     /// chosen.
     Voice(Option<VoiceChoice>),
+    /// Which 3D media a Node is to make.
+    ThreeDKind(ThreeDKind),
 }
 
 /// The type of a [`ParamValue`].
@@ -246,6 +249,7 @@ pub enum ParamKind {
     Number,
     Place,
     Voice,
+    ThreeDKind,
 }
 
 impl ParamValue {
@@ -266,6 +270,7 @@ impl ParamValue {
             ParamValue::Number(_) => ParamKind::Number,
             ParamValue::Place(_) => ParamKind::Place,
             ParamValue::Voice(_) => ParamKind::Voice,
+            ParamValue::ThreeDKind(_) => ParamKind::ThreeDKind,
         }
     }
 }
@@ -287,6 +292,7 @@ impl fmt::Display for ParamKind {
             ParamKind::Number => "number",
             ParamKind::Place => "place",
             ParamKind::Voice => "voice",
+            ParamKind::ThreeDKind => "kind of 3D media",
         })
     }
 }

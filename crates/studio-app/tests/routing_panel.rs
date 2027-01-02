@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime};
 use common::TestRoot;
 use common::edited::edited;
 use common::elevenlabs::PROMPT;
+use common::faces::still_of;
 use common::secrecy::{KEY, clear, set};
 use common::ui::UiHarness;
 use common::weights::{depth_shot, host, id, manifest};
@@ -26,7 +27,7 @@ use studio_core::{
     JobRequest, JobStatus, JobWorkspace, Limits, ModelId, Node, NodeId, NodePin, OutputRights,
     ParamValue, Price, PriceUnit, ProjectId, Provider, ProviderError, ProviderFuture, ProviderId,
     ProviderRegistry, Rational, Reach, RejectionReason, Resolution, ResolutionChoice, Retirement,
-    RoutingPolicy, RoutingPreset, ShotId, UsageTerms, Usd, size_in_words,
+    RoutingPolicy, RoutingPreset, ShotId, ThreeDKind, UsageTerms, Usd, size_in_words,
 };
 use studio_ml::loopback::{Loopback, Recording};
 use studio_ml::test_provider;
@@ -693,6 +694,48 @@ fn a_foley_node_without_a_video_says_so() {
     assert!(ui.has("Video to audio (Node 2)"));
     // On the Node, in the Inspector and as a problem of the graph.
     assert!(shows(&ui, "Node 2's input \"video\" is not connected"));
+}
+
+/// The kind is chosen from a menu, and who makes it, for how much, and why the
+/// others don't is there as for any generation Node.
+#[test]
+fn image_to_3d_shows_who_makes_the_kind_chosen_and_why_the_others_do_not() {
+    let root = TestRoot::with_config(|config| config.providers.test_provider.three_d = true);
+    let (project, bundle, _) = root.create("Pilot", "");
+    let shot = root.create_shot(project, None, SHOT).unwrap();
+    let picture = still_of(root.bundles(), "chair", (64, 64), &[]);
+    let asset = ParamValue::Asset(root.import(project, picture));
+    let seen = root.add_node(project, shot, "asset_source", [("asset", asset)]);
+    let makes = root.add_node(project, shot, "image_to_3d", []);
+    root.connect(project, shot, (seen, "media"), (makes, "front"));
+    let mut ui = shown(root, project, &bundle);
+    let title = ui.painted_at("Image to 3D #2")[0].center();
+    ui.click_at(title);
+
+    assert!(ui.has("Image to 3D (Node 2)"));
+    assert!(ui.has("Goes to test/views-to-mesh"));
+    assert!(ui.has("Its Job costs $0.20"));
+    assert!(shows(&ui, "It makes no mesh, only a splat."));
+
+    click(&mut ui, "Param kind");
+    ui.click("Make a splat");
+    ui.wait_until("the one that makes splats", |ui| {
+        ui.has("Goes to test/image-to-splat")
+    });
+    assert!(ui.has("Its Job costs $0.10"));
+    assert!(shows(&ui, "It makes no splat, only a mesh."));
+    let splat = ParamValue::ThreeDKind(ThreeDKind::Splat);
+    assert_eq!(node(&ui).params.get("kind"), Some(&splat));
+
+    let is_checkbox =
+        |node: &egui_kittest::Node<'_>| node.accesskit_node().role() == Role::CheckBox;
+    let named = ui.harness.query_all_by_label("pbr_materials");
+    let checkboxes: Vec<_> = named.filter(is_checkbox).collect();
+    checkboxes[0].click();
+    drop(checkboxes);
+    ui.wait_until("nobody who makes such a splat", |ui| {
+        shows(ui, "It makes no physically based materials.")
+    });
 }
 
 #[test]

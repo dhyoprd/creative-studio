@@ -1253,10 +1253,10 @@ impl Bundle {
             let request = request.inspect_err(|error| {
                 tracing::warn!(job = record.id.0, %error, "cannot read what a Job was asked for");
             });
+            let request = request.ok();
             Ok(Unfinished {
-                passed_on: request
-                    .ok()
-                    .and_then(|request| request.passed_on().cloned()),
+                three_d_kind: request.as_ref().and_then(JobRequest::three_d_kind),
+                passed_on: request.and_then(|request| request.passed_on().cloned()),
                 fallbacks: self.job_json(row, 17)?,
                 provider: ProviderId(self.job_column(row, 21)?),
                 local: self.job_column(row, 22)?,

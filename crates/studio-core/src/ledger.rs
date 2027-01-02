@@ -16,6 +16,7 @@ use crate::error::Error;
 use crate::exec::MediaRef;
 use crate::fallback::{Fallback, Fallbacks};
 use crate::graph::NodeId;
+use crate::image_to_3d::ThreeDKind;
 use crate::jobs::{JobFailure, JobHandle, JobId, JobRequest};
 use crate::money::Usd;
 use crate::node_types::PortDecl;
@@ -398,6 +399,8 @@ pub(crate) struct Unfinished {
     pub(crate) ports: Vec<PortDecl>,
     /// What its request passes on ([`JobRequest::passed_on`]).
     pub(crate) passed_on: Option<MediaRef>,
+    /// The 3D media it is to make ([`JobRequest::three_d_kind`]).
+    pub(crate) three_d_kind: Option<ThreeDKind>,
     /// Those behind its result, its own included.
     pub(crate) fallbacks: Fallbacks,
 }
@@ -611,6 +614,7 @@ mod tests {
     fn left(state: JobState, local: bool) -> Unfinished {
         Unfinished {
             passed_on: None,
+            three_d_kind: None,
             record: record(state),
             provider: ProviderId("fake".to_owned()),
             local,

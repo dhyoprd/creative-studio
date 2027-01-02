@@ -24,6 +24,7 @@ use crate::fitting::{
     Aspect, Fitted, LimitUnmet, ResolutionChoice, SoundWish, Wishes, scaled_down, seconds,
 };
 use crate::graph::{Node, NodeGraph, NodeId, NodePin, ParamKind, ParamValue, PortRef};
+use crate::image_to_3d::{KIND_PARAM, PBR_MATERIALS_PARAM, SideView, ThreeDKind, ThreeDWish};
 use crate::ledger::LastResult;
 use crate::made_with::{self, MadeWith};
 use crate::media::{MediaKind, MediaSpec, VideoSound, VideoSpec};
@@ -1831,7 +1832,7 @@ impl<'a> Compiler<'a> {
         }
         let source = wishes.source;
         let is_as_large = wishes.frame_size.is_none()
-            && (source.frame_size.is_some() || wishes.picture.is_some());
+            && (source.frame_size.is_some() || !wishes.pictures.is_empty());
         let is_as_long = wishes.duration.is_none() && source.duration.is_some();
         if is_as_large || is_as_long {
             let node_type = self.node_types.get(&node.node_type);
@@ -1892,6 +1893,7 @@ impl<'a> Compiler<'a> {
             | Capability::VideoToAudio
             | Capability::LipSync
             | Capability::TalkingVideo
+            | Capability::ImageTo3D
             | Capability::TextToSpeech
             | Capability::VoiceClone
             | Capability::Alignment
@@ -1954,7 +1956,7 @@ impl<'a> Compiler<'a> {
             })
         });
         let driving_audio = capability.takes_driving_audio() && !heard.is_empty();
-        let (source, picture, sound) =
+        let (source, pictures, sound) =
             source_and_sound(capability, &media, self.text(inputs).map(text_length));
         let duration = match params.get(DURATION_PARAM) {
             Some(ParamValue::Rational(duration)) => Some(*duration),
@@ -1988,7 +1990,7 @@ impl<'a> Compiler<'a> {
             camera,
             characters: characters.iter().map(DagCharacter::wish).collect(),
             first_image: capability == Capability::ImageToVideo,
-            picture,
+            pictures,
             controls: controls.collect(),
             speech: (capability == Capability::TextToSpeech).then(|| SpeechWish {
                 voice: voice.map(VoiceOnOffer::wish),
@@ -1997,6 +1999,7 @@ impl<'a> Compiler<'a> {
             }),
             instrumental: params.get(INSTRUMENTAL_PARAM) == Some(&ParamValue::Bool(true)),
             driving_audio,
+            three_d: (capability == Capability::ImageTo3D).then(|| three_d_wish(params, inputs)),
         }
     }
 
@@ -2296,13 +2299,28 @@ pub(crate) fn resolve_fitted(fitted: &Fitted, params: &mut BTreeMap<String, Para
     }));
 }
 
-/// The media extent, picture size and sound wish a Node asking for `capability`
+/// What an Image to 3D Node with these `params` and `inputs` asks for.
+fn three_d_wish(params: &BTreeMap<String, ParamValue>, inputs: &[DagInput]) -> ThreeDWish {
+    let views = inputs
+        .iter()
+        .filter_map(|input| SideView::of_input(&input.port));
+    ThreeDWish {
+        kind: match params.get(KIND_PARAM) {
+            Some(ParamValue::ThreeDKind(kind)) => *kind,
+            _ => ThreeDKind::default(),
+        },
+        views: BTreeSet::from_iter(views).into_iter().collect(),
+        pbr_materials: params.get(PBR_MATERIALS_PARAM) == Some(&ParamValue::Bool(true)),
+    }
+}
+
+/// The media extent, picture sizes and sound wish a Node asking for `capability`
 /// derives from its media inputs and `text_length`.
 fn source_and_sound(
     capability: Capability,
     media: &[(PortType, Extent)],
     text_length: Option<u32>,
-) -> (Extent, Option<Format>, Option<SoundWish>) {
+) -> (Extent, Vec<Format>, Option<SoundWish>) {
     let has_picture = |port| !matches!(port, PortType::Audio | PortType::ThreeD);
     let picture = media.iter().find(|(port, _)| has_picture(*port));
     let fills_up = capability.fills_up_its_sound();
@@ -2328,13 +2346,19 @@ fn source_and_sound(
         Capability::VideoToAudio => {
             // It makes no picture, whatever that of its video is like.
             (source.frame_size, source.frames) = (None, None);
-            (source, None, None)
+            (source, Vec::new(), None)
+        }
+        Capability::ImageTo3D => {
+            // It makes no picture, and every view has to be one that is taken.
+            let pictures = media.iter().filter_map(|(_, made)| made.frame_size);
+            source.frame_size = None;
+            (source, pictures.collect(), None)
         }
         Capability::TalkingVideo => {
             // What is made has a size of its own.
             let picture = source.frame_size.take();
             let sound = source.duration.map(SoundWish::Lasts);
-            (source, picture, sound)
+            (source, Vec::from_iter(picture), sound)
         }
         _ if fills_up => {
             // What lip-sync makes is as large as what it works from.
@@ -2344,9 +2368,9 @@ fn source_and_sound(
                 (Some(video), _) => Some(SoundWish::Lasts(video)),
                 (None, sound) => sound.map(SoundWish::AtLeast),
             };
-            (source, picture, sound)
+            (source, Vec::from_iter(picture), sound)
         }
-        _ => (source, None, None),
+        _ => (source, Vec::new(), None),
     }
 }
 
@@ -2362,7 +2386,8 @@ fn asked_size(project: &Project, capability: Capability) -> Option<Format> {
         | Capability::VideoToAudio
         | Capability::TextToSpeech
         | Capability::VoiceClone
-        | Capability::Alignment => None,
+        | Capability::Alignment
+        | Capability::ImageTo3D => None,
         // In the shape of the image it is of, at a size of its own.
         Capability::TalkingVideo => None,
         // As large as the media it is of.
@@ -2807,6 +2832,23 @@ mod tests {
                 &[],
                 Some(Capability::TalkingVideo),
             ),
+            NodeTypeDescriptor {
+                inputs: vec![
+                    PortDecl::new("front", PortType::Image),
+                    PortDecl::optional("left", PortType::Image),
+                    PortDecl::optional("back", PortType::Image),
+                ],
+                ..node_type(
+                    "image_to_3d",
+                    &[],
+                    &[("media", PortType::ThreeD)],
+                    &[
+                        (KIND_PARAM, ParamValue::ThreeDKind(ThreeDKind::Mesh)),
+                        (PBR_MATERIALS_PARAM, ParamValue::Bool(false)),
+                    ],
+                    Some(Capability::ImageTo3D),
+                )
+            },
             node_type(
                 "listen",
                 &[("sound", PortType::Audio)],
@@ -4171,7 +4213,7 @@ mod tests {
         let length = Rational::whole(7);
         assert_eq!(node.cost, Some(dollars("0.70")));
         assert!(node.params.is_empty(), "{:?}", node.params);
-        assert_eq!(ask.wishes.picture, Some(Format::new(2, 2).unwrap()));
+        assert_eq!(ask.wishes.pictures, [Format::new(2, 2).unwrap()]);
         assert_eq!(ask.wishes.sound, Some(SoundWish::Lasts(length)));
         let of_that_length = Extent {
             duration: Some(length),
@@ -4181,6 +4223,110 @@ mod tests {
     }
 
     /// The graph's lengths are known only once its first Nodes have run.
+    /// Every view has to be one that the Endpoint takes, in kind and in size. A pin
+    /// gets past none of it.
+    #[test]
+    fn what_is_made_in_3d_goes_where_its_kind_its_views_and_its_materials_are_taken() {
+        let made_of = |kinds: &[ThreeDKind], views: &[SideView], pbr_materials| Limits {
+            three_d: crate::ThreeDLimits {
+                kinds: kinds.to_vec(),
+                views: views.to_vec(),
+                pbr_materials,
+            },
+            ..Limits::default()
+        };
+        let endpoints = [
+            ("front", "0.10", made_of(&[ThreeDKind::Mesh], &[], true)),
+            ("views", "0.20", {
+                let mut limits = made_of(&[ThreeDKind::Mesh], &SideView::ALL, false);
+                limits.picture.sides = Some(crate::SideRange { fewest: 2, most: 9 });
+                limits
+            }),
+            ("splat", "0.05", made_of(&[ThreeDKind::Splat], &[], false)),
+        ]
+        .map(|(id, amount, limits)| EndpointDescriptor {
+            limits,
+            ..priced(id, Capability::ImageTo3D, amount, PriceUnit::Job)
+        });
+        let compiled = |left: Option<u64>, set: &[(&str, ParamValue)], pin: Option<&str>| {
+            let mut graph = Graph::default();
+            let front = source(&mut graph, 1);
+            let makes = graph.add("image_to_3d");
+            graph.connect(front, "media", makes, "front");
+            let back = source(&mut graph, 1);
+            graph.connect(back, "media", makes, "back");
+            if let Some(asset) = left {
+                let left = source(&mut graph, asset);
+                graph.connect(left, "media", makes, "left");
+            }
+            for (name, value) in set {
+                graph.set(makes, name, value.clone());
+            }
+            let node = graph.0.nodes.iter_mut().find(|node| node.id == makes);
+            node.unwrap().pin = pin.map(|id| NodePin::Endpoint(EndpointId(id.to_owned())));
+            let mut project = project(graph);
+            project.assets = a_still_and_a_video();
+            let mut small = project.assets[0].clone();
+            small.id = AssetId(7);
+            if let MediaSpec::Image(image) = &mut small.spec {
+                image.width = 1;
+            }
+            project.assets.push(small);
+            let dag = compile(
+                &project,
+                SHOT,
+                Revision(3),
+                &registry(),
+                &endpoints,
+                &circumstances(),
+            );
+            dag.map(|dag| dag.nodes.into_iter().find(|node| node.id == makes).unwrap())
+        };
+        let why = |compiled: Result<DagNode, Error>| -> Vec<String> {
+            let Err(Error::GraphInvalid { errors, .. }) = compiled else {
+                panic!("it compiles");
+            };
+            match &errors[0] {
+                CompileError::NoEligibleEndpoint { rejected, .. } => {
+                    rejected.iter().map(ToString::to_string).collect()
+                }
+                CompileError::LimitUnmet { unmet, .. } => vec![unmet.to_string()],
+                other => panic!("unexpected {other:?}"),
+            }
+        };
+
+        let node = compiled(Some(1), &[], None).unwrap();
+        assert_eq!(node.endpoint.unwrap().id.0, "views");
+        assert_eq!(node.cost, Some(dollars("0.20")));
+        let rejected: Vec<String> = node.rejected.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            rejected,
+            [
+                "front: it takes the front alone, and no left or back view",
+                "splat: it makes no mesh, only a splat",
+            ]
+        );
+
+        let splat = [(KIND_PARAM, ParamValue::ThreeDKind(ThreeDKind::Splat))];
+        assert_eq!(
+            why(compiled(None, &splat, None)),
+            [
+                "front: it makes no splat, only a mesh",
+                "splat: it takes the front alone, and no back view",
+                "views: it makes no splat, only a mesh",
+            ]
+        );
+        let materials = [(PBR_MATERIALS_PARAM, ParamValue::Bool(true))];
+        assert_eq!(
+            why(compiled(None, &materials, Some("views"))),
+            ["it makes no physically based materials"]
+        );
+        assert_eq!(
+            why(compiled(Some(7), &[], Some("views"))),
+            ["it takes pictures of 2 to 9 pixels a side, not 1x2"]
+        );
+    }
+
     #[test]
     fn what_was_made_before_tells_costs_and_errors_and_changes_no_key_and_no_choice() {
         let mut graph = Graph::default();
