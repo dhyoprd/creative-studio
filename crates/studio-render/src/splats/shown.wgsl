@@ -1,4 +1,5 @@
-// What `project.wgsl` works out of a Gaussian and `draw.wgsl` draws.
+// What `project.wgsl` works out of a Gaussian and `draw.wgsl` and
+// `map.wgsl` draw.
 
 struct Shown {
     /// In clip space, from -1 to 1, and its depth.

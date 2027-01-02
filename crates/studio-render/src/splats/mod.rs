@@ -6,6 +6,7 @@
 //! meant to be mixed as sRGB encodes them, so that happens in a [`Layer`] of their
 //! own, which then goes over the meshes as light.
 
+mod map;
 mod sort;
 
 use std::num::NonZero;
@@ -20,6 +21,7 @@ use crate::renderer::{Gpu, UNIFORM};
 use crate::three_d::{Gaussian, Splat};
 use crate::uploads::{Placed, RETRY, Strips, Taking, UploadError, made};
 use crate::view::{View, after, apply, inverse};
+pub(crate) use map::SplatMaps;
 use sort::{PAIR, Sort, Sorting};
 
 /// How many bytes a Gaussian takes without its harmonics, and what of it is shown in
@@ -313,33 +315,42 @@ fn bound(
     })
 }
 
+fn layout(
+    device: &wgpu::Device,
+    visibility: ShaderStages,
+    types: &[wgpu::BindingType],
+) -> wgpu::BindGroupLayout {
+    let entries: Vec<_> = (0..)
+        .zip(types)
+        .map(|(binding, ty)| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty: *ty,
+            count: None,
+        })
+        .collect();
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("splats"),
+        entries: &entries,
+    })
+}
+
+fn picture(sample_type: wgpu::TextureSampleType, multisampled: bool) -> wgpu::BindingType {
+    wgpu::BindingType::Texture {
+        sample_type,
+        view_dimension: wgpu::TextureViewDimension::D2,
+        multisampled,
+    }
+}
+
 impl Layouts {
     fn new(device: &wgpu::Device) -> Layouts {
-        let layout = |visibility, types: &[wgpu::BindingType]| {
-            let entries: Vec<_> = (0..)
-                .zip(types)
-                .map(|(binding, ty)| wgpu::BindGroupLayoutEntry {
-                    binding,
-                    visibility,
-                    ty: *ty,
-                    count: None,
-                })
-                .collect();
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("splats"),
-                entries: &entries,
-            })
-        };
         let storage = wgpu::BindingType::Buffer {
             ty: wgpu::BufferBindingType::Storage { read_only: true },
             has_dynamic_offset: false,
             min_binding_size: None,
         };
-        let picture = |sample_type, multisampled| wgpu::BindingType::Texture {
-            sample_type,
-            view_dimension: wgpu::TextureViewDimension::D2,
-            multisampled,
-        };
+        let layout = |visibility, types: &[_]| layout(device, visibility, types);
         let layer = picture(wgpu::TextureSampleType::Float { filterable: false }, false);
         let depths = picture(wgpu::TextureSampleType::Depth, true);
         let both = ShaderStages::VERTEX_FRAGMENT;
@@ -352,11 +363,34 @@ impl Layouts {
     }
 }
 
-/// What is special about a pipeline of `draw.wgsl`.
+/// One that knows what is shown of a Gaussian.
+fn shader(device: &wgpu::Device, own: &str) -> wgpu::ShaderModule {
+    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("splats"),
+        source: wgpu::ShaderSource::Wgsl(format!("{}{own}", include_str!("shown.wgsl")).into()),
+    })
+}
+
+/// How a pipeline tests the `format` of a depth.
+fn tested(
+    format: wgpu::TextureFormat,
+    is_written: bool,
+    compare: wgpu::CompareFunction,
+) -> wgpu::DepthStencilState {
+    wgpu::DepthStencilState {
+        format,
+        depth_write_enabled: Some(is_written),
+        depth_compare: Some(compare),
+        stencil: Default::default(),
+        bias: Default::default(),
+    }
+}
+
+/// What is special about a pipeline of `draw.wgsl` or `map.wgsl`.
 struct Kind<'a> {
     /// Of vertices and of fragments.
     entries: [&'a str; 2],
-    groups: [&'a wgpu::BindGroupLayout; 2],
+    groups: &'a [&'a wgpu::BindGroupLayout],
     targets: &'a [Option<wgpu::ColorTargetState>],
     depth: Option<wgpu::DepthStencilState>,
     samples: u32,
@@ -368,9 +402,10 @@ fn pipeline(
     kind: Kind<'_>,
 ) -> wgpu::RenderPipeline {
     let [vertex, fragment] = kind.entries;
+    let groups: Vec<_> = kind.groups.iter().copied().map(Some).collect();
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("splats"),
-        bind_group_layouts: &kind.groups.map(Some),
+        bind_group_layouts: &groups,
         immediate_size: 0,
     });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -430,16 +465,8 @@ impl SplatRenderer {
     /// their own.
     pub(crate) fn new(gpu: &Gpu, samples: u32, depth: wgpu::TextureFormat) -> SplatRenderer {
         let device = &gpu.device;
-        let shader = |own: &str| {
-            device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("splats"),
-                source: wgpu::ShaderSource::Wgsl(
-                    format!("{}{own}", include_str!("shown.wgsl")).into(),
-                ),
-            })
-        };
-        let project = shader(include_str!("project.wgsl"));
-        let shader = shader(include_str!("draw.wgsl"));
+        let project = shader(device, include_str!("project.wgsl"));
+        let shader = shader(device, include_str!("draw.wgsl"));
         let layouts = Layouts::new(device);
         let target = |format, write_mask| {
             Some(wgpu::ColorTargetState {
@@ -448,15 +475,7 @@ impl SplatRenderer {
                 write_mask,
             })
         };
-        let tested = |is_written, compare| {
-            Some(wgpu::DepthStencilState {
-                format: depth,
-                depth_write_enabled: Some(is_written),
-                depth_compare: Some(compare),
-                stencil: Default::default(),
-                bias: Default::default(),
-            })
-        };
+        let tested = |is_written, compare| Some(tested(depth, is_written, compare));
         let pipeline = |kind| pipeline(device, &shader, kind);
         let of_layer = |write_mask| [CANVAS, AHEAD].map(|format| target(format, write_mask));
         let (all, none) = (wgpu::ColorWrites::ALL, wgpu::ColorWrites::empty());
@@ -474,21 +493,21 @@ impl SplatRenderer {
             sort: Sort::new(device),
             farthest: pipeline(Kind {
                 entries: ["all_of_it", "farthest"],
-                groups: [&layouts.drawn, &layouts.depths],
+                groups: &[&layouts.drawn, &layouts.depths],
                 targets: &of_layer(none),
                 depth: tested(true, wgpu::CompareFunction::Always),
                 samples: 1,
             }),
             draw: pipeline(Kind {
                 entries: ["corner", "paint"],
-                groups: [&layouts.drawn, &layouts.depths],
+                groups: &[&layouts.drawn, &layouts.depths],
                 targets: &of_layer(all),
                 depth: tested(false, wgpu::CompareFunction::LessEqual),
                 samples: 1,
             }),
             lay: pipeline(Kind {
                 entries: ["all_of_it", "lay"],
-                groups: [&layouts.drawn, &layouts.whole],
+                groups: &[&layouts.drawn, &layouts.whole],
                 targets: &[target(CANVAS, all)],
                 depth: None,
                 samples,
@@ -642,7 +661,10 @@ impl SplatRenderer {
                 first += part.length;
             }
         }
-        let eye = half.into_iter().chain(depth_of(view)).map(|x| x as f32);
+        let to_clip = view.to_clip();
+        let edge = [0, 1].map(|axis| 1.0 / to_clip[axis][axis]);
+        let eye = [half, depth_of(view), edge];
+        let eye = eye.as_flattened().iter().map(|&x| x as f32);
         let eye = gpu.buffer("splats", eye, BufferUsages::UNIFORM);
         let drawn = [&eye, &scratch.shown, &scratch.order].map(wgpu::Buffer::as_entire_binding);
         Some(SeenSplats {
@@ -707,6 +729,15 @@ impl Layer {
 }
 
 impl SeenSplats<'_> {
+    /// Works out what the picture needs to know of each Gaussian.
+    fn project(&self, pass: &mut wgpu::ComputePass<'_>) {
+        pass.set_pipeline(&self.renderer.project);
+        for (bindings, groups) in &self.parts {
+            pass.set_bind_group(0, bindings, &[]);
+            pass.dispatch_workgroups(*groups, 1, 1);
+        }
+    }
+
     /// Draws them into `layer`, and that over what there is of the picture in
     /// `samples`.
     pub(crate) fn draw(
@@ -721,11 +752,7 @@ impl SeenSplats<'_> {
                 label: Some("sort splats"),
                 timestamp_writes: None,
             });
-            pass.set_pipeline(&renderer.project);
-            for (bindings, groups) in &self.parts {
-                pass.set_bind_group(0, bindings, &[]);
-                pass.dispatch_workgroups(*groups, 1, 1);
-            }
+            self.project(&mut pass);
             self.scratch.sorting.run(&mut pass);
         }
         let attached = |view, load| {

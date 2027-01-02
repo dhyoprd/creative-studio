@@ -11,10 +11,10 @@ use common::splats::*;
 use common::studio::*;
 use serde_json::json;
 use studio_core::{
-    Color, Correction, Environment, EnvironmentKind, Light, LightKind, LightSettings, Millionths,
-    ResolvedEnvironment, SetItemId, Transform,
+    Camera, Color, Correction, Environment, EnvironmentKind, Format, Light, LightKind,
+    LightSettings, Millionths, Rational, ResolvedEnvironment, SetItemId, Transform,
 };
-use studio_render::{DrawState, Eye, Orbit, Target};
+use studio_render::{DrawState, Eye, FilmPasses, Orbit, SetFilm, Target};
 
 const FRONT: (usize, f64) = (2, 1.0);
 const BACK: (usize, f64) = (2, -1.0);
@@ -543,6 +543,22 @@ fn a_million_gaussians_are_measured() {
             times[times.len() / 2],
             times[times.len() - 1]
         );
+    }
+    studio.film_with(Camera {
+        position: millionths([0.0, 0.8, 4.5]),
+        ..Camera::default()
+    });
+    let size = Format::new(SIZE.0, SIZE.1).unwrap();
+    let file = |blob: &_| files[blob].clone();
+    let film = SetFilm::open(&studio.set, size, FilmPasses::ALL, None, file, || true).unwrap();
+    for (name, map) in [("depth", true), ("normals", false)] {
+        let began = Instant::now();
+        match map {
+            true => drop(film.nearness(Rational::ZERO).unwrap()),
+            false => drop(film.normals(Rational::ZERO).unwrap()),
+        }
+        let took = began.elapsed().as_secs_f64() * 1e3;
+        println!("{name} of a whole splat, read back: {took:.1} ms");
     }
     if let Ok(file) = std::env::var("SPLAT_PICTURE") {
         let frame = studio.renderer.read_back().unwrap();

@@ -22,13 +22,14 @@ All passes are written losslessly (FFV1 `Rgb8` in Matroska for **Render Set**; P
 
 | Pass | Content | Empty pixels | Edge sampling |
 | --- | --- | --- | --- |
-| `guide` | Shaded PBR meshes and the Location's environment behind them, tone-mapped for an SDR display — matching the Set Viewport through the lens without grid, gizmos, or camera/light markers. | Environment colour/panorama, or dark neutral background if no environment is set. | 4× MSAA |
+| `guide` | Shaded PBR meshes, Gaussian splats, and the Location's environment behind them, tone-mapped for an SDR display — matching the Set Viewport through the lens without grid, gizmos, or camera/light markers. | Environment colour/panorama, or dark neutral background if no environment is set. | 4× MSAA |
 | `depth` | Normalised inverse axial distance `1 / z_cam` (distance measured along the camera's viewing axis, not radial distance from the lens). Near = white (`255`), far = black (`0`). Normalised once across the entire video (or across the single image for **Render Set still**), matching the **Depth map** Node. | Black (`0, 0, 0`) | 1× (hard edges) |
-| `normals` | Unit surface normal in **camera space**, encoded linearly as `rgb = round((n * 0.5 + 0.5) * 255)` with no sRGB gamma curve: red (`R`) increases to the camera's right (`+X`), green (`G`) increases upward (`+Y`), and blue (`B`) increases toward the camera (`+Z`). A surface facing straight at the camera is `(128, 128, 255)`. Includes normal maps and cofactor scaling for uneven/mirrored transforms. | Black (`0, 0, 0`) | 1× (hard edges) |
+| `normals` | Unit surface normal in **camera space**, encoded linearly as `rgb = round((n * 0.5 + 0.5) * 255)` with no sRGB gamma curve: red (`R`) increases to the camera's right (`+X`), green (`G`) increases upward (`+Y`), and blue (`B`) increases toward the camera (`+Z`). A surface facing straight at the camera is `(128, 128, 255)`. Includes normal maps and cofactor scaling for uneven/mirrored transforms; splat normals are derived from the splat's crossing depth. | Black (`0, 0, 0`) | 1× (hard edges) |
 | `ids` | One flat deterministic non-black RGB colour per Set Piece, derived solely from its `SetItemId` by reading its 24 low bits from LSB to MSB and interleaving them from MSB to LSB across R, G, and B. Identical across every Frame and every Run; no two Set Pieces in one Set share a colour. | Black (`0, 0, 0`) | 1× (hard edges) |
 
-## Transparency in hard-edge passes (`depth`, `normals`, `ids`)
+## Transparency and splats in hard-edge passes (`depth`, `normals`, `ids`)
 
-- `OPAQUE` materials always cover the pixel.
-- `MASK` materials cover the pixel where `alpha >= alphaCutoff`.
-- `BLEND` materials cover the pixel where `alpha > 0.5`.
+- `OPAQUE` mesh materials always cover the pixel.
+- `MASK` mesh materials cover the pixel where `alpha >= alphaCutoff`.
+- `BLEND` mesh materials cover the pixel where `alpha > 0.5`.
+- Gaussian splats cover the pixel where their accumulated opacity in front of any mesh exceeds `0.5`, with `depth` at that crossing, `normals` derived from that depth, and `ids` carrying the Set Piece that crossed `0.5`.

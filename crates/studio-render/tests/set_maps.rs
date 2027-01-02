@@ -3,6 +3,7 @@
 
 mod common;
 
+use common::splats::{Ball, ply};
 use common::studio::*;
 use serde_json::json;
 use studio_core::{
@@ -202,7 +203,8 @@ fn a_set_is_filmed_whole_or_not_at_all() {
         upright: Default::default(),
     });
     let (name, reason) = refused(&studio);
-    assert_eq!((name.as_str(), reason.contains("splat")), ("Chair", true));
+    assert_eq!(name.as_str(), "Chair");
+    assert!(!reason.is_empty());
 }
 
 #[test]
@@ -683,4 +685,182 @@ fn guide_renders_panorama_environment_via_shared_sky_cache() {
         1,
         "shared GPU sky cache should avoid re-decoding the same panorama blob"
     );
+}
+
+/// From where the grid of the Set Viewport isn't seen, which no guide has.
+const HIGH: [f64; 3] = [20.0, 300.0, -7.0];
+
+/// What the camera of a Set films at first, in the maps.
+struct Maps {
+    near: Map,
+    normals: RgbMap,
+    ids: RgbMap,
+}
+
+/// Those of `studio`, whose guide is checked to be what the Set Viewport shows through
+/// the lens.
+fn maps(studio: &mut Studio) -> Maps {
+    let guide = rgb_map(studio, |film, time| film.guide(time).unwrap());
+    let shown = studio.shown(Eye::Lens).frame;
+    assert_eq!(guide.rgb.len(), shown.data.len() / 4 * 3);
+    let shown = shown.data.chunks_exact(4).flat_map(|pixel| &pixel[..3]);
+    let apart = guide.rgb.iter().zip(shown).map(|(a, b)| a.abs_diff(*b));
+    assert!(apart.max().unwrap() <= 1, "the guide isn't what is shown");
+    Maps {
+        near: mapped(studio, Rational::ZERO),
+        normals: rgb_map(studio, |film, time| film.normals(time).unwrap()),
+        ids: rgb_map(studio, |film, time| film.ids(time).unwrap()),
+    }
+}
+
+/// Towards the camera, in a map of normals.
+const FACING: [u8; 3] = [128, 128, 255];
+const MESH: SetItemId = SetItemId(50);
+const SPLAT: SetItemId = SetItemId(51);
+
+impl Maps {
+    /// Checks that `id` covers the pixel in which `at` lies, `metres` ahead and facing
+    /// the camera.
+    fn assert_faces(&self, at: [f64; 3], id: SetItemId, metres: f64) {
+        assert_away(self.near.at(at), metres);
+        assert_rgb_near(self.normals.at(at), FACING, 1, "normal");
+        assert_eq!(self.ids.at(at), set_piece_id_color(id));
+    }
+
+    fn assert_nothing(&self, at: [f64; 3]) {
+        assert_eq!(self.near.at(at), 0.0);
+        assert_eq!([self.normals.at(at), self.ids.at(at)], [[0; 3]; 2]);
+    }
+}
+
+/// `balls` as the one splat of the Set.
+fn place_balls(studio: &mut Studio, balls: &[Ball]) {
+    studio.place_splat(&ply(balls), HIGH).piece.id = SPLAT;
+}
+
+fn ball(at: [f32; 3], scale: f32, opacity: f32) -> Ball {
+    Ball {
+        at,
+        scale: [scale; 3],
+        colour: [0.2, 0.9, 0.3],
+        opacity,
+        ..Ball::default()
+    }
+}
+
+#[test]
+fn a_splat_covers_as_far_as_it_is_more_than_half_opaque() {
+    let mut studio = Studio::new();
+    place_balls(&mut studio, &[ball([0.0; 3], 0.4, 0.9)]);
+    studio.film_with(before(HIGH, FRONT, 4.0));
+    let maps = maps(&mut studio);
+    // Its opacity falls from 0.9 to a half so many metres from its middle.
+    let edge = 0.4 * (2.0 * (0.9_f64 / 0.5).ln()).sqrt();
+    for off in [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0], [0.7, 0.7]] {
+        let at = |share: f64| {
+            let [x, y, z] = HIGH;
+            [x + off[0] * edge * share, y + off[1] * edge * share, z]
+        };
+        maps.assert_faces(at(0.0), SPLAT, 4.0);
+        maps.assert_faces(at(0.93), SPLAT, 4.0);
+        maps.assert_nothing(at(1.07));
+    }
+}
+
+/// None of the three is half opaque by itself. The second one makes them be that.
+#[test]
+fn splats_cover_together_where_the_one_is_that_makes_it_enough() {
+    let mut studio = Studio::new();
+    for (nth, ahead) in [(1, -0.5), (2, 0.5), (3, 0.0)] {
+        let bytes = ply(&[ball([0.0; 3], 0.45, 0.4)]);
+        let [x, y, z] = HIGH;
+        studio.place_splat(&bytes, [x, y, z + ahead]).piece.id = SetItemId(nth);
+    }
+    studio.film_with(before(HIGH, FRONT, 4.0));
+    maps(&mut studio).assert_faces(HIGH, SetItemId(3), 4.0);
+}
+
+/// Many small Gaussians on a plane, half turned away to the left.
+#[test]
+fn a_splat_faces_where_its_depth_says() {
+    let mut studio = Studio::new();
+    let steps = || (-20..=20).map(|step| step as f32 * 0.03);
+    let balls = steps().flat_map(|x| steps().map(move |y| ball([x, y, -x], 0.025, 0.9)));
+    place_balls(&mut studio, &balls.collect::<Vec<_>>());
+    studio.film_with(before(HIGH, FRONT, 3.5));
+    let maps = maps(&mut studio);
+    let [x, y, z] = HIGH;
+    for (right, up) in [(0.0, 0.0), (-0.3, 0.2), (0.3, -0.2)] {
+        let at = [x + right, y + up, z - right];
+        let away = 1.0 / f64::from(maps.near.at(at));
+        assert!((away - 3.5 - right).abs() < 0.05, "{away}");
+        // As long to the right as towards the camera.
+        assert_rgb_near(maps.normals.at(at), [218, 128, 218], 16, "a slope");
+    }
+}
+
+#[test]
+fn a_mesh_is_before_a_splat_in_every_pass() {
+    let mut studio = Studio::new();
+    studio.place(&painted(), HIGH).piece.id = MESH;
+    place_balls(&mut studio, &[ball([0.0, 0.0, -1.5], 1.0, 0.95)]);
+    studio.film_with(before(HIGH, FRONT, 4.0));
+    let maps = maps(&mut studio);
+    maps.assert_faces(HIGH, MESH, 3.5);
+    // Past the side of the box.
+    let [x, y, z] = HIGH;
+    maps.assert_faces([x + 0.95, y, z - 1.5], SPLAT, 5.5);
+}
+
+#[test]
+fn a_mesh_is_behind_a_splat_in_every_pass() {
+    let mut studio = Studio::new();
+    let mesh = &mut studio.place(&painted(), HIGH).piece;
+    mesh.id = MESH;
+    mesh.transform.scale = millionths([3.0, 3.0, 1.0]);
+    place_balls(&mut studio, &[ball([0.0, 0.0, 1.5], 0.25, 0.95)]);
+    studio.film_with(before(HIGH, FRONT, 4.0));
+    let maps = maps(&mut studio);
+    maps.assert_faces(HIGH, SPLAT, 2.5);
+    let [x, y, z] = HIGH;
+    maps.assert_faces([x + 0.9, y, z + 0.5], MESH, 3.5);
+}
+
+/// What is behind the mesh doesn't count: on the left, what is before it isn't half
+/// opaque.
+#[test]
+fn a_mesh_is_inside_a_splat_in_every_pass() {
+    let mut studio = Studio::new();
+    let mesh = &mut studio.place(&painted(), HIGH).piece;
+    mesh.id = MESH;
+    mesh.transform.scale = millionths([2.0, 2.0, 1.0]);
+    let balls = [
+        ball([-0.35, 0.0, 1.5], 0.15, 0.35),
+        ball([0.35, 0.0, 1.5], 0.15, 0.9),
+        ball([0.0, 0.0, -1.0], 0.8, 0.9),
+    ];
+    place_balls(&mut studio, &balls);
+    studio.film_with(before(HIGH, FRONT, 4.0));
+    let maps = maps(&mut studio);
+    let [x, y, z] = HIGH;
+    maps.assert_faces([x - 0.35, y, z + 1.5], MESH, 3.5);
+    maps.assert_faces([x + 0.35, y, z + 1.5], SPLAT, 2.5);
+}
+
+#[test]
+fn a_set_with_splats_is_filmed_the_same_every_time() {
+    let mut studio = Studio::new();
+    studio.place(&painted(), HIGH);
+    let steps = || (-9..=9).map(|step| step as f32 * 0.1);
+    let balls = steps().flat_map(|x| steps().map(move |y| ball([x, y, x * y], 0.1, 0.45)));
+    place_balls(&mut studio, &balls.collect::<Vec<_>>());
+    studio.film_with(before(HIGH, FRONT, 3.0));
+    let passes = || {
+        let film = opened(&studio).unwrap();
+        let near = film.nearness(Rational::ZERO).unwrap();
+        let pictures = [film.guide(Rational::ZERO), film.normals(Rational::ZERO)];
+        let ids = film.ids(Rational::ZERO).unwrap();
+        (near, pictures.map(Result::unwrap), ids)
+    };
+    assert!(passes() == passes());
 }
