@@ -77,6 +77,7 @@ pub fn node_types() -> NodeRegistry {
     ];
     types.extend(studio_audio::node_types());
     types.extend(studio_3d::node_types());
+    types.extend(studio_editing::node_types());
     types.extend(studio_vfx::node_types());
     if studio_ml::HAS_TEST_PROVIDER {
         types.push((test_tint(), Arc::new(TestTint)));
