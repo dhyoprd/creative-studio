@@ -9,9 +9,9 @@ use std::sync::Arc;
 
 use studio_core::{
     ColorMeta, ColorRange, CostClass, DURATION_PARAM, DepthRange, ExecCtx, ExecError, Executor,
-    FRAME_RATE_PARAM, FRAME_SIZE_PARAM, Format, Frame, MediaRef, Millionths, NodeTypeDescriptor,
-    NodeTypeId, NodeVersion, ParamRange, ParamUnit, ParamValue, PixelFormat, PortDecl, PortType,
-    RESOLUTION_PARAM, Rational, ResolutionChoice, ResolvedSet, Value, Values, YuvMatrix,
+    FRAME_RATE_PARAM, FRAME_SIZE_PARAM, Format, Frame, Millionths, NodeTypeDescriptor, NodeTypeId,
+    NodeVersion, ParamRange, ParamUnit, ParamValue, PixelFormat, PortDecl, PortType,
+    RESOLUTION_PARAM, Rational, ResolutionChoice, ResolvedSet, Unkept, Value, Values, YuvMatrix,
 };
 use studio_render::{FilmError, FilmPasses, RenderError, SetFilm};
 
@@ -221,28 +221,28 @@ impl Executor for RenderSet {
             told: Cell::new(0),
             pass_span: pass_span(passes),
         };
-        let mut values = Values::new();
+        let mut made = Vec::new();
         let mut index = 0usize;
         if passes.guide {
             let video = shooting.rgb_pass(index, |film, pts| film.guide(pts))?;
-            values.insert(PASS_GUIDE.to_owned(), Value::Media(video));
+            made.push((PASS_GUIDE, video));
             index += 1;
         }
         if passes.depth {
             let video = shooting.depth(index)?;
-            values.insert(PASS_DEPTH.to_owned(), Value::Media(video));
+            made.push((PASS_DEPTH, video));
             index += 1;
         }
         if passes.normals {
             let video = shooting.rgb_pass(index, |film, pts| film.normals(pts))?;
-            values.insert(PASS_NORMALS.to_owned(), Value::Media(video));
+            made.push((PASS_NORMALS, video));
             index += 1;
         }
         if passes.ids {
             let video = shooting.rgb_pass(index, |film, pts| film.ids(pts))?;
-            values.insert(PASS_IDS.to_owned(), Value::Media(video));
+            made.push((PASS_IDS, video));
         }
-        Ok(values)
+        ctx.keep_outputs(&made)
     }
 }
 
@@ -257,9 +257,9 @@ impl Executor for RenderSetStill {
         };
         let (film, size, passes) = open_film(ctx, inputs, RENDER_SET_STILL)?;
         let span = pass_span(passes);
-        let mut values = Values::new();
+        let mut made = Vec::new();
         let mut done = 0usize;
-        let mut render_pass = |name: &str,
+        let mut render_pass = |name: &'static str,
                                draw: &dyn Fn(&SetFilm) -> Result<Vec<u8>, ExecError>|
          -> Result<(), ExecError> {
             if ctx.is_cancelled() {
@@ -267,7 +267,7 @@ impl Executor for RenderSetStill {
             }
             let data = draw(&film)?;
             let image = ctx.make_still(rgb_frame(size, Rational::ZERO, data))?;
-            values.insert(name.to_owned(), Value::Media(image));
+            made.push((name, image));
             done += 1;
             ctx.progress((done as f32 * span).min(1.0));
             Ok(())
@@ -293,7 +293,7 @@ impl Executor for RenderSetStill {
         if passes.ids {
             render_pass(PASS_IDS, &|f| f.ids(time).map_err(|e| not_filmed(e.into())))?;
         }
-        Ok(values)
+        ctx.keep_outputs(&made)
     }
 }
 
@@ -316,7 +316,7 @@ impl Shooting<'_> {
         &self,
         pass_index: usize,
         draw: impl Fn(&SetFilm, Rational) -> Result<Vec<u8>, RenderError>,
-    ) -> Result<MediaRef, ExecError> {
+    ) -> Result<Unkept, ExecError> {
         let base = pass_index as f32 * self.pass_span;
         self.ctx.make_video(self.rate, self.frames, |number, pts| {
             let data = draw(&self.film, pts).map_err(|e| not_filmed(e.into()))?;
@@ -327,7 +327,7 @@ impl Shooting<'_> {
 
     /// Goes over depth twice, as only the whole says what is nearest. No Frame is kept
     /// in between, however long it is.
-    fn depth(&self, pass_index: usize) -> Result<MediaRef, ExecError> {
+    fn depth(&self, pass_index: usize) -> Result<Unkept, ExecError> {
         let base = pass_index as f32 * self.pass_span;
         let mut whole: Option<DepthRange> = None;
         for number in 0..self.frames {
@@ -385,9 +385,10 @@ fn not_filmed(error: FilmError) -> ExecError {
             "rendering a Set needs a GPU, or a software adapter in its place, and this machine \
              has neither: {reason}"
         )),
-        FilmError::Render(_) | FilmError::SetPiece { .. } | FilmError::Environment { .. } => {
-            ExecError::failed(format!("cannot render the Set: {error}"))
-        }
+        FilmError::Render(_)
+        | FilmError::SetPiece { .. }
+        | FilmError::Environment { .. }
+        | FilmError::NotReady => ExecError::failed(format!("cannot render the Set: {error}")),
     }
 }
 

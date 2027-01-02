@@ -49,7 +49,9 @@ use crate::keep::Made;
 use crate::ledger::{JobRecord, Unfinished};
 use crate::live_jobs::LiveJob;
 use crate::made_with::{Behind, MadeWith};
-use crate::map_frames::{FrameIo, failed, make_still, make_video, map_frames};
+use crate::map_frames::{
+    FrameIo, Unkept, failed, keep_outputs, make_still, make_video, map_frames,
+};
 use crate::media::{Frame, FrameRequest, MediaReader, MediaWriter, ThreeDReader};
 use crate::model::{Format, ProjectId, Revision};
 use crate::models::WeightNews;
@@ -889,7 +891,7 @@ impl NodeEnv {
         frames: u32,
         draw: impl FnMut(u32, Rational) -> Result<Frame, ExecError>,
         supervisor: &dyn Supervisor,
-    ) -> Result<MediaRef, ExecError> {
+    ) -> Result<Unkept, ExecError> {
         make_video(&self.frame_io(), supervisor, rate, frames, draw)
     }
 
@@ -899,7 +901,7 @@ impl NodeEnv {
         &self,
         frame: Frame,
         supervisor: &dyn Supervisor,
-    ) -> Result<MediaRef, ExecError> {
+    ) -> Result<Unkept, ExecError> {
         make_still(&self.frame_io(), supervisor, frame)
     }
 
@@ -915,6 +917,16 @@ impl NodeEnv {
         let made = asset::ingest_three_d(&self.home.blobs, &*self.three_d_reader, bytes);
         let made = made.map_err(failed("ingest the output"))?;
         Ok(made.into())
+    }
+
+    /// Keeps what was `made` for each output port, unless the `supervisor` is
+    /// cancelled.
+    pub(crate) fn keep_outputs(
+        &self,
+        made: &[(&str, Unkept)],
+        supervisor: &dyn Supervisor,
+    ) -> Result<Values, ExecError> {
+        keep_outputs(&self.frame_io(), supervisor, made)
     }
 
     /// Where the Node's Frames come from and go, and are previewed.

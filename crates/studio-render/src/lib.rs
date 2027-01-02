@@ -3,6 +3,7 @@
 mod compositor;
 mod display;
 mod light;
+mod made_once;
 mod meshes;
 mod preview;
 mod renderer;
