@@ -127,6 +127,22 @@ pub(crate) fn ingest_any(
     }
 }
 
+/// Keeps `bytes` in `blobs` as the 3D media that `reader` says they are.
+pub(crate) fn ingest_three_d(
+    blobs: &BlobStore,
+    reader: &dyn ThreeDReader,
+    bytes: &[u8],
+) -> Result<Ingested, Error> {
+    let path = Path::new("made.glb");
+    let staged = blobs.stage_from(bytes).map_err(not_staged(path))?;
+    let spec = reader.inspect(staged.path());
+    let spec = spec.map_err(|error| refused(path, error))?;
+    let spec = spec.ok_or_else(|| Error::Internal {
+        message: "what was made in 3D is of no 3D format".to_owned(),
+    })?;
+    keep(staged, path, spec)
+}
+
 /// Copies the file at `path` byte-exact into `blobs` and probes the copy, so
 /// the spec describes exactly the bytes kept. A file that can't be read or
 /// isn't supported media fails with a typed error and leaves no blob. On

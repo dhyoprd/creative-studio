@@ -12,6 +12,7 @@ mod meshopt;
 mod nodes;
 mod pack;
 mod splat;
+mod write;
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -25,6 +26,7 @@ pub(crate) use looks::{Covers, Looks, Material, Picture, Sampling, SeeThrough, W
 pub use mesh::{Mesh, Surface, Vertex};
 pub use splat::{Gaussian, Splat};
 use studio_core::MediaError;
+pub use write::PictureMesh;
 
 use document::{Document, Outline};
 

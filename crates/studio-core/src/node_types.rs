@@ -200,6 +200,10 @@ pub enum ParamUnit {
     Lufs,
     Seconds,
     FramesPerSecond,
+    Millimetres,
+    Metres,
+    /// How many times one thing is another.
+    Times,
 }
 
 impl fmt::Display for ParamUnit {
@@ -209,6 +213,9 @@ impl fmt::Display for ParamUnit {
             ParamUnit::Lufs => "LUFS",
             ParamUnit::Seconds => "s",
             ParamUnit::FramesPerSecond => "fps",
+            ParamUnit::Millimetres => "mm",
+            ParamUnit::Metres => "m",
+            ParamUnit::Times => "times",
         })
     }
 }

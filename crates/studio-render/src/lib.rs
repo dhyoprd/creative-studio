@@ -22,5 +22,5 @@ pub use set_view::{
     AssetPicture, DrawState, Eye, FilmError, FilmPasses, Pictured, SetFilm, SetRenderer, SetView,
     Target, light_position,
 };
-pub use three_d::{Gaussian, Mesh, Splat, Surface, ThreeD, Vertex};
+pub use three_d::{Gaussian, Mesh, PictureMesh, Splat, Surface, ThreeD, Vertex};
 pub use view::{Matrix, Orbit, View};

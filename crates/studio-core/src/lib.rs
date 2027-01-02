@@ -123,8 +123,9 @@ pub use cloning::{
 };
 pub use compile::{
     CAMERA_FIT_PARAM, CHARACTERS_PARAM, CacheKey, CompileError, CompileWarning, DURATION_PARAM,
-    DagInput, DagNode, EDIT_RATE_PARAM, ExecutionDag, FRAME_RATE_PARAM, FRAME_SIZE_PARAM,
-    INSTRUMENTAL_PARAM, LANGUAGE_PARAM, RESOLUTION_PARAM, VOICE_PARAM, WORDS_PARAM, compile,
+    DagInput, DagNode, EDIT_RATE_PARAM, ExecutionDag, FOCAL_LENGTH_PARAM, FRAME_RATE_PARAM,
+    FRAME_SIZE_PARAM, INSTRUMENTAL_PARAM, LANGUAGE_PARAM, RESOLUTION_PARAM, SUBJECT_DISTANCE_PARAM,
+    VOICE_PARAM, WORDS_PARAM, compile,
 };
 pub use control::{
     ControlKind, ControlLimits, ControlMap, ControlWish, FittedControl, Share, Strength,

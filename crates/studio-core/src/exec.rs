@@ -457,6 +457,12 @@ impl ExecCtx<'_> {
         self.env.make_still(frame, self.supervisor)
     }
 
+    /// Keeps the `.glb` in `bytes`, ingested into the project's bundle. Not once
+    /// cancelled.
+    pub fn make_three_d(&self, bytes: &[u8]) -> Result<MediaRef, ExecError> {
+        self.env.make_three_d(bytes, self.supervisor)
+    }
+
     /// Where the bytes of `blob` are, for an executor that reads them by itself.
     pub fn file(&self, blob: &BlobHash) -> PathBuf {
         self.env.file(blob)
