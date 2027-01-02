@@ -18,6 +18,7 @@ pub(super) const MOST: u64 = 65_535 * BLOCK as u64;
 pub(super) const PAIR: u64 = 8;
 
 /// Sorts any number of pairs.
+#[derive(Clone)]
 pub(super) struct Sort {
     count: wgpu::ComputePipeline,
     sum_up: wgpu::ComputePipeline,
