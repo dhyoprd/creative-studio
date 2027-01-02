@@ -15,8 +15,9 @@
 //! - Meshy 7.5, which at $1.20 does no more than Rodin 2.5.
 //! - SAM 3D Objects, $0.02 "per unit", as no page says what a unit is.
 //!
-//! No page says which way a thing faces that is made from its front, nor whose
-//! left "left" is. Only a real Job shows that.
+//! No page says which way a thing faces that is made from its front. What is said
+//! of that here is how the file stands that fal's page of the Model shows as its
+//! example. Nor does a page say whose left "left" is, which only a real Job shows.
 
 use serde_json::{Value, json};
 use studio_core::{
@@ -27,13 +28,13 @@ use studio_core::{
 
 use super::Output;
 use super::models::not_offered;
-use super::storage::PICTURE_TERMS;
+use super::storage::VIEW_TERMS;
 use crate::FAL;
 
 /// The day the pages of these Models were read.
 const CHECKED: Date = Date::new(2027, 1, 2).expect("a day in January");
 
-/// As much as the reader of 3D media opens.
+/// As much as the reader of 3D media opens, which is `MAX_FILE` in studio-render.
 const LARGEST: u64 = 1 << 30;
 
 const fn file_at(at: &'static str) -> Output {
@@ -44,25 +45,25 @@ const fn file_at(at: &'static str) -> Output {
     }
 }
 
-/// Where a mesh is. Tripo's `model_mesh` "may be GLB or FBX", and its GLB is
-/// among the `model_urls` too.
-const MESHES: [Output; 3] = [
+/// Where Rodin and Seed3D say what they made. What else Rodin has is in
+/// `model_meshes`.
+pub(super) const MESH: [Output; 1] = [file_at("/model_mesh/url")];
+
+/// Where Trellis does.
+pub(super) const TRELLIS_MESH: [Output; 1] = [file_at("/model_glb/url")];
+
+/// Where Tripo does: the "PBR-textured model", and the "GLB format 3D model", which
+/// are one file in fal's example. Its `model_mesh` "may be GLB or FBX", and is no
+/// other than these if it can be read.
+pub(super) const TRIPO_MESH: [Output; 2] = [
+    file_at("/model_urls/pbr_model/url"),
     file_at("/model_urls/glb/url"),
-    file_at("/model_mesh/url"),
-    file_at("/model_glb/url"),
 ];
 
-/// Where a splat is. Idol calls its `.ply` a `model_mesh`. Its `model_glb` is
+/// Where Idol does, which calls its `.ply` a `model_mesh`. Its `model_glb` is
 /// only a "colored point-cloud preview", and never taken.
-const SPLATS: [Output; 2] = [file_at("/model_splat_glb/url"), file_at("/model_mesh/url")];
-
-/// Where an Endpoint with these `limits` says what it made, if that is 3D media.
-pub(super) fn outputs(limits: &ThreeDLimits) -> Option<&'static [Output]> {
-    Some(match limits.kinds.first()? {
-        ThreeDKind::Mesh => &MESHES,
-        ThreeDKind::Splat => &SPLATS,
-    })
-}
+pub(super) const IDOL_SPLAT: [Output; 2] =
+    [file_at("/model_splat_glb/url"), file_at("/model_mesh/url")];
 
 /// An Endpoint that makes one kind of 3D media for `nanos` billionths of a
 /// dollar.
@@ -82,7 +83,7 @@ fn endpoint(
         // fal's registry has all of them as "commercial".
         output_rights: Some(OutputRights::Commercial),
         usage_terms: Some(UsageTerms::Commercial),
-        media_terms: Some(PICTURE_TERMS.to_owned()),
+        media_terms: Some(VIEW_TERMS.to_owned()),
         ..EndpointDescriptor::new(id, FAL, model, version, &[Capability::ImageTo3D])
     }
 }
@@ -111,18 +112,10 @@ pub(super) fn place_front(_: &JobRequest, links: Vec<String>, input: &mut Value)
     input["image_url"] = links.into_iter().next().into();
 }
 
-/// The views that `request` has beside the front.
-fn sides(request: &JobRequest) -> impl Iterator<Item = SideView> {
-    let sides = match request {
-        JobRequest::ImageTo3D { sides, .. } => &sides[..],
-        _ => &[],
-    };
-    sides.iter().map(|side| side.view)
-}
-
 // Nobody rates these Models against each other, so how good each of them is
-// says only which to prefer: the newer ones, and among those the ones that
-// their makers ask more for.
+// says only which to prefer. Seed3D is told which view is which, and Rodin has to
+// find that out. Tripo is the only one that makes a thing as large as it is.
+// Trellis is older than all of them.
 
 /// Trellis 2 by Microsoft.
 ///
@@ -132,6 +125,7 @@ fn sides(request: &JobRequest) -> impl Iterator<Item = SideView> {
 ///   3D asset in GLB format", <https://github.com/microsoft/TRELLIS.2>.
 /// - It takes one picture, and a seed for "reproducibility". Nobody says that the
 ///   same one gives the same mesh.
+/// - Its textures are WebP, and the front of a thing is to the front.
 pub(super) fn trellis_2() -> EndpointDescriptor {
     EndpointDescriptor {
         quality: 0.4,
@@ -149,6 +143,7 @@ pub(super) fn trellis_2() -> EndpointDescriptor {
 pub(super) fn trellis_2_input(request: &JobRequest) -> Result<Value, ProviderError> {
     Ok(json!({
         "resolution": 1024,
+        "decimation_target": 500_000,
         "texture_size": 2048,
         "seed": seed(request, SEEDS)?,
     }))
@@ -160,6 +155,7 @@ pub(super) fn trellis_2_input(request: &JobRequest) -> Result<Value, ProviderErr
 ///   standard textures", and names nothing that its materials or its size add.
 /// - It takes a seed for the shape and one for the textures, for
 ///   "reproducibility".
+/// - The front of a thing is to its left, so whoever keeps one turns it once.
 pub(super) fn tripo() -> EndpointDescriptor {
     EndpointDescriptor {
         quality: 0.55,
@@ -174,8 +170,9 @@ pub(super) fn tripo() -> EndpointDescriptor {
 }
 
 /// <https://fal.ai/models/tripo3d/h3.5/image-to-3d/api>. `auto_size` is "to
-/// real-world dimensions (meters)", and `align_image` "auto-rotates to match the
-/// input image", which is of the front.
+/// real-world dimensions (meters)". Without a `face_limit` the Model chooses, and
+/// fal's example has five million triangles in 162 MB. The `orientation` is that of
+/// the example, so that it is known.
 pub(super) fn tripo_input(request: &JobRequest) -> Result<Value, ProviderError> {
     let seed = seed(request, SEEDS)?;
     Ok(json!({
@@ -183,8 +180,9 @@ pub(super) fn tripo_input(request: &JobRequest) -> Result<Value, ProviderError> 
         "pbr": true,
         "texture_quality": "standard",
         "geometry_quality": "standard",
+        "face_limit": 500_000,
         "auto_size": true,
-        "orientation": "align_image",
+        "orientation": "default",
         "model_seed": seed,
         "texture_seed": seed,
     }))
@@ -194,12 +192,15 @@ pub(super) fn tripo_input(request: &JobRequest) -> Result<Value, ProviderError> 
 ///
 /// - Price: <https://fal.ai/models/fal-ai/hyper3d/rodin/v2.5> says "$0.4 per
 ///   generation", whatever its tier.
-/// - It takes one to five pictures, and no page says that their order counts. The
-///   front goes first.
+/// - It takes one to five pictures, the front first: "The first image is used for
+///   material generation", <https://docs.hyper3d.ai/en/api-specification/rodin-gen2-5>.
+///   Of the others it may be told there which view each is, or that this is
+///   unknown. fal has no field for that, so it is unknown.
 /// - Seed: "ranging from 0 to 65535".
+/// - The front of a thing is to the front.
 pub(super) fn rodin() -> EndpointDescriptor {
     EndpointDescriptor {
-        quality: 0.5,
+        quality: 0.45,
         takes_seed: true,
         ..endpoint(
             "fal-ai/hyper3d/rodin/v2.5",
@@ -234,6 +235,7 @@ pub(super) fn place_all(_: &JobRequest, links: Vec<String>, input: &mut Value) {
 /// - It has a field for each view, and takes pictures of "300-6000 px per side,
 ///   aspect ratio 0.4-2.5, under 30 MB".
 /// - It takes no seed.
+/// - The front of a thing is to the front.
 pub(super) fn seed3d() -> EndpointDescriptor {
     let made = endpoint(
         "bytedance/seed3d/v3",
@@ -282,7 +284,8 @@ pub(super) fn seed3d_input(request: &JobRequest) -> Result<Value, ProviderError>
 pub(super) fn place_by_name(request: &JobRequest, links: Vec<String>, input: &mut Value) {
     let mut links = links.into_iter();
     input["image_url"] = links.next().into();
-    for (view, link) in sides(request).zip(links) {
+    let views = request.three_d().into_iter().flat_map(|wish| wish.views);
+    for (view, link) in views.zip(links) {
         input[format!("{view}_image_url")] = link.into();
     }
 }
@@ -296,7 +299,8 @@ pub(super) fn place_by_name(request: &JobRequest, links: Vec<String>, input: &mu
 ///   is. Its `.ply`, which is there if the other should be missing, is that of
 ///   the Model it is made from, whose writer turns up to -y:
 ///   <https://github.com/VAST-AI-Research/TripoSplat/blob/main/triposplat.py>.
-///   That is how every `.ply` of a splat is read here.
+///   That is how every `.ply` of a splat is read here, and how the one in fal's
+///   example stands upright. What should be in front is at the back of it.
 pub(super) fn idol() -> EndpointDescriptor {
     EndpointDescriptor {
         quality: 0.5,

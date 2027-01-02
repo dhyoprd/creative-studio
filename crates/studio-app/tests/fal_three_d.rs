@@ -9,8 +9,7 @@ use std::path::{Path, PathBuf};
 
 use common::faces::still_of;
 use common::fal::{
-    LISTED_VIEWS_ENDPOINT, MESH_ENDPOINT, NAMED_VIEWS_ENDPOINT, SIZED_MESH_ENDPOINT,
-    SPLAT_ENDPOINT, read_all, uploads,
+    MESH_ENDPOINT, NAMED_VIEWS_ENDPOINT, SIZED_MESH_ENDPOINT, SPLAT_ENDPOINT, read_all, uploads,
 };
 use common::film::Film;
 use common::harbour::{placed, placing, resolved};
@@ -27,6 +26,14 @@ use studio_core::{
 };
 use studio_ml::FAL;
 use studio_ml::loopback::{Body, Loopback, Recording};
+
+/// Where Seed3D takes the front, the left, the back and the right.
+const FIELDS: [&str; 4] = [
+    "image_url",
+    "left_image_url",
+    "back_image_url",
+    "right_image_url",
+];
 
 /// Pictures of four sizes, so that none can pass for another: of the front, the
 /// left, the back and the right.
@@ -52,12 +59,9 @@ fn server() -> Loopback {
         change(input);
         recording
     };
-    let mesh = asked_for("fal/mesh_made", 1, &|input| {
-        for (field, link) in ["image", "left_image", "back_image", "right_image"]
-            .into_iter()
-            .zip(&links)
-        {
-            input[format!("{field}_url")] = link.as_str().into();
+    let mesh = asked_for("fal/seed3d_mesh_made", 1, &|input| {
+        for (field, link) in FIELDS.into_iter().zip(&links) {
+            input[field] = link.as_str().into();
         }
     });
     let splat = asked_for("fal/splat_made", 2, &|input| {
@@ -142,11 +146,8 @@ fn a_fal_key_alone_makes_meshes_and_splats(
         film.connect((side, "media"), (mesh, view.input()));
     }
     let chosen = compiled(film, mesh);
-    assert_eq!(chosen.endpoint.unwrap().id.0, LISTED_VIEWS_ENDPOINT);
-    assert_eq!(chosen.cost.unwrap().usd, Usd::from_cents(40));
-    film.pin(mesh, NAMED_VIEWS_ENDPOINT);
-    let cost = compiled(film, mesh).cost.unwrap();
-    assert_eq!(cost.usd, Usd::from_nanos(504_000_000));
+    assert_eq!(chosen.endpoint.unwrap().id.0, NAMED_VIEWS_ENDPOINT);
+    assert_eq!(chosen.cost.unwrap().usd, Usd::from_nanos(504_000_000));
 
     let splat = made_of(film, seen[0], &[]);
     let kind = ParamValue::ThreeDKind(ThreeDKind::Splat);
@@ -170,11 +171,8 @@ fn a_fal_key_alone_makes_meshes_and_splats(
     let [asked] = &inputs(server, NAMED_VIEWS_ENDPOINT)[..] else {
         panic!("expected one submission");
     };
-    for (field, link) in ["image", "left_image", "back_image", "right_image"]
-        .iter()
-        .zip(&links)
-    {
-        assert_eq!(asked[format!("{field}_url")], json!(link), "{field}");
+    for (field, link) in FIELDS.into_iter().zip(&links) {
+        assert_eq!(asked[field], json!(link), "{field}");
     }
     assert_eq!(
         inputs(server, SPLAT_ENDPOINT)[0]["image_url"],

@@ -820,10 +820,8 @@ fn can_clone(endpoint: &EndpointDescriptor, request: &JobRequest) -> Result<(), 
 
 /// Whether `endpoint` makes what `request` asks for in 3D, out of what it has.
 fn can_make(endpoint: &EndpointDescriptor, request: &JobRequest) -> Result<(), ProviderError> {
-    let Some(wish) = request.three_d() else {
-        return Ok(());
-    };
-    let taken = endpoint.limits.three_d.take(&wish);
+    let wish = request.three_d();
+    let taken = endpoint.limits.take_three_d(wish.as_ref());
     taken.map_err(|unmet| ProviderError::Unsupported {
         reason: format!("{}: {unmet}", endpoint.id),
     })

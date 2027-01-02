@@ -732,15 +732,10 @@ pub fn have_uploaded(
 ) -> (Vec<String>, Recording) {
     let (mut there, links) = uploads(&read_all(pictures));
     for ((picture, link), upload) in pictures.iter().zip(&links).zip(there.exchanges.chunks(3)) {
-        let input = serde_json::json!({
-            "texture": true,
-            "geometry_quality": "medium",
-            "texture_resolution": "4k",
-            "output_format": "glb",
-            "image_url": link,
-        });
-        let mut submission = Recording::load("fal/mesh_made").exchanges.remove(0);
-        submission.request.body = Some(Body::Json(input));
+        let mut submission = Recording::load("fal/seed3d_mesh_made").exchanges.remove(0);
+        if let Some(Body::Json(input)) = &mut submission.request.body {
+            input["image_url"] = link.as_str().into();
+        }
         // All that is wanted is the upload before it.
         submission.response.status = 422;
         submission.response.body = None;

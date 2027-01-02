@@ -42,7 +42,7 @@ use crate::key_check::{KeyQuestion, read_key};
 use client::Client;
 use depth::{NoMap, Source};
 use links::{Links, MediaId};
-use models::{Model, Takes};
+use models::Takes;
 use queue::{Ended, Outcome, Queue, Queued, Standing};
 use steady::Steady;
 use storage::{Storage, Upload};
@@ -148,10 +148,9 @@ impl Fal {
             endpoint: id.clone(),
         })?;
         let limits = (model.endpoint)().limits;
-        let in_3d = request.three_d();
         limits
             .take_driving_audio(request.driving_audio().is_some())
-            .and_then(|()| in_3d.map_or(Ok(()), |wish| limits.three_d.take(&wish)))
+            .and_then(|()| limits.take_three_d(request.three_d().as_ref()))
             .map_err(|unmet| ProviderError::Unsupported {
                 reason: format!("{id}: {unmet}"),
             })?;
@@ -282,7 +281,7 @@ impl Fal {
         workspace: &JobWorkspace,
     ) -> Result<JobStatus, ProviderError> {
         let model = models::model(&queued.model);
-        let outputs = model.map_or(&OUTPUTS[..], Model::outputs);
+        let outputs = model.map_or(&OUTPUTS[..], |model| model.outputs);
         let (url, output) = match output(made, outputs) {
             Ok(found) => found,
             Err(failure) => return Ok(JobStatus::Failed(failure)),
@@ -431,7 +430,7 @@ struct Output {
 }
 
 /// fal's Models answer in one of these forms. Those that make 3D media have
-/// [others](three_d::outputs).
+/// forms of their own, in [`three_d`].
 ///
 /// A PNG of 8.3 megapixels, the most any of its Models here makes, has at most
 /// 67 million bytes of pixels, at 16 bits a channel. Somebody
@@ -595,7 +594,7 @@ mod tests {
     fn of_several_files_the_one_of_the_kind_asked_for_is_taken() {
         let at = |name: &str| json!({ "url": format!("https://v3b.fal.media/files/{name}") });
         let found = |id: &str, answer: Value| {
-            let outputs = models::model(id).unwrap().outputs();
+            let outputs = models::model(id).unwrap().outputs;
             let (url, _) = output(answer.to_string().as_bytes(), outputs).ok()?;
             Some(url.rsplit('/').next().unwrap().to_owned())
         };
@@ -612,14 +611,23 @@ mod tests {
         assert_eq!(found(idol, splat).as_deref(), Some("splat.ply"));
         assert_eq!(found(idol, json!({ "model_glb": at("points.glb") })), None);
 
-        let mesh = json!({
+        let mut mesh = json!({
             "model_mesh": at("chair.fbx"),
-            "model_urls": { "glb": at("chair.glb"), "fbx": at("chair.fbx"), "base_model": null },
+            "model_urls": {
+                "glb": at("chair.glb"),
+                "fbx": at("chair.fbx"),
+                "base_model": at("grey.glb"),
+                "pbr_model": at("chair_pbr.glb"),
+            },
             "rendered_image": at("chair.webp"),
         });
-        assert_eq!(found(tripo, mesh).as_deref(), Some("chair.glb"));
-        let mesh = json!({ "model_mesh": at("chair.glb"), "model_urls": {} });
-        assert_eq!(found(tripo, mesh).as_deref(), Some("chair.glb"));
+        let found_in = found(tripo, mesh.clone());
+        assert_eq!(found_in.as_deref(), Some("chair_pbr.glb"));
+        mesh["model_urls"]["pbr_model"] = Value::Null;
+        let found_in = found(tripo, mesh.clone());
+        assert_eq!(found_in.as_deref(), Some("chair.glb"));
+        mesh["model_urls"]["glb"] = Value::Null;
+        assert_eq!(found(tripo, mesh), None);
         let rodin = json!({
             "model_mesh": at("chair.glb"),
             "model_meshes": [at("shaded.glb")],

@@ -1040,19 +1040,6 @@ const STILLS: [&str; 4] = [
 fn fal_by(id: &str, hosts: Loopback, request: impl Fn(&str, u64) -> JobRequest) -> Subject {
     let provider = fal(hosts.port());
     let endpoint = common::local::endpoint(&*provider, id);
-    let failing = [
-        ("with a bad key", Some(FailureKind::BadKey)),
-        ("with a limited key", Some(FailureKind::BadKey)),
-        ("without credit", Some(FailureKind::NoCredit)),
-        ("too many", Some(FailureKind::Overloaded)),
-        ("that is gone", Some(FailureKind::Unavailable)),
-        ("that is refused", Some(FailureKind::RefusedContent)),
-        ("that is blacked out", Some(FailureKind::RefusedContent)),
-        ("that is no prompt", Some(FailureKind::InvalidRequest)),
-        ("without a runner", Some(FailureKind::Unavailable)),
-        ("of last week", Some(FailureKind::Expired)),
-        ("that never was", None),
-    ];
     Subject {
         fresh: fal(hosts.port()),
         provider,
@@ -1061,13 +1048,28 @@ fn fal_by(id: &str, hosts: Loopback, request: impl Fn(&str, u64) -> JobRequest) 
         cancelled: request("A lighthouse nobody waits for", 0),
         others: vec![request(fal::PROMPT, 1), request("A lighthouse at dawn", 0)],
         files: Vec::new(),
-        failing: failing
+        failing: FAILING
             .map(|(why, kind)| (request(&format!("A lighthouse {why}"), 0), kind))
             .into(),
         hosts: Some(hosts),
         kept: None,
     }
 }
+
+/// How the prompts end that the recordings about stills have a failure for.
+const FAILING: [(&str, Option<FailureKind>); 11] = [
+    ("with a bad key", Some(FailureKind::BadKey)),
+    ("with a limited key", Some(FailureKind::BadKey)),
+    ("without credit", Some(FailureKind::NoCredit)),
+    ("too many", Some(FailureKind::Overloaded)),
+    ("that is gone", Some(FailureKind::Unavailable)),
+    ("that is refused", Some(FailureKind::RefusedContent)),
+    ("that is blacked out", Some(FailureKind::RefusedContent)),
+    ("that is no prompt", Some(FailureKind::InvalidRequest)),
+    ("without a runner", Some(FailureKind::Unavailable)),
+    ("of last week", Some(FailureKind::Expired)),
+    ("that never was", None),
+];
 
 /// fal by its Endpoint `id`, which makes a `kind` of the front and `views` of a
 /// thing, and answers like the recording `made`. `input` is what it is told for a
@@ -1078,24 +1080,17 @@ fn fal_in_3d(
     views: &[SideView],
     input: impl Fn(u64, &[&str]) -> Json,
 ) -> Subject {
-    const FRONTS: [&str; 13] = [
-        "at dusk",
-        "at dawn",
-        "nobody waits for",
-        "with a bad key",
-        "with a limited key",
-        "without credit",
-        "too many",
-        "that is gone",
-        "that is refused",
-        "that is no prompt",
-        "without a runner",
-        "of last week",
-        "that never was",
-    ];
+    // Each prompt of the recordings is another front here.
+    let failing = FAILING.into_iter().map(|(why, _)| why);
+    let fronts = Vec::from_iter(
+        ["at dusk", "at dawn", "nobody waits for"]
+            .into_iter()
+            .chain(failing),
+    );
     let dir = tempfile::tempdir().unwrap();
     // Seed3D takes none that is smaller.
-    let pictures = Vec::from_iter((0..17).map(|at| {
+    let count = (fronts.len() + views.len()) as u32;
+    let pictures = Vec::from_iter((0..count).map(|at| {
         let (name, side) = (format!("seen{at}"), 300 + at);
         common::faces::still_of(dir.path(), &name, (side, side), &[])
     }));
@@ -1105,13 +1100,12 @@ fn fal_in_3d(
         ..studio_ml::ProvidersConfig::default()
     };
     let (links, there) = fal::have_uploaded(&config, &pictures);
-    // Each prompt of the recordings is another front here.
     let front = |prompt: &str| {
-        let of = |front: &&str| prompt.ends_with(*front);
-        FRONTS.iter().position(of).unwrap_or(FRONTS.len())
+        let found = fronts.iter().position(|front| prompt.ends_with(front));
+        found.unwrap_or_else(|| panic!("no front stands for {prompt:?}"))
     };
-    let sides = &pictures[FRONTS.len() + 1..][..views.len()];
-    let side_links = &links[FRONTS.len() + 1..][..views.len()];
+    let sides = &pictures[fronts.len()..];
+    let side_links = &links[fronts.len()..];
     let mut recordings = fal::stills_in_3d(STILLS, id, made, |prompt, seed| {
         let links = Vec::from_iter([&links[front(prompt)]].into_iter().chain(side_links));
         input(seed, &Vec::from_iter(links.into_iter().map(String::as_str)))
@@ -1119,7 +1113,7 @@ fn fal_in_3d(
     recordings.push(there);
     let hosts = Loopback::replay(recordings);
     let config = config(hosts.port());
-    let subject = fal_by(id, hosts, |prompt, seed| JobRequest::ImageTo3D {
+    let subject = fal_never_blacked_out(id, hosts, |prompt, seed| JobRequest::ImageTo3D {
         front: media(&pictures[front(prompt)]),
         sides: (views.iter().zip(sides))
             .map(|(view, side)| SideImage {
@@ -1131,9 +1125,6 @@ fn fal_in_3d(
         pbr_materials: false,
         seed,
     });
-    // Nothing of theirs is blacked out.
-    let mut failing = subject.failing;
-    failing.remove(6);
     // One that takes no seed makes no other of the same pictures here.
     let takes_seed = subject.endpoint.takes_seed;
     let others = subject.others.into_iter().skip(usize::from(!takes_seed));
@@ -1143,7 +1134,6 @@ fn fal_in_3d(
         others: others.collect(),
         files: pictures,
         kept: Some(dir),
-        failing,
         ..subject
     }
 }
@@ -1160,12 +1150,12 @@ fn fal_making_a_splat() -> Subject {
     })
 }
 
-const A_MESH: (ThreeDKind, &str) = (ThreeDKind::Mesh, "fal/mesh_made");
-
 fn fal_making_a_mesh() -> Subject {
-    fal_in_3d(fal::MESH_ENDPOINT, A_MESH, &[], |seed, links| {
+    let mesh = (ThreeDKind::Mesh, "fal/trellis_mesh_made");
+    fal_in_3d(fal::MESH_ENDPOINT, mesh, &[], |seed, links| {
         json!({
             "resolution": 1024,
+            "decimation_target": 500_000,
             "texture_size": 2048,
             "seed": seed,
             "image_url": links[0],
@@ -1174,14 +1164,16 @@ fn fal_making_a_mesh() -> Subject {
 }
 
 fn fal_making_a_mesh_in_metres() -> Subject {
-    fal_in_3d(fal::SIZED_MESH_ENDPOINT, A_MESH, &[], |seed, links| {
+    let mesh = (ThreeDKind::Mesh, "fal/tripo_mesh_made");
+    fal_in_3d(fal::SIZED_MESH_ENDPOINT, mesh, &[], |seed, links| {
         json!({
             "texture": true,
             "pbr": true,
             "texture_quality": "standard",
             "geometry_quality": "standard",
+            "face_limit": 500_000,
             "auto_size": true,
-            "orientation": "align_image",
+            "orientation": "default",
             "model_seed": seed,
             "texture_seed": seed,
             "image_url": links[0],
@@ -1191,7 +1183,8 @@ fn fal_making_a_mesh_in_metres() -> Subject {
 
 fn fal_making_a_mesh_of_listed_views() -> Subject {
     let (id, views) = (fal::LISTED_VIEWS_ENDPOINT, &SideView::ALL);
-    fal_in_3d(id, A_MESH, views, |seed, links| {
+    let mesh = (ThreeDKind::Mesh, "fal/rodin_mesh_made");
+    fal_in_3d(id, mesh, views, |seed, links| {
         json!({
             "tier": "Gen-2.5-High",
             "quality_mesh_option": "500K Triangle",
@@ -1205,7 +1198,8 @@ fn fal_making_a_mesh_of_listed_views() -> Subject {
 
 fn fal_making_a_mesh_of_named_views() -> Subject {
     let (id, views) = (fal::NAMED_VIEWS_ENDPOINT, &SideView::ALL);
-    fal_in_3d(id, A_MESH, views, |_, links| {
+    let mesh = (ThreeDKind::Mesh, "fal/seed3d_mesh_made");
+    fal_in_3d(id, mesh, views, |_, links| {
         json!({
             "texture": true,
             "geometry_quality": "medium",
@@ -1693,7 +1687,7 @@ fn a_line(seconds: Rational) -> (tempfile::TempDir, PathBuf) {
 fn fal_speaking(id: &str) -> Subject {
     let tone = ["tone.wav"];
     let hosts = Loopback::replay(fal::speeches(id));
-    let mut subject = fal_sounding(id, hosts, |text, _| said_like(&tone, text, 7));
+    let mut subject = fal_never_blacked_out(id, hosts, |text, _| said_like(&tone, text, 7));
     subject.others = vec![
         said_like(&tone, fal::PROMPT, 8),
         said_like(&tone, "A lighthouse at dawn", 7),
@@ -1703,8 +1697,13 @@ fn fal_speaking(id: &str) -> Subject {
     subject
 }
 
-/// [`fal_by`] an Endpoint that makes sounds, which nobody can black out.
-fn fal_sounding(id: &str, hosts: Loopback, request: impl Fn(&str, u64) -> JobRequest) -> Subject {
+/// [`fal_by`] an Endpoint that makes no stills, and so nothing that can be blacked
+/// out.
+fn fal_never_blacked_out(
+    id: &str,
+    hosts: Loopback,
+    request: impl Fn(&str, u64) -> JobRequest,
+) -> Subject {
     let blacked_out = request("A lighthouse that is blacked out", 0);
     let mut subject = fal_by(id, hosts, request);
     subject
@@ -1726,7 +1725,7 @@ fn music(prompt: &str, seconds: i64, instrumental: bool, seed: u64) -> JobReques
 /// fal by its Endpoint for music.
 fn fal_making_music() -> Subject {
     let recordings = fal::recordings(["fal/music_made", "fal/music_more"]);
-    fal_sounding(
+    fal_never_blacked_out(
         fal::MUSIC_ENDPOINT,
         Loopback::replay(recordings),
         |prompt, seed| music(prompt, 1, false, seed),
@@ -1742,7 +1741,7 @@ fn fal_making_foley() -> Subject {
         seed,
     };
     let hosts = Loopback::replay(fal::foleys());
-    let mut subject = fal_sounding(fal::FOLEY_ENDPOINT, hosts, |prompt, seed| {
+    let mut subject = fal_never_blacked_out(fal::FOLEY_ENDPOINT, hosts, |prompt, seed| {
         foley(Some(prompt), seed)
     });
     subject.others.push(foley(None, 0));

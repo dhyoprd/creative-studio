@@ -84,8 +84,8 @@ pub(super) const SPOKEN_TERMS: &str = "fal gets the sound, and the image or a co
      prompt and those links, for 90 days, and what it makes for at least 7 days, open to anyone \
      with the link to it";
 
-/// [`MEDIA_TERMS`] for an Endpoint that makes something in 3D from pictures of it.
-pub(super) const PICTURE_TERMS: &str = "fal gets every picture of the thing, and is asked to \
+/// [`MEDIA_TERMS`] for an Endpoint that makes something in 3D from views of it.
+pub(super) const VIEW_TERMS: &str = "fal gets every view of the thing, and is asked to \
      delete them after 24 hours. Until then anyone with a link to one can open it. By default, fal \
      keeps the request, with those links, for 90 days, and what it makes for at least 7 days, open \
      to anyone with the link to it";
