@@ -105,7 +105,7 @@ pub fn server() -> Loopback {
 
 /// ElevenLabs as it clones a Voice called Mara, and has the clone from then on,
 /// for an account on a plan with WAV.
-fn a_clone_is_made() -> Recording {
+pub fn a_clone_is_made() -> Recording {
     let recorded = Recording::load("elevenlabs/voice_cloned");
     let json = serde_json::to_string(&recorded).unwrap();
     let json = json.replace("Ada", "Mara").replace("starter", "pro");
@@ -228,7 +228,7 @@ fn step(name: &str) {
 
 /// The best of fal's and ElevenLabs' Endpoints. What this machine has would do
 /// for less.
-fn in_the_cloud() -> RoutingPolicy {
+pub fn in_the_cloud() -> RoutingPolicy {
     let providers = [FAL, ELEVENLABS].map(|provider| ProviderId(provider.to_owned()));
     RoutingPolicy {
         preset: RoutingPreset::Quality,
@@ -266,19 +266,19 @@ fn what_m4_left(film: &mut Film<'_>, server: &Loopback, files: &Path) -> AssetId
     let source = ClipSource::following(shot);
     place(film, track, source, Rational::ZERO, span(0, 1));
     let silent = files.join("silent.webm");
-    export(film, &silent);
+    export(film, &silent, None);
     assert_eq!(sound_of(&silent), Some(VideoSound::Silent { note: None }));
     film.send(Command::Undo { project });
     takes(film).last().unwrap().outputs[0].asset
 }
 
-fn span(start: i64, end: i64) -> TimeRange {
+pub fn span(start: i64, end: i64) -> TimeRange {
     let [start, end] = [start, end].map(Rational::whole);
     TimeRange { start, end }
 }
 
 /// Places a `stretch` of `source`, to be heard or seen from `start` on.
-fn place(
+pub fn place(
     film: &mut Film<'_>,
     track: TrackId,
     source: ClipSource,
@@ -300,12 +300,13 @@ fn place(
     }
 }
 
-fn export(film: &mut Film<'_>, file: &Path) {
+/// Exports the Timeline, or `range` of it.
+pub fn export(film: &mut Film<'_>, file: &Path, range: Option<TimeRange>) {
     film.send(Command::Export {
         project: film.project,
         codec: ExportCodec::Vp9,
         path: file.to_owned(),
-        range: None,
+        range,
     });
     let outcome = loop {
         if let Event::ExportFinished { outcome, .. } = film.studio.next_event() {
@@ -744,7 +745,7 @@ fn seeded(film: &mut Film<'_>, narration: &Narration, shots: [ShotId; 3]) {
 fn exported(film: &mut Film<'_>, bundle: &Path, files: &Path) {
     step("an Export: its sound is what the mixer should give");
     let file = files.join("out.webm");
-    export(film, &file);
+    export(film, &file, None);
     let Some(VideoSound::Heard(spec)) = sound_of(&file) else {
         panic!("it has sound");
     };

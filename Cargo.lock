@@ -5458,6 +5458,7 @@ dependencies = [
  "getrandom 0.4.3",
  "keyring",
  "keyring-core",
+ "memchr",
  "rusqlite",
  "serde",
  "serde_json",

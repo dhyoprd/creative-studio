@@ -3,7 +3,7 @@
 //! has under way at that moment, so it is told beside the Execution DAG and
 //! never in it: the DAG stays the same for the same graph (ADR-0004).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -25,11 +25,20 @@ pub struct Reuse {
     /// of every other Node. Nodes with the same key share one result, which
     /// is counted once.
     pub new_cost: Estimate,
-    /// For multi-pass Nodes that render only the outputs a Run needs, the names
-    /// of the output ports already cached for this Node's current key, in port
-    /// declaration order.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub cached_outputs: BTreeMap<NodeId, Vec<String>>,
+    /// The Nodes that render only the outputs a Run needs, and which of those are
+    /// cached, in the DAG's order.
+    // A list and not a map: within a tagged enum, as a reply is, serde can't read the
+    // keys of a map as numbers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cached_outputs: Vec<CachedOutputs>,
+}
+
+/// Which outputs of one Node are cached for its current key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CachedOutputs {
+    pub node: NodeId,
+    /// The names of their ports, in the order that the Node declares them.
+    pub outputs: Vec<String>,
 }
 
 /// Where the engine has a Node's result.
@@ -42,13 +51,21 @@ pub(crate) enum Standing {
 }
 
 impl Reuse {
+    /// The names of the output ports of `node` that are cached, if it is one that
+    /// renders only what a Run needs.
+    pub fn cached_outputs_of(&self, node: NodeId) -> &[String] {
+        let mut nodes = self.cached_outputs.iter();
+        let cached = nodes.find(|cached| cached.node == node);
+        cached.map_or(&[], |cached| &cached.outputs)
+    }
+
     /// What `dag` can reuse, given where each Node's result stands.
     pub(crate) fn of(dag: &ExecutionDag, standing: impl Fn(&DagNode) -> Standing) -> Reuse {
         let mut reuse = Reuse {
             cached: Vec::new(),
             in_flight: Vec::new(),
             new_cost: Estimate::default(),
-            cached_outputs: BTreeMap::new(),
+            cached_outputs: Vec::new(),
         };
         let mut counted = BTreeSet::new();
         for node in &dag.nodes {
@@ -76,6 +93,7 @@ impl Reuse {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::Reply;
     use crate::blobs::BlobHash;
     use crate::compile::CacheKey;
     use crate::model::Revision;
@@ -165,5 +183,27 @@ mod tests {
         let twins = vec![node(1, "same", cents(9)), node(2, "same", cents(9))];
 
         assert_eq!(reuse(twins, &[], &[]).new_cost, cents(9).unwrap());
+    }
+
+    #[test]
+    fn a_reply_says_which_outputs_are_cached_and_can_be_read_again() {
+        let nodes = vec![node(1, "render", None)];
+        let dag = ExecutionDag {
+            owner: ShotId(1).into(),
+            revision: Revision(1),
+            nodes,
+            cost: Estimate::default(),
+            est_cost_usd: 0.0,
+        };
+        let mut reuse = Reuse::of(&dag, |_| Standing::Cached);
+        reuse.cached_outputs.push(CachedOutputs {
+            node: NodeId(1),
+            outputs: vec!["depth".to_owned()],
+        });
+        let reply = Reply::Compiled { dag, reuse };
+
+        let wire = serde_json::to_string(&reply).unwrap();
+
+        assert_eq!(serde_json::from_str::<Reply>(&wire).unwrap(), reply);
     }
 }

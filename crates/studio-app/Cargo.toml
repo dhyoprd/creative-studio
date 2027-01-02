@@ -63,6 +63,7 @@ test = true
 [dev-dependencies]
 egui.workspace = true
 egui_kittest.workspace = true
+memchr = "2.8.4"
 studio-ml = { workspace = true, features = ["test-provider"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 tempfile = "3.27.0"

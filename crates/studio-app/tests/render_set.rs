@@ -709,8 +709,8 @@ fn only_used_passes_render_and_adding_a_pass_keeps_paid_video_a_hit() {
     assert_eq!(run_accepting(film).0, RunOutcome::Succeeded);
     let (_, reuse1) = compile_with_reuse(film);
     assert_eq!(
-        reuse1.cached_outputs.get(&render),
-        Some(&vec!["depth".to_owned()]),
+        reuse1.cached_outputs_of(render),
+        ["depth".to_owned()],
         "only the wired depth pass should be cached"
     );
     // KeepAsAsset succeeds on depth and fails on guide (not rendered yet).
@@ -775,8 +775,8 @@ fn only_used_passes_render_and_adding_a_pass_keeps_paid_video_a_hit() {
     );
     let (_, reuse_after_2) = compile_with_reuse(film);
     assert_eq!(
-        reuse_after_2.cached_outputs.get(&render),
-        Some(&vec!["guide".to_owned(), "depth".to_owned()])
+        reuse_after_2.cached_outputs_of(render),
+        ["guide".to_owned(), "depth".to_owned()]
     );
 
     // Run 3: mark render_set itself as Output Node so the Run ends at it -> all 4 passes render!
@@ -784,13 +784,13 @@ fn only_used_passes_render_and_adding_a_pass_keeps_paid_video_a_hit() {
     assert_eq!(run_accepting(film).0, RunOutcome::Succeeded);
     let (_, reuse_after_3) = compile_with_reuse(film);
     assert_eq!(
-        reuse_after_3.cached_outputs.get(&render),
-        Some(&vec![
+        reuse_after_3.cached_outputs_of(render),
+        [
             "guide".to_owned(),
             "depth".to_owned(),
             "normals".to_owned(),
             "ids".to_owned()
-        ])
+        ]
     );
 }
 
@@ -1104,13 +1104,13 @@ fn targeted_run_ending_at_render_set_renders_all_four_passes() {
     assert_eq!(outcome, RunOutcome::Succeeded);
     let (_, reuse) = compile_with_reuse(film);
     assert_eq!(
-        reuse.cached_outputs.get(&render),
-        Some(&vec![
+        reuse.cached_outputs_of(render),
+        [
             "guide".to_owned(),
             "depth".to_owned(),
             "normals".to_owned(),
             "ids".to_owned(),
-        ])
+        ]
     );
 
     // Now test an empty Set with only an environment: compile passes because
@@ -1344,10 +1344,7 @@ fn render_set_still_matches_render_set_at_time_and_follows_its_rules() {
     let key1 = dag1.nodes.iter().find(|n| n.id == st).unwrap().key;
     assert_eq!(run_accepting(film).0, RunOutcome::Succeeded);
     let (_, reuse1) = compile_with_reuse(film);
-    assert_eq!(
-        reuse1.cached_outputs.get(&st),
-        Some(&vec!["depth".to_owned()])
-    );
+    assert_eq!(reuse1.cached_outputs_of(st), ["depth".to_owned()]);
 
     let e2 = film.add("edges", []);
     film.connect((st, "guide"), (e2, "media"));
@@ -1361,8 +1358,8 @@ fn render_set_still_matches_render_set_at_time_and_follows_its_rules() {
     assert_eq!(run_accepting(film).0, RunOutcome::Succeeded);
     let (_, reuse2) = compile_with_reuse(film);
     assert_eq!(
-        reuse2.cached_outputs.get(&st),
-        Some(&vec!["guide".to_owned(), "depth".to_owned()])
+        reuse2.cached_outputs_of(st),
+        ["guide".to_owned(), "depth".to_owned()]
     );
 
     // Resolution scales down identically to Render Set: asking for 720p on 160x90

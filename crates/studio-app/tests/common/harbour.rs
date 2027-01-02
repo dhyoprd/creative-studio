@@ -74,12 +74,22 @@ pub fn shape(film: &mut Film, shape: SimpleShape) -> AssetId {
 }
 
 pub fn placing(film: &Film, holder: SetHolder, asset: AssetId, name: &str, x: f64) -> Command {
+    placing_at(film, holder, asset, name, at(x))
+}
+
+pub fn placing_at(
+    film: &Film,
+    holder: SetHolder,
+    asset: AssetId,
+    name: &str,
+    transform: Transform,
+) -> Command {
     Command::PlaceSetPiece {
         project: film.project,
         holder,
         asset,
         name: Some(name.to_owned()),
-        transform: at(x),
+        transform,
     }
 }
 

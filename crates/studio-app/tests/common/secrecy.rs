@@ -6,6 +6,7 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use memchr::memmem;
 use studio_core::api::{Command, Event, Reply, Request};
 use studio_core::{
     EditRate, Format, NodeTypeId, ParamValue, PortRef, ProviderId, ProviderKey, Rational,
@@ -116,11 +117,8 @@ impl Write for Log {
 /// The test key or account found in `bytes`, if there is one.
 pub fn leaks(bytes: &[u8]) -> Option<&'static str> {
     let secrets = [KEY, NEW_KEY, ACCOUNT, OTHER_ACCOUNT];
-    secrets.into_iter().find(|secret| {
-        bytes
-            .windows(secret.len())
-            .any(|window| window == secret.as_bytes())
-    })
+    let mut secrets = secrets.into_iter();
+    secrets.find(|secret| memmem::find(bytes, secret.as_bytes()).is_some())
 }
 
 pub fn assert_no_file_leaks(dir: &Path, except: Option<&Path>) {

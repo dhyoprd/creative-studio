@@ -205,7 +205,7 @@ pub use providers::{
     ProviderError, ProviderFuture, ProviderId, ProviderRegistry, Quote, Retirement, UsageTerms,
 };
 pub use references::ReferenceNote;
-pub use reuse::Reuse;
+pub use reuse::{CachedOutputs, Reuse};
 pub use routing::{
     Circumstances, EndpointChoice, KeyGap, ModelChoice, NoDownload, Reach, Rejection,
     RejectionReason, RoutingPolicy, RoutingPreset,

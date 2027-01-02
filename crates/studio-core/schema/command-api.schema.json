@@ -194,6 +194,26 @@
       "$ref": "#/$defs/BlobHash",
       "description": "A Node output's content address (ADR-0006): a BLAKE3 hash over the\nNode's type and version, params, seed, routed Endpoint and its model\nhash, and the keys of the outputs that feed it. Equal keys mean equal\ninputs, so an output already made under a key can be reused."
     },
+    "CachedOutputs": {
+      "description": "Which outputs of one Node are cached for its current key.",
+      "properties": {
+        "node": {
+          "$ref": "#/$defs/NodeId"
+        },
+        "outputs": {
+          "description": "The names of their ports, in the order that the Node declares them.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "node",
+        "outputs"
+      ],
+      "type": "object"
+    },
     "Camera": {
       "description": "The whole of a virtual camera at one moment.",
       "properties": {
@@ -18269,17 +18289,11 @@
           "type": "array"
         },
         "cached_outputs": {
-          "additionalProperties": false,
-          "description": "For multi-pass Nodes that render only the outputs a Run needs, the names\nof the output ports already cached for this Node's current key, in port\ndeclaration order.",
-          "patternProperties": {
-            "^\\d+$": {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            }
+          "description": "The Nodes that render only the outputs a Run needs, and which of those are\ncached, in the DAG's order.",
+          "items": {
+            "$ref": "#/$defs/CachedOutputs"
           },
-          "type": "object"
+          "type": "array"
         },
         "in_flight": {
           "description": "The Nodes whose result is being made by a Run in progress, which\nanother Run joins, in the DAG's order.",

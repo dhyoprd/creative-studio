@@ -19,10 +19,10 @@ use common::sounds::{compiled, source};
 use common::spoken::{agreeing_to, needs};
 use common::studio::Studio;
 use serde_json::{Value, json};
-use studio_core::api::{Command, Reply, Request, RunOutcome};
+use studio_core::api::{Command, Request, RunOutcome};
 use studio_core::{
-    Asset, KIND_PARAM, MediaSpec, NodeId, PBR_MATERIALS_PARAM, ParamValue, PortRef, RoutingPolicy,
-    RoutingPreset, SetHolder, SideView, ThreeDKind, Usd,
+    KIND_PARAM, MediaSpec, NodeId, PBR_MATERIALS_PARAM, ParamValue, RoutingPolicy, RoutingPreset,
+    SetHolder, SideView, ThreeDKind, Usd,
 };
 use studio_ml::FAL;
 use studio_ml::loopback::{Body, Loopback, Recording};
@@ -98,19 +98,6 @@ fn run(film: &mut Film<'_>) {
     assert_eq!(film.finish().0, RunOutcome::Succeeded);
 }
 
-fn keep(film: &mut Film<'_>, node: NodeId, name: &str) -> Asset {
-    let kept = film.send(Command::KeepAsAsset {
-        project: film.project,
-        owner: film.owner,
-        output: PortRef::new(node, "media"),
-        name: Some(name.to_owned()),
-    });
-    let Reply::AssetKept { asset, .. } = kept else {
-        panic!("expected AssetKept, got {kept:?}");
-    };
-    film.snapshot().project.asset(asset).unwrap().clone()
-}
-
 /// What was sent to `endpoint`, in order.
 fn inputs(server: &Loopback, endpoint: &str) -> Vec<Value> {
     let requests = sent(server, "POST", endpoint);
@@ -179,12 +166,12 @@ fn a_fal_key_alone_makes_meshes_and_splats(
         json!(links[0])
     );
 
-    let chair = keep(film, mesh, "Chair");
+    let chair = film.keep(mesh, "media", "Chair");
     let MediaSpec::Mesh(spec) = &chair.spec else {
         panic!("expected a mesh, got {:?}", chair.spec);
     };
     assert_eq!(spec.triangles, 12);
-    let bush = keep(film, splat, "Bush");
+    let bush = film.keep(splat, "media", "Bush");
     let MediaSpec::Splat(spec) = &bush.spec else {
         panic!("expected a splat, got {:?}", bush.spec);
     };

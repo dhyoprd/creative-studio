@@ -16,12 +16,11 @@ use common::headless::Headless;
 use common::sounds::{compiled, refusals, source};
 use common::spoken::{agreeing_to, needs};
 use common::studio::{InProcess, Studio};
-use studio_core::api::{Command, Reply, RunOutcome};
+use studio_core::api::{Command, RunOutcome};
 use studio_core::{
     Asset, AssetId, BlobHash, CompileError, Correction, EndpointId, Error, FailureKind, JobState,
-    KIND_PARAM, LimitUnmet, MadeWith, MediaKind, NodeId, PBR_MATERIALS_PARAM, ParamValue, PortRef,
-    Reach, Rejection, RejectionReason, RoutingPolicy, RunNeed, SetHolder, SideView, ThreeDKind,
-    Usd,
+    KIND_PARAM, LimitUnmet, MadeWith, MediaKind, NodeId, PBR_MATERIALS_PARAM, ParamValue, Reach,
+    Rejection, RejectionReason, RoutingPolicy, RunNeed, SetHolder, SideView, ThreeDKind, Usd,
 };
 use studio_ml::test_provider::{
     CUT_SHORT_MARKER, MESH_ENDPOINT, MESH_OF_VIEWS_ENDPOINT, SPLAT_ENDPOINT, ShapeStamp,
@@ -95,19 +94,6 @@ fn run(film: &mut Film<'_>) -> RunOutcome {
     film.finish().0
 }
 
-fn keep(film: &mut Film<'_>, node: NodeId, name: &str) -> Asset {
-    let kept = film.send(Command::KeepAsAsset {
-        project: film.project,
-        owner: film.owner,
-        output: PortRef::new(node, "media"),
-        name: Some(name.to_owned()),
-    });
-    let Reply::AssetKept { asset, .. } = kept else {
-        panic!("expected AssetKept, got {kept:?}");
-    };
-    film.snapshot().project.asset(asset).unwrap().clone()
-}
-
 fn made_by(asset: &Asset) -> Vec<&str> {
     let made_with = asset.made_with.iter().map(|made_with| match made_with {
         MadeWith::Endpoint { endpoint, .. } => endpoint.0.as_str(),
@@ -157,7 +143,7 @@ fn what_is_made_of_pictures_is_kept_and_placed(studio: &mut dyn Studio, bundles:
     film.start(agreeing_to(asked)).unwrap();
     assert_eq!(film.finish().0, RunOutcome::Succeeded);
     assert_eq!(film.takes(), 0, "it is no Take");
-    let chair = keep(film, mesh, "Chair");
+    let chair = film.keep(mesh, "media", "Chair");
     assert_eq!(chair.kind(), MediaKind::Mesh);
     assert!(chair.user_media, "it was made from the user's pictures");
     assert_eq!(made_by(&chair), [MESH_OF_VIEWS_ENDPOINT]);
@@ -171,7 +157,7 @@ fn what_is_made_of_pictures_is_kept_and_placed(studio: &mut dyn Studio, bundles:
     film.set_param(splat, KIND_PARAM, Some(kind));
     assert_eq!(compiled(film, splat).endpoint.unwrap().id.0, SPLAT_ENDPOINT);
     assert_eq!(run(film), RunOutcome::Succeeded);
-    let bush = keep(film, splat, "Bush");
+    let bush = film.keep(splat, "media", "Bush");
     assert_eq!(bush.kind(), MediaKind::Splat);
     assert_ne!(bush.correction, Correction::NONE, "a .ply is upside down");
     let of_one = ShapeStamp::of(&hash(&left), &[], false, seed(film, splat));
@@ -198,7 +184,7 @@ fn what_is_made_of_pictures_is_kept_and_placed(studio: &mut dyn Studio, bundles:
         node: mesh,
     });
     assert_eq!(run(film), RunOutcome::Succeeded);
-    let other = keep(film, mesh, "Another chair");
+    let other = film.keep(mesh, "media", "Another chair");
     assert_ne!(seed(film, mesh), first);
     let rerolled = of_all(seed(film, mesh));
     assert_eq!(ShapeStamp::read(&other.spec), Some(rerolled));
@@ -394,7 +380,7 @@ fn a_job_is_picked_up_again_and_still_held_to_its_kind() {
     let failed = film.job_once(|job| job.node == Some(wrong) && job.state == JobState::Failed);
     let why = failed.error.unwrap().reason;
     assert!(why.contains("asked for a mesh"), "{why}");
-    let kept: AssetId = keep(film, good, "Chair").id;
+    let kept: AssetId = film.keep(good, "media", "Chair").id;
     assert_eq!(film.snapshot().project.assets.last().unwrap().id, kept);
     assert_eq!(film.jobs().len(), 2, "nothing was made again");
 }
