@@ -13,7 +13,7 @@ use studio_core::{
 };
 
 pub use reader::Reader;
-pub use render_set::RENDER_SET;
+pub use render_set::{RENDER_SET, RENDER_SET_STILL};
 pub use shapes::simple_shape;
 
 /// A source Node: the Set of the Shot whose Node Graph it is in, whole on its
@@ -22,7 +22,11 @@ pub const SET_SOURCE: &str = "set_source";
 
 /// This crate's Node types, for `studio-app` to register.
 pub fn node_types() -> Vec<(NodeTypeDescriptor, Arc<dyn Executor>)> {
-    vec![(set_source(), Arc::new(SetSource)), render_set::node_type()]
+    vec![
+        (set_source(), Arc::new(SetSource)),
+        render_set::node_type(),
+        render_set::still_node_type(),
+    ]
 }
 
 fn set_source() -> NodeTypeDescriptor {

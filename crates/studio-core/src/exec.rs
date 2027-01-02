@@ -451,6 +451,12 @@ impl ExecCtx<'_> {
         self.env.make_video(rate, frames, draw, self.supervisor)
     }
 
+    /// Makes a lossless PNG still from `frame`, ingested into the project's
+    /// bundle. Stops once cancelled.
+    pub fn make_still(&self, frame: Frame) -> Result<MediaRef, ExecError> {
+        self.env.make_still(frame, self.supervisor)
+    }
+
     /// Where the bytes of `blob` are, for an executor that reads them by itself.
     pub fn file(&self, blob: &BlobHash) -> PathBuf {
         self.env.file(blob)

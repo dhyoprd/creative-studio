@@ -179,6 +179,33 @@ pub(crate) fn make_video(
     io.keep(&file)
 }
 
+/// Writes `frame` as a lossless PNG still ingested into `io.blobs`, previewing
+/// it on `io.previews` as [`make_video`] does. Stops before writing or before
+/// keeping the output once the `supervisor` is cancelled.
+pub(crate) fn make_still(
+    io: &FrameIo<'_>,
+    supervisor: &dyn Supervisor,
+    frame: Frame,
+) -> Result<MediaRef, ExecError> {
+    if supervisor.is_cancelled() {
+        return Err(ExecError::Cancelled);
+    }
+    let frame = Frame {
+        pts: Rational::ZERO,
+        ..frame
+    };
+    io.preview(supervisor, &frame);
+    let workspace = io.blobs.workspace().map_err(failed("make a workspace"))?;
+    let file = workspace.path().join("made.png");
+    io.writer
+        .write_still(&file, &frame)
+        .map_err(failed("write the output"))?;
+    if supervisor.is_cancelled() {
+        return Err(ExecError::Cancelled);
+    }
+    io.keep(&file)
+}
+
 /// How a video of Frames like `frame` is written so that each is read as it was.
 fn lossless(frame: &Frame, frame_rate: Rational) -> VideoEncoding {
     VideoEncoding {

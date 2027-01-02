@@ -401,24 +401,13 @@ fn set_source() -> Subject {
     }
 }
 
-/// The Render Set Node filming a simple-shape box along a moving camera,
-/// compiled in two projects.
-fn render_set() -> Subject {
+/// A Set-rendering Node (`render_set` or `render_set_still`) filming a
+/// simple-shape box along a moving camera, compiled in two projects.
+fn render_set_like<const N: usize>(node_type: &str, params: [(&str, ParamValue); N]) -> Subject {
     let root = Arc::new(TestRoot::new());
     let compiled = |name: &str| {
         let (project, shot, asset, source) = staged_shot(&root, name);
-        let rendered = root.add_node(
-            project,
-            shot,
-            "render_set",
-            [
-                (
-                    "duration",
-                    ParamValue::Rational(Rational::new(1, 2).unwrap()),
-                ),
-                ("frame_rate", ParamValue::Rational(Rational::whole(4))),
-            ],
-        );
+        let rendered = root.add_node(project, shot, node_type, params.clone());
         root.connect(project, shot, (source, "set"), (rendered, "set"));
         let Reply::Compiled { dag, .. } = root
             .send(Command::Compile {
@@ -454,10 +443,31 @@ fn render_set() -> Subject {
     }
 }
 
+fn render_set() -> Subject {
+    render_set_like(
+        "render_set",
+        [
+            (
+                "duration",
+                ParamValue::Rational(Rational::new(1, 2).unwrap()),
+            ),
+            ("frame_rate", ParamValue::Rational(Rational::whole(4))),
+        ],
+    )
+}
+
+fn render_set_still() -> Subject {
+    render_set_like(
+        "render_set_still",
+        [("time", ParamValue::Rational(Rational::new(1, 4).unwrap()))],
+    )
+}
+
 contract_suite! {
     prompt_node => prompt();
     set_source_node => set_source();
     render_set_node => render_set();
+    render_set_still_node => render_set_still();
     asset_source_node => asset_source();
     test_tint_node => per_frame("test_tint", "frames");
     edges_node => per_frame("edges", "media");
