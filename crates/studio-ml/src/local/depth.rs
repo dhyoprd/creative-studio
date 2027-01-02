@@ -14,8 +14,8 @@
 use candle_core::{DType, Device, Tensor};
 use candle_nn::VarBuilder;
 use studio_core::{
-    Frame, JobFailure, JobOutput, JobPhase, MediaError, MediaRef, MediaSpec, PixelFormat,
-    VideoCodec, VideoEncoding, VideoSpec, size_in_words,
+    DepthRange, Frame, JobFailure, JobOutput, JobPhase, MediaError, MediaRef, MediaSpec,
+    PixelFormat, VideoCodec, VideoEncoding, VideoSpec, size_in_words,
 };
 
 use super::depth_anything::{DepthAnything, PATCH, Shape, resize};
@@ -108,7 +108,7 @@ impl Estimator<'_> {
     fn map_image(&self, image: Frame) -> Result<Vec<JobOutput>, NoResult> {
         let depth = self.depth(&image, |done| self.task.model_progress(done))?;
         let depth = self.enlarged(&depth)?;
-        let map = self.map(&depth, &Range::of(&depth)?, &image);
+        let map = self.map(&depth, &range_of(&depth)?, &image);
 
         self.task.go_on()?;
         self.task.workspace.phases.enter(JobPhase::Saving);
@@ -130,7 +130,7 @@ impl Estimator<'_> {
         let not_kept =
             |error| JobFailure::other(format!("cannot keep the depths of its Frames: {error}"));
         let mut kept = KeptDepths::in_dir(&task.workspace.dir).map_err(not_kept)?;
-        let mut whole: Option<Range> = None;
+        let mut whole: Option<DepthRange> = None;
         // Everything of each Frame but its picture.
         let mut frames = Vec::new();
         let mut next = Some(first);
@@ -139,7 +139,7 @@ impl Estimator<'_> {
                 let done = (frames.len() as f32 + done) / video.frames.max(1) as f32;
                 task.model_progress(MODEL_SHARE * done.min(1.0));
             })?;
-            let range = Range::of(&self.enlarged(&depth)?)?;
+            let range = range_of(&self.enlarged(&depth)?)?;
             whole = Some(whole.map_or(range, |whole| whole.with(&range)));
             kept.push(&depth.flatten_all()?.to_vec1()?)
                 .map_err(not_kept)?;
@@ -201,7 +201,7 @@ impl Estimator<'_> {
     }
 
     /// The map of `depths`, which are those of `source`.
-    fn map(&self, depths: &[f32], range: &Range, source: &Frame) -> Frame {
+    fn map(&self, depths: &[f32], range: &DepthRange, source: &Frame) -> Frame {
         Frame {
             pts: source.pts,
             width: self.size.0,
@@ -255,70 +255,14 @@ fn picture(image: &Frame, (rows, columns): (usize, usize)) -> candle_core::Resul
         .unsqueeze(0)
 }
 
-/// From the farthest depth to the nearest. Depths are greater the nearer they
-/// are.
-#[derive(Clone, Copy)]
-struct Range {
-    farthest: f32,
-    nearest: f32,
-}
-
-impl Range {
-    fn of(depths: &[f32]) -> Result<Range, JobFailure> {
-        let range = Range {
-            farthest: depths.iter().copied().fold(f32::INFINITY, f32::min),
-            nearest: depths.iter().copied().fold(f32::NEG_INFINITY, f32::max),
-        };
-        if !(range.nearest - range.farthest).is_finite() {
-            return Err(JobFailure::other("the Model gave no depth"));
-        }
-        Ok(range)
-    }
-
-    /// This one and `other`, with all between them.
-    fn with(&self, other: &Range) -> Range {
-        Range {
-            farthest: self.farthest.min(other.farthest),
-            nearest: self.nearest.max(other.nearest),
-        }
-    }
-
-    /// `depths` as RGB greys: the nearest of the range is white and the
-    /// farthest black. Black throughout if they are the same, as nothing is
-    /// then nearer than the rest.
-    fn greys(&self, depths: &[f32]) -> Vec<u8> {
-        let range = self.nearest - self.farthest;
-        let scale = if range > 0.0 { 255.0 / range } else { 0.0 };
-        let grey = |depth: &f32| ((depth - self.farthest) * scale).round() as u8;
-        depths.iter().flat_map(|depth| [grey(depth); 3]).collect()
-    }
+/// The range of `depths`, which a Model that knows none gives as no numbers.
+fn range_of(depths: &[f32]) -> Result<DepthRange, JobFailure> {
+    DepthRange::of(depths).ok_or_else(|| JobFailure::other("the Model gave no depth"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn greys(depths: &[f32]) -> Result<Vec<u8>, JobFailure> {
-        Ok(Range::of(depths)?.greys(depths))
-    }
-
-    #[test]
-    fn nearer_is_brighter_from_black_to_white() {
-        // The Model's numbers grow as things come nearer.
-        let (hill, tree, face) = (0.5, 1.5, 2.5);
-
-        assert_eq!(
-            greys(&[tree, hill, face]).unwrap(),
-            [128, 128, 128, 0, 0, 0, 255, 255, 255]
-        );
-    }
-
-    #[test]
-    fn a_flat_wall_is_black_and_no_number_is_no_depth() {
-        assert_eq!(greys(&[3.0, 3.0]).unwrap(), [0; 6]);
-        assert!(greys(&[1.0, f32::INFINITY]).is_err());
-        assert!(greys(&[f32::NAN]).is_err());
-    }
 
     /// (width, height), and the rows and columns of patches it becomes.
     #[test]

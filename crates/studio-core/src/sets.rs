@@ -374,6 +374,14 @@ impl ResolvedSet {
     pub fn is_lit(&self) -> bool {
         !self.lights.is_empty() || self.environment.is_some()
     }
+
+    /// The Assets that are to be seen in it.
+    pub(crate) fn assets(&self) -> impl Iterator<Item = AssetId> {
+        let environment = self.environment.as_ref();
+        let picture = environment.and_then(|environment| environment.environment.picture());
+        let pieces = self.set_pieces.iter().map(|resolved| resolved.piece.asset);
+        pieces.chain(picture)
+    }
 }
 
 /// A Set Piece with what it is of.

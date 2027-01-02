@@ -221,10 +221,25 @@ fn paint_among_splats(
     return shaded(in, is_front) * vec4<f32>(1.0, 1.0, 1.0, seen);
 }
 
+// How near the surface is that covers a pixel: one over how many metres ahead of the
+// eye. One that is seen through covers it if it is more than half solid there.
+@fragment
+fn nearness(in: Drawn) -> @location(0) f32 {
+    let alpha = colored(in).a;
+    if alpha < material.holes || (material.solid == 0u && alpha <= 0.5) {
+        discard;
+    }
+    return 1.0 / in.ahead;
+}
+
+fn colored(in: Drawn) -> vec4<f32> {
+    let covered = textureSample(color_picture, color_sampler, laid(0u, in.uvs));
+    return material.color * in.color * covered;
+}
+
 // Linear light, and how solid it is.
 fn shaded(in: Drawn, is_front: bool) -> vec4<f32> {
-    let covered = textureSample(color_picture, color_sampler, laid(0u, in.uvs));
-    let color = material.color * in.color * covered;
+    let color = colored(in);
     let metallic_roughness =
         textureSample(metallic_roughness_picture, metallic_roughness_sampler, laid(1u, in.uvs));
     let hollow = textureSample(occlusion_picture, occlusion_sampler, laid(3u, in.uvs)).r;

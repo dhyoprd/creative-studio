@@ -6,8 +6,9 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::sync::mpsc::{self, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
 
 use studio_core::{
     ColorMeta, ColorRange, Format, Frame, FrameStreamId, PixelFormat, PlaybackError, PlaybackSink,
@@ -21,6 +22,8 @@ use crate::renderer::{Gpu, RenderError};
 /// How many display textures a stream cycles through: one on screen, one
 /// being drawn, one spare while a draw is still in flight.
 const RING: usize = 3;
+/// How often it is asked whether the GPU is done.
+const ASK_AGAIN: Duration = Duration::from_micros(300);
 
 /// Nothing is shown yet.
 const NONE: usize = usize::MAX;
@@ -393,7 +396,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// `texture`'s pixels, tightly packed, once the GPU has drawn them.
+/// `texture`'s pixels of four bytes, tightly packed, once the GPU has drawn them. It
+/// waits for that without keeping anybody else from the GPU.
 pub(crate) fn read_pixels(gpu: &Gpu, texture: &wgpu::Texture) -> Option<Vec<u8>> {
     let (width, height) = (texture.width(), texture.height());
     let row = 4 * width;
@@ -421,18 +425,19 @@ pub(crate) fn read_pixels(gpu: &Gpu, texture: &wgpu::Texture) -> Option<Vec<u8>>
             depth_or_array_layers: 1,
         },
     );
-    let submission = gpu.queue.submit([encoder.finish()]);
+    gpu.queue.submit([encoder.finish()]);
     let (mapped, result) = mpsc::channel();
     readback.map_async(wgpu::MapMode::Read, .., move |outcome| {
         let _ = mapped.send(outcome);
     });
-    gpu.device
-        .poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
-            timeout: None,
-        })
-        .ok()?;
-    result.recv().ok()?.ok()?;
+    let outcome = loop {
+        gpu.device.poll(wgpu::PollType::Poll).ok()?;
+        match result.try_recv() {
+            Err(TryRecvError::Empty) => std::thread::sleep(ASK_AGAIN),
+            outcome => break outcome,
+        }
+    };
+    outcome.ok()?.ok()?;
     let view = readback.get_mapped_range(..).ok()?;
     let mut data = Vec::with_capacity((row * height) as usize);
     for line in view.chunks_exact(padded as usize) {

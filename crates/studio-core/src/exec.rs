@@ -4,6 +4,7 @@
 //! core's Job layer.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use schemars::JsonSchema;
@@ -65,6 +66,7 @@ pub enum Value {
     FaceEmbedding(FaceEmbedding),
     PoseTrack(PoseTrack),
     Camera(CameraPath),
+    Set(ResolvedSet),
     /// When each word is said in the sound that is put out beside it.
     Words(WordTimings),
 }
@@ -102,6 +104,14 @@ impl Value {
         }
     }
 
+    /// The resolved Set, if this is one.
+    pub fn as_set(&self) -> Option<&ResolvedSet> {
+        match self {
+            Value::Set(set) => Some(set),
+            _ => None,
+        }
+    }
+
     /// The Word Timings, if these are some.
     pub fn as_words(&self) -> Option<&WordTimings> {
         match self {
@@ -117,6 +127,7 @@ impl Value {
             Value::Media(media) => media,
             Value::PoseTrack(_) => return ty == PortType::PoseTrack,
             Value::Camera(_) => return ty == PortType::Camera,
+            Value::Set(_) => return ty == PortType::Set,
             Value::Faces(_) => return ty == PortType::Faces,
             Value::FaceEmbedding(_) => return ty == PortType::FaceEmbedding,
             Value::Words(_) => return ty == PortType::Words,
@@ -424,6 +435,29 @@ impl ExecCtx<'_> {
         self.env.map_frames(input, request, map, self.supervisor)
     }
 
+    /// Makes a video of `frames` Frames at `rate` per second: `draw` draws each, by its
+    /// number from 0 on and its time, one at a time. It is lossless, and is ingested
+    /// into the project's bundle. Stops between Frames once cancelled.
+    pub fn make_video(
+        &self,
+        rate: Rational,
+        frames: u32,
+        draw: impl FnMut(u32, Rational) -> Result<Frame, ExecError>,
+    ) -> Result<MediaRef, ExecError> {
+        self.env.make_video(rate, frames, draw, self.supervisor)
+    }
+
+    /// Where the bytes of `blob` are, for an executor that reads them by itself.
+    pub fn file(&self, blob: &BlobHash) -> PathBuf {
+        self.env.file(blob)
+    }
+
+    /// Tells whoever watches the Run that the Node is `progress` of the way through,
+    /// from 0 to 1. Each time is an event.
+    pub fn progress(&self, progress: f32) {
+        self.supervisor.progress(progress, None);
+    }
+
     /// Opens the sound of `input`, an audio file or a video, as `format`
     /// says.
     pub fn open_sound(
@@ -583,6 +617,7 @@ mod tests {
                 PortType::Frames,
                 PortType::PoseTrack,
                 PortType::Camera,
+                PortType::Set,
                 PortType::ThreeD,
             ];
             let fits = ports.map(|port| value.fits(port));
@@ -590,14 +625,16 @@ mod tests {
         };
 
         let text = Value::Text("made".to_owned());
-        assert_eq!(fitted(text), [1, 0, 0, 0, 0, 0, 0, 0]);
-        assert_eq!(fitted(media(still)), [0, 1, 0, 0, 1, 0, 0, 0]);
-        assert_eq!(fitted(media(video)), [0, 0, 1, 0, 1, 0, 0, 0]);
-        assert_eq!(fitted(media(audio)), [0, 0, 0, 1, 0, 0, 0, 0]);
-        assert_eq!(fitted(media(splat)), [0, 0, 0, 0, 0, 0, 0, 1]);
+        assert_eq!(fitted(text), [1, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(fitted(media(still)), [0, 1, 0, 0, 1, 0, 0, 0, 0]);
+        assert_eq!(fitted(media(video)), [0, 0, 1, 0, 1, 0, 0, 0, 0]);
+        assert_eq!(fitted(media(audio)), [0, 0, 0, 1, 0, 0, 0, 0, 0]);
+        assert_eq!(fitted(media(splat)), [0, 0, 0, 0, 0, 0, 0, 0, 1]);
         let poses = Value::PoseTrack(PoseTrack::new(vec![]).unwrap());
-        assert_eq!(fitted(poses), [0, 0, 0, 0, 0, 1, 0, 0]);
+        assert_eq!(fitted(poses), [0, 0, 0, 0, 0, 1, 0, 0, 0]);
         let camera = Value::Camera(CameraPath::default());
-        assert_eq!(fitted(camera), [0, 0, 0, 0, 0, 0, 1, 0]);
+        assert_eq!(fitted(camera), [0, 0, 0, 0, 0, 0, 1, 0, 0]);
+        let set = Value::Set(ResolvedSet::default());
+        assert_eq!(fitted(set), [0, 0, 0, 0, 0, 0, 0, 1, 0]);
     }
 }

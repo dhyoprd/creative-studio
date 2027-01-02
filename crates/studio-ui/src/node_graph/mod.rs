@@ -313,7 +313,10 @@ fn node_type_buttons(
     if types.is_empty() {
         ui.weak("No Node types are registered");
     }
-    let fits = |node_type: &&NodeTypeDescriptor| owned.set.is_some() || !node_type.reads_set;
+    let needs_set = |node_type: &NodeTypeDescriptor| {
+        node_type.reads_set || node_type.inputs.iter().any(|p| p.ty == PortType::Set)
+    };
+    let fits = |node_type: &&NodeTypeDescriptor| owned.set.is_some() || !needs_set(node_type);
     // There are more of them than a small window is high.
     let room = ui.ctx().content_rect().bottom() - ui.cursor().top() - MENU_MARGIN;
     let height = room.max(MENU_LEAST_HEIGHT);
@@ -354,6 +357,7 @@ pub(crate) fn port_color(ty: PortType) -> Color32 {
         PortType::Faces | PortType::FaceEmbedding => Color32::GRAY,
         PortType::PoseTrack => Color32::from_rgb(0xE8, 0x6A, 0x8D),
         PortType::Camera => Color32::from_rgb(0xC6, 0xD1, 0x4E),
+        PortType::Set => Color32::from_rgb(0x7E, 0x8C, 0xF2),
         PortType::Words => Color32::from_rgb(0xE8, 0x8B, 0x5A),
         PortType::ThreeD => Color32::from_rgb(0x9A, 0xA7, 0xB8),
     }
@@ -378,6 +382,7 @@ mod tests {
             PortType::Frames,
             PortType::PoseTrack,
             PortType::Camera,
+            PortType::Set,
             PortType::Words,
             PortType::ThreeD,
         ];

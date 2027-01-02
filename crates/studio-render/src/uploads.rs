@@ -18,6 +18,8 @@ const READERS: usize = 2;
 /// How long after something was refused for a reason that may pass it is tried
 /// again, if anybody still asks.
 pub(crate) const RETRY: Duration = Duration::from_secs(5);
+/// How often whoever waits is asked whether they still do.
+const ASK_AGAIN: Duration = Duration::from_millis(50);
 /// How many bytes are on their way to the GPU at once.
 const STRIP: usize = 8 << 20;
 /// The longest that is waited for those.
@@ -138,6 +140,17 @@ impl<T: Send + Sync + 'static> Uploads<T> {
     /// first, `wake` is called once that is done. It stays for as long as it is
     /// held.
     pub(crate) fn look(self: &Arc<Self>, blob: BlobHash, file: &Path, wake: &Wake) -> State<T> {
+        self.look_with_status(blob, file, wake).0
+    }
+
+    /// [`Uploads::look`], together with whether a read or retry is still in flight
+    /// under the same shelf lock.
+    fn look_with_status(
+        self: &Arc<Self>,
+        blob: BlobHash,
+        file: &Path,
+        wake: &Wake,
+    ) -> (State<T>, bool) {
         let mut guard = self.shelf();
         let shelf = &mut *guard;
         shelf.clock += 1;
@@ -169,6 +182,7 @@ impl<T: Send + Sync + 'static> Uploads<T> {
             upload.wakes.push(wake.clone());
         }
         let state = upload.state.clone();
+        let reading = upload.is_read;
         upload.is_seen |= matches!(state, State::Ready(_));
         if !shelf.queue.is_empty() && shelf.readers < READERS {
             let uploads = self.clone();
@@ -178,7 +192,31 @@ impl<T: Send + Sync + 'static> Uploads<T> {
                 shelf.readers += 1;
             }
         }
-        state
+        (state, reading)
+    }
+
+    /// What there is of `blob`, whose bytes are in `file`, once it is read. `None` as
+    /// soon as nobody waits for it any more, as `goes_on` says.
+    pub(crate) fn wait(
+        self: &Arc<Self>,
+        blob: BlobHash,
+        file: &Path,
+        goes_on: impl Fn() -> bool,
+    ) -> Option<Result<Arc<T>, UploadError>> {
+        let (wakes, woken) = mpsc::channel();
+        let wake: Wake = Arc::new(move || {
+            let _ = wakes.send(());
+        });
+        while goes_on() {
+            match self.look_with_status(blob, file, &wake) {
+                (State::Ready(upload), _) => return Some(Ok(upload)),
+                (State::Refused(why), false) => return Some(Err(why)),
+                // That was before, and it is tried again.
+                (State::Refused(_), true) | (State::Waiting, _) => {}
+            }
+            let _ = woken.recv_timeout(ASK_AGAIN);
+        }
+        None
     }
 
     /// Reads whatever is asked for, until nothing is.

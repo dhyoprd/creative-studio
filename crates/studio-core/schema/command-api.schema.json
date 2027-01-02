@@ -1792,6 +1792,23 @@
           "type": "object"
         },
         {
+          "description": "A Node makes pictures of a Set that has no visible Set Pieces.",
+          "properties": {
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "problem": {
+              "const": "nothing_in_set",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "node"
+          ],
+          "type": "object"
+        },
+        {
           "description": "A param is set that the Node's type doesn't take.",
           "properties": {
             "node": {
@@ -10325,7 +10342,8 @@
         {
           "enum": [
             "decibels",
-            "seconds"
+            "seconds",
+            "frames_per_second"
           ],
           "type": "string"
         },
@@ -10846,6 +10864,11 @@
         {
           "const": "camera",
           "description": "A Camera Path. It too flows by value and is not media.",
+          "type": "string"
+        },
+        {
+          "const": "set",
+          "description": "All that there is in a Shot, its camera included, as of compile. It too\nflows by value and is not media.",
           "type": "string"
         },
         {

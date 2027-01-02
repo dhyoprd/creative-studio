@@ -1,6 +1,7 @@
 //! Feature: Sets, 3D Assets and the Render Set Node.
 
 mod reader;
+mod render_set;
 mod shapes;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,15 +13,16 @@ use studio_core::{
 };
 
 pub use reader::Reader;
+pub use render_set::RENDER_SET;
 pub use shapes::simple_shape;
 
-/// A source Node: the Set of the Shot whose Node Graph it is in, as its
-/// virtual camera on its `camera` output.
+/// A source Node: the Set of the Shot whose Node Graph it is in, whole on its
+/// `set` output, and only its virtual camera on its `camera` output.
 pub const SET_SOURCE: &str = "set_source";
 
 /// This crate's Node types, for `studio-app` to register.
 pub fn node_types() -> Vec<(NodeTypeDescriptor, Arc<dyn Executor>)> {
-    vec![(set_source(), Arc::new(SetSource))]
+    vec![(set_source(), Arc::new(SetSource)), render_set::node_type()]
 }
 
 fn set_source() -> NodeTypeDescriptor {
@@ -30,7 +32,10 @@ fn set_source() -> NodeTypeDescriptor {
         id: NodeTypeId::new(SET_SOURCE),
         version: NodeVersion::Native(1),
         inputs: Vec::new(),
-        outputs: vec![PortDecl::new("camera", PortType::Camera)],
+        outputs: vec![
+            PortDecl::new("camera", PortType::Camera),
+            PortDecl::new("set", PortType::Set),
+        ],
         params: BTreeMap::new(),
         added_params: BTreeSet::new(),
         reads_set: true,
@@ -39,14 +44,17 @@ fn set_source() -> NodeTypeDescriptor {
     }
 }
 
-/// Puts the virtual camera of its Shot's Set on its `camera` output.
+/// Puts out its Shot's Set, and its virtual camera by itself.
 struct SetSource;
 
 impl Executor for SetSource {
     fn execute(&self, ctx: &ExecCtx<'_>, _: &Values) -> Result<Values, ExecError> {
         let set = ctx.set();
         let set = set.ok_or_else(|| ExecError::failed(format!("the {SET_SOURCE} has no Set")))?;
-        let camera = Value::Camera(set.camera.clone());
-        Ok(Values::from([("camera".to_owned(), camera)]))
+        let outputs = [
+            ("camera", Value::Camera(set.camera.clone())),
+            ("set", Value::Set(set.clone())),
+        ];
+        Ok(outputs.map(|(port, value)| (port.to_owned(), value)).into())
     }
 }

@@ -262,25 +262,7 @@ impl Studio {
     /// The Set as a camera that looks along `side` the other way sees it, from
     /// `distance` before `at`.
     pub fn filmed(&mut self, at: [f64; 3], side: (usize, f64), distance: f64) -> Shown {
-        let (axis, end) = side;
-        let half = std::f64::consts::FRAC_1_SQRT_2;
-        // It looks along -z, with y up.
-        let rotation = match side {
-            (0, 1.0) => [0.0, half, 0.0, half],
-            (0, _) => [0.0, -half, 0.0, half],
-            (1, 1.0) => [-half, 0.0, 0.0, half],
-            (1, _) => [half, 0.0, 0.0, half],
-            (_, 1.0) => [0.0, 0.0, 0.0, 1.0],
-            _ => [0.0, 1.0, 0.0, 0.0],
-        };
-        let mut position = at;
-        position[axis] += end * distance;
-        let camera = Camera {
-            position: millionths(position),
-            rotation: millionths(rotation),
-            ..Camera::default()
-        };
-        self.film_with(camera);
+        self.film_with(before(at, side, distance));
         self.shown(Eye::Lens)
     }
 
@@ -338,6 +320,28 @@ impl Studio {
     pub fn draw(&mut self, view: &SetView) -> wgpu::Texture {
         let file = |blob: &BlobHash| self.files.get(blob).cloned().map(Ok);
         self.renderer.draw(view, SIZE, file).unwrap().clone()
+    }
+}
+
+/// A camera that looks along `side` the other way, from `distance` before `at`.
+pub fn before(at: [f64; 3], side: (usize, f64), distance: f64) -> Camera {
+    let (axis, end) = side;
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    // It looks along -z, with y up.
+    let rotation = match side {
+        (0, 1.0) => [0.0, half, 0.0, half],
+        (0, _) => [0.0, -half, 0.0, half],
+        (1, 1.0) => [-half, 0.0, 0.0, half],
+        (1, _) => [half, 0.0, 0.0, half],
+        (_, 1.0) => [0.0, 0.0, 0.0, 1.0],
+        _ => [0.0, 1.0, 0.0, 0.0],
+    };
+    let mut position = at;
+    position[axis] += end * distance;
+    Camera {
+        position: millionths(position),
+        rotation: millionths(rotation),
+        ..Camera::default()
     }
 }
 

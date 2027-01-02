@@ -23,6 +23,7 @@ mod crop;
 mod cue;
 mod cue_fit;
 mod date;
+mod depth_range;
 mod drift;
 mod edit;
 mod engine;
@@ -121,8 +122,8 @@ pub use cloning::{
 };
 pub use compile::{
     CAMERA_FIT_PARAM, CHARACTERS_PARAM, CacheKey, CompileError, CompileWarning, DURATION_PARAM,
-    DagInput, DagNode, EDIT_RATE_PARAM, ExecutionDag, FRAME_SIZE_PARAM, INSTRUMENTAL_PARAM,
-    LANGUAGE_PARAM, RESOLUTION_PARAM, VOICE_PARAM, WORDS_PARAM, compile,
+    DagInput, DagNode, EDIT_RATE_PARAM, ExecutionDag, FRAME_RATE_PARAM, FRAME_SIZE_PARAM,
+    INSTRUMENTAL_PARAM, LANGUAGE_PARAM, RESOLUTION_PARAM, VOICE_PARAM, WORDS_PARAM, compile,
 };
 pub use control::{
     ControlKind, ControlLimits, ControlMap, ControlWish, FittedControl, Share, Strength,
@@ -131,6 +132,7 @@ pub use control::{
 pub use cue::{Cue, CueId};
 pub use cue_fit::{CueFit, CueLacks, FitOfCue, UnplacedCue};
 pub use date::Date;
+pub use depth_range::DepthRange;
 pub use drift::{CharacterDrift, Drift, DriftSource, DriftVerdict, Likeness, NotScorable};
 pub use engine::Engine;
 pub use error::Error;
