@@ -19,7 +19,7 @@ const READERS: usize = 2;
 /// again, if anybody still asks.
 pub(crate) const RETRY: Duration = Duration::from_secs(5);
 /// How often whoever waits is asked whether they still do.
-const ASK_AGAIN: Duration = Duration::from_millis(50);
+pub(crate) const ASK_AGAIN: Duration = Duration::from_millis(50);
 /// How many bytes are on their way to the GPU at once.
 const STRIP: usize = 8 << 20;
 /// The longest that is waited for those.
