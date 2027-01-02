@@ -120,6 +120,12 @@ impl FilmedMeshes {
     }
 }
 
+/// Asked before each step that takes long on a software adapter, such as making
+/// pipelines.
+fn still_wanted(goes_on: impl Fn() -> bool) -> Result<(), FilmError> {
+    goes_on().then_some(()).ok_or(FilmError::Cancelled)
+}
+
 /// A Set that is filmed by its virtual camera, one picture after the other. All of it
 /// stays on the GPU for that long.
 pub struct SetFilm {
@@ -144,6 +150,7 @@ impl SetFilm {
         goes_on: impl Fn() -> bool,
     ) -> Result<SetFilm, FilmError> {
         let gpu = Gpu::shared(None)?;
+        still_wanted(&goes_on)?;
         let (width, height) = (size.width(), size.height());
         check_size(&gpu, width, height)?;
         let mut meshes = FilmedMeshes::default();
@@ -182,6 +189,7 @@ impl SetFilm {
             })
         };
         let map_targets = if passes.any_map() {
+            still_wanted(&goes_on)?;
             let targets = made(&gpu.device, || {
                 let nearness = passes
                     .depth
@@ -203,9 +211,7 @@ impl SetFilm {
             None
         };
         let guide_targets = if passes.guide {
-            if !goes_on() {
-                return Err(FilmError::Cancelled);
-            }
+            still_wanted(&goes_on)?;
             let (skies, sky) = match set.environment.as_ref().and_then(|e| e.media.as_ref()) {
                 Some(env_media) => {
                     let reader = media.ok_or_else(|| FilmError::Environment {
@@ -240,8 +246,11 @@ impl SetFilm {
                 (samples, depth, canvas, display_tex)
             })
             .map_err(no_memory)?;
+            still_wanted(&goes_on)?;
             let lighting = Lighting::new(&gpu, SAMPLES, DEPTH);
+            still_wanted(&goes_on)?;
             let splats = SplatRenderer::new(&gpu, SAMPLES, DEPTH);
+            still_wanted(&goes_on)?;
             let meshes = MeshRenderer::new(&gpu, &lighting, &splats, SAMPLES, DEPTH);
             Some(GuideTargets {
                 display: Display::new(&gpu.device),
