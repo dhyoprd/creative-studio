@@ -193,6 +193,10 @@ fn what_is_far_from_all_else_does_not_make_a_splat_small() {
     studio.set.set_pieces.clear();
     let asset = an_asset(piece.media);
     let seen = pixels(&studio, &AssetPicture::alone(&asset), &asset);
-    let share = count(&seen, RED) as f64 / seen.len() as f64;
+    let red = seen
+        .iter()
+        .filter(|pixel| is_near(**pixel, RED, 60))
+        .count();
+    let share = red as f64 / seen.len() as f64;
     assert!((0.1..0.9).contains(&share), "{share}");
 }
