@@ -232,8 +232,8 @@ pub struct SplatSpec {
 
 impl SplatSpec {
     /// The most Gaussians of one that isn't heavy. All of them are drawn, however
-    /// small it is to be seen, and a million leave some room on a GPU of the
-    /// middle range.
+    /// small it is to be seen, and a GPU of the middle range draws a million in 10 to
+    /// 20 ms.
     pub const BUDGET: u64 = 1_000_000;
 
     /// Whether it has more than are sure to be drawn smoothly.

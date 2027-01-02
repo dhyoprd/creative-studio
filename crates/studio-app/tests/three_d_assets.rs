@@ -1,4 +1,4 @@
-//! Ticket #338: 3D Assets in the workspace. Each mesh has a picture, and the Inspector
+//! Ticket #338: 3D Assets in the workspace. Each has a picture, and the Inspector
 //! corrects one for every Set that has it.
 
 mod common;
@@ -33,13 +33,16 @@ fn box_(pier: &Pier) -> Asset {
 }
 
 #[test]
-fn each_mesh_has_a_picture_and_a_splat_a_sign() {
+fn each_mesh_and_each_splat_has_a_picture() {
     let mut pier = open();
     chair_and_splat(&pier);
-    for picture in ["Picture of Box", "Picture of chair.glb"] {
+    for picture in [
+        "Picture of Box",
+        "Picture of chair.glb",
+        "Picture of splat.ply",
+    ] {
         pier.ui.wait_until(picture, |ui| ui.has(picture));
     }
-    assert!(pier.ui.has("No picture of splat.ply"));
     for text in ["12 triangles", "5 Gaussians"] {
         assert!(pier.ui.has(text), "{text}");
     }

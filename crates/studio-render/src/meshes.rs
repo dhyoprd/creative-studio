@@ -7,10 +7,11 @@ use crate::compositor::CANVAS;
 use crate::light::{Lighting, Lit, SHADER};
 use crate::renderer::{Gpu, UNIFORM};
 use crate::solid::Solid;
+use crate::splats::{AMONG_SPLATS, SplatRenderer};
 use crate::three_d::{
     Covers, Looks, Material, Mesh, Picture, Sampling, SeeThrough, Surface, Vertex, Wrap,
 };
-use crate::uploads::{Strips, Taking, UploadError, made};
+use crate::uploads::{Placed, Strips, Taking, UploadError, made};
 use crate::view::{Matrix, View, after, apply, cross, dot};
 
 /// How many bytes a [`Vertex`] takes, and the place of a mesh.
@@ -56,13 +57,6 @@ struct Look {
     bindings: wgpu::BindGroup,
     is_see_through: bool,
     is_two_sided: bool,
-}
-
-/// A mesh where it stands.
-pub(crate) struct Placed {
-    pub mesh: Arc<GpuMesh>,
-    /// From the Asset's own space to the world.
-    pub place: Matrix,
 }
 
 /// Puts meshes on the GPU.
@@ -421,7 +415,7 @@ pub(crate) struct MeshRenderer {
 /// The meshes of one picture.
 pub(crate) struct Meshes<'a> {
     renderer: &'a MeshRenderer,
-    placed: &'a [Placed],
+    placed: &'a [Placed<GpuMesh>],
     lit: &'a Lit,
     eye: wgpu::BindGroup,
     places: wgpu::Buffer,
@@ -432,10 +426,11 @@ pub(crate) struct Meshes<'a> {
 
 impl MeshRenderer {
     /// For pictures of `samples` to a pixel with a `depth` of their own, lit by
-    /// `lighting`.
+    /// `lighting` and among `splats`.
     pub(crate) fn new(
         gpu: &Gpu,
         lighting: &Lighting,
+        splats: &SplatRenderer,
         samples: u32,
         depth: wgpu::TextureFormat,
     ) -> MeshRenderer {
@@ -443,19 +438,25 @@ impl MeshRenderer {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("meshes"),
             source: wgpu::ShaderSource::Wgsl(
-                format!("{SHADER}{}", include_str!("mesh.wgsl")).into(),
+                format!("{SHADER}{AMONG_SPLATS}{}", include_str!("mesh.wgsl")).into(),
             ),
         });
         let eye = gpu.uniform_layout("the eye on meshes");
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("meshes"),
-            bind_group_layouts: &[
-                Some(lighting.layout()),
-                Some(&eye),
-                Some(gpu.mesh_uploader.layout()),
-            ],
-            immediate_size: 0,
-        });
+        let groups = [
+            Some(lighting.layout()),
+            Some(&eye),
+            Some(gpu.mesh_uploader.layout()),
+            Some(splats.layout()),
+        ];
+        let layout = |groups| {
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("meshes"),
+                bind_group_layouts: groups,
+                immediate_size: 0,
+            })
+        };
+        // What nothing is seen through is there before the splats.
+        let [solid, see_through] = [layout(&groups[..3]), layout(&groups)];
         let corners = wgpu::vertex_attr_array![
             0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4
         ];
@@ -470,7 +471,7 @@ impl MeshRenderer {
         let pipeline = |blends: bool, unseen| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("meshes"),
-                layout: Some(&layout),
+                layout: Some(if blends { &see_through } else { &solid }),
                 vertex: wgpu::VertexState {
                     module: &shader,
                     entry_point: Some("corner"),
@@ -501,7 +502,11 @@ impl MeshRenderer {
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
-                    entry_point: Some("paint"),
+                    entry_point: Some(if blends {
+                        "paint_among_splats"
+                    } else {
+                        "paint"
+                    }),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format: CANVAS,
@@ -529,7 +534,7 @@ impl MeshRenderer {
         &'a self,
         gpu: &Gpu,
         view: &View,
-        placed: &'a [Placed],
+        placed: &'a [Placed<GpuMesh>],
         lit: &'a Lit,
     ) -> Meshes<'a> {
         // With the eye in the middle of the world, as far away from where the
@@ -549,7 +554,7 @@ impl MeshRenderer {
         let places = gpu.buffer("where meshes stand", places, wgpu::BufferUsages::VERTEX);
         let mut see_through: Vec<_> = (placed.iter().enumerate())
             .flat_map(|(at, placed)| {
-                let parts = placed.mesh.parts.iter().enumerate();
+                let parts = placed.upload.parts.iter().enumerate();
                 let parts = parts.filter(|(_, part)| part.look.is_see_through);
                 parts.map(move |(part, it)| {
                     let [from, to] = it.solid.bounds();
@@ -575,7 +580,7 @@ impl Meshes<'_> {
     /// Draws all that nothing is seen through.
     pub(crate) fn draw_solid(&self, pass: &mut wgpu::RenderPass<'_>) {
         for (at, placed) in self.placed.iter().enumerate() {
-            let parts = placed.mesh.parts.iter();
+            let parts = placed.upload.parts.iter();
             for part in parts.filter(|part| !part.look.is_see_through) {
                 let unseen = match part.look.is_two_sided {
                     true => Unseen::Neither,
@@ -586,11 +591,17 @@ impl Meshes<'_> {
         }
     }
 
-    /// Draws the rest, over all that is behind it.
-    pub(crate) fn draw_see_through(&self, pass: &mut wgpu::RenderPass<'_>) {
+    /// Draws the rest, over all that is behind it and the splats that it is `among`, as
+    /// far as those aren't before it.
+    pub(crate) fn draw_see_through(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        among: &wgpu::BindGroup,
+    ) {
+        pass.set_bind_group(3, among, &[]);
         for (at, part) in &self.see_through {
             let placed = &self.placed[*at];
-            let part = &placed.mesh.parts[*part];
+            let part = &placed.upload.parts[*part];
             let away = away(&placed.place);
             if part.look.is_two_sided {
                 // The far side of it first.

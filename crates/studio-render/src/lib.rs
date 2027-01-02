@@ -9,6 +9,7 @@ mod renderer;
 mod set_view;
 mod sky;
 mod solid;
+mod splats;
 mod three_d;
 mod uploads;
 mod view;

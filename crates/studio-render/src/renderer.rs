@@ -9,6 +9,7 @@ use studio_core::{Device, Format, HostStager, StageError, TensorHandle};
 
 use crate::compositor::{Compositor, Pipelines};
 use crate::meshes::{GpuMesh, MeshUploader};
+use crate::splats::{self, GpuSplat};
 use crate::three_d::ThreeD;
 use crate::uploads::{UploadError, Uploads};
 
@@ -58,6 +59,8 @@ pub(crate) struct Gpu {
     pub(crate) mesh_uploader: Arc<MeshUploader>,
     /// The meshes of 3D Assets, by the bytes of those.
     pub(crate) meshes: Arc<Uploads<GpuMesh>>,
+    /// The same of splats.
+    pub(crate) splats: Arc<Uploads<GpuSplat>>,
 }
 
 pub(crate) const UNIFORM: wgpu::BindingType = wgpu::BindingType::Buffer {
@@ -67,8 +70,9 @@ pub(crate) const UNIFORM: wgpu::BindingType = wgpu::BindingType::Buffer {
 };
 
 /// How much of the GPU's memory meshes may take, in bytes, as long as they aren't
-/// all drawn at once.
+/// all drawn at once, and how much splats may.
 const MAX_MESHES: u64 = 1 << 30;
+const MAX_SPLATS: u64 = 1 << 30;
 
 impl Gpu {
     /// The process's one device, opened by whatever first needs it and never
@@ -140,8 +144,13 @@ impl Gpu {
         let meshes = Uploads::new(MAX_MESHES, move |file| {
             match ThreeD::to_draw(file, uploader.max_side())? {
                 (ThreeD::Mesh(mesh), looks) => uploader.upload(&mesh, &looks),
-                (ThreeD::Splat(_), _) => Err(UploadError::IsNoMesh),
+                (ThreeD::Splat(_), _) => Err(UploadError::IsOther),
             }
+        });
+        let (to, by) = (device.clone(), queue.clone());
+        let splats = Uploads::new(MAX_SPLATS, move |file| match ThreeD::read(file)? {
+            Some(ThreeD::Splat(splat)) => splats::upload(&to, &by, &splat),
+            _ => Err(UploadError::IsOther),
         });
         drop(surface);
         Ok(Gpu {
@@ -156,6 +165,7 @@ impl Gpu {
             pipelines,
             mesh_uploader,
             meshes,
+            splats,
         })
     }
 

@@ -9,7 +9,7 @@ mod pick;
 mod place;
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use studio_core::{
     BlobHash, ColorMeta, ColorRange, Format, Frame, MediaReader, MediaSpec, PixelFormat, Rational,
@@ -19,11 +19,12 @@ use studio_core::{
 use crate::compositor::{CANVAS, check_size, extent};
 use crate::display::{Display, canvas_texture, display_texture};
 use crate::light::Lighting;
-use crate::meshes::{MeshRenderer, Placed};
+use crate::meshes::{GpuMesh, MeshRenderer};
 use crate::preview::read_pixels;
 use crate::renderer::{Gpu, RenderError};
 use crate::sky::{Sky, SkyMaker};
-use crate::uploads::{State, Uploads, Wake};
+use crate::splats::{AMONG_SPLATS, Layer, PlacedSplats, SplatRenderer};
+use crate::uploads::{Placed, State, Uploads, Wake};
 use crate::view::{Orbit, View, after};
 pub use asset_picture::{AssetPicture, Pictured};
 use drawing::Drawing;
@@ -119,6 +120,7 @@ pub struct SetRenderer {
     eye: wgpu::BindGroupLayout,
     lighting: Lighting,
     meshes: MeshRenderer,
+    splats: SplatRenderer,
     /// The pictures of environments, by their bytes.
     skies: Arc<Uploads<Sky>>,
     /// Told when an Asset was read that a picture had to do without.
@@ -139,8 +141,9 @@ struct Drawn {
 
 /// What of a Set is on the GPU for a picture.
 struct Held {
-    /// Of each Set Piece that is drawn, in the same order.
-    meshes: Vec<Placed>,
+    /// Of each Set Piece that is a mesh and is drawn, in the same order.
+    meshes: Vec<Placed<GpuMesh>>,
+    splats: PlacedSplats,
     sky: Option<Arc<Sky>>,
 }
 
@@ -150,6 +153,8 @@ struct Targets {
     depth: wgpu::TextureView,
     canvas: wgpu::TextureView,
     texture: wgpu::Texture,
+    /// From the first time that there are splats.
+    layer: OnceLock<Layer>,
 }
 
 impl SetRenderer {
@@ -162,21 +167,32 @@ impl SetRenderer {
     ) -> Result<SetRenderer, RenderError> {
         let gpu = Gpu::shared(None)?;
         let device = &gpu.device;
-        let shader = device.create_shader_module(wgpu::include_wgsl!("set.wgsl"));
-        let eye = gpu.uniform_layout("eye");
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("a Set"),
-            bind_group_layouts: &[Some(&eye)],
-            immediate_size: 0,
+            source: wgpu::ShaderSource::Wgsl(
+                format!("{AMONG_SPLATS}{}", include_str!("set.wgsl")).into(),
+            ),
         });
-        let pipeline = |[vertex, fragment]: [&str; 2],
+        let eye = gpu.uniform_layout("eye");
+        let splats = SplatRenderer::new(&gpu, SAMPLES, DEPTH);
+        let groups = [Some(&eye), Some(splats.layout())];
+        let layout = |groups| {
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("a Set"),
+                bind_group_layouts: groups,
+                immediate_size: 0,
+            })
+        };
+        let [of_solids, of_lines] = [layout(&groups[..1]), layout(&groups)];
+        let pipeline = |layout: &wgpu::PipelineLayout,
+                        [vertex, fragment]: [&str; 2],
                         covers,
                         step_mode,
                         attributes: &[wgpu::VertexAttribute]| {
             let floats: u64 = attributes.iter().map(|a| a.format.size()).sum();
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(vertex),
-                layout: Some(&layout),
+                layout: Some(layout),
                 vertex: wgpu::VertexState {
                     module: &shader,
                     entry_point: Some(vertex),
@@ -215,6 +231,7 @@ impl SetRenderer {
         };
         let lines = |covers| {
             pipeline(
+                &of_lines,
                 ["line", "paint_line"],
                 covers,
                 wgpu::VertexStepMode::Instance,
@@ -222,6 +239,7 @@ impl SetRenderer {
             )
         };
         let solids = pipeline(
+            &of_solids,
             ["solid", "paint_solid"],
             true,
             wgpu::VertexStepMode::Vertex,
@@ -231,7 +249,8 @@ impl SetRenderer {
         let skies = SkyMaker::new(gpu.clone());
         Ok(SetRenderer {
             display: Display::new(device),
-            meshes: MeshRenderer::new(&gpu, &lighting, SAMPLES, DEPTH),
+            meshes: MeshRenderer::new(&gpu, &lighting, &splats, SAMPLES, DEPTH),
+            splats,
             skies: Uploads::new(MAX_SKIES, move |file| skies.read(&*media, file)),
             lighting,
             wake: Arc::new(wake),
@@ -263,13 +282,13 @@ impl SetRenderer {
             self.drawn = None;
         }
         let targets = self.targets.as_ref().expect("they were just made");
-        let (pieces, meshes) = self.pieces(shown, &file);
+        let (pieces, mut held) = self.pieces(&shown.set, &file);
         let (environment, sky) = self.environment_of(shown, &file);
+        held.sky = sky;
         let is_drawn = |drawn: &Drawn| {
             drawn.view == *shown && drawn.pieces == pieces && drawn.environment == environment
         };
         if !self.drawn.as_ref().is_some_and(is_drawn) {
-            let held = Held { meshes, sky };
             let view = shown.view(f64::from(width) / f64::from(height));
             let mut drawing = shown.drawing(&view);
             for (piece, state) in shown.set.set_pieces.iter().zip(&pieces) {
@@ -305,6 +324,7 @@ impl SetRenderer {
 
     fn make_room(&self) {
         self.gpu.meshes.make_room();
+        self.gpu.splats.make_room();
         self.skies.make_room();
     }
 
@@ -328,25 +348,46 @@ impl SetRenderer {
         (Some(state), sky)
     }
 
-    /// What can be drawn now of each Set Piece of `shown`, and the meshes of those
-    /// that are there.
+    /// What can be drawn now of each Set Piece of `set`, and what is there of those.
     fn pieces(
         &self,
-        shown: &SetView,
+        set: &ResolvedSet,
         file: impl Fn(&BlobHash) -> Option<Result<PathBuf, String>>,
-    ) -> (Vec<DrawState>, Vec<Placed>) {
-        let mut meshes = Vec::new();
-        let pieces = shown.set.set_pieces.iter().map(|piece| {
-            if let MediaSpec::Splat(_) = piece.media.spec {
-                return DrawState::Refused("splats can't be shown yet".to_owned());
-            }
+    ) -> (Vec<DrawState>, Held) {
+        let (mut states, mut meshes) = (Vec::new(), Vec::new());
+        // With which Set Piece each is of.
+        let (mut splats, mut of) = (Vec::new(), Vec::new());
+        for (at, piece) in set.set_pieces.iter().enumerate() {
             let blob = piece.media.blob;
-            let (state, mesh) = look(&self.gpu.meshes, blob, file(&blob), &self.wake);
-            let place = placed(piece);
-            meshes.extend(mesh.map(|mesh| Placed { mesh, place }));
-            state
-        });
-        (pieces.collect(), meshes)
+            let (file, place) = (file(&blob), placed(piece));
+            states.push(match piece.media.spec {
+                MediaSpec::Splat(_) => {
+                    let (state, splat) = look(&self.gpu.splats, blob, file, &self.wake);
+                    if let Some(upload) = splat {
+                        splats.push(Placed { upload, place });
+                        of.push(at);
+                    }
+                    state
+                }
+                _ => {
+                    let (state, mesh) = look(&self.gpu.meshes, blob, file, &self.wake);
+                    meshes.extend(mesh.map(|upload| Placed { upload, place }));
+                    state
+                }
+            });
+        }
+        let (splats, refusals) = self.splats.together(&self.gpu, splats);
+        for (at, refusal) in of.into_iter().zip(refusals) {
+            if let Some(why) = refusal {
+                states[at] = DrawState::Refused(why.to_string());
+            }
+        }
+        let held = Held {
+            meshes,
+            splats,
+            sky: None,
+        };
+        (states, held)
     }
 
     /// The last picture, as the texture holds it: `Rgba8`, encoded for an SDR
@@ -415,32 +456,10 @@ impl SetRenderer {
             .gpu
             .buffer("solids", corners, wgpu::BufferUsages::VERTEX);
 
-        let mut encoder = device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("draw a Set"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &targets.samples,
-                    depth_slice: None,
-                    resolve_target: Some(&targets.canvas),
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(BACKGROUND),
-                        store: wgpu::StoreOp::Discard,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &targets.depth,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Discard,
-                    }),
-                    stencil_ops: None,
-                }),
-                ..Default::default()
-            });
-            // What nothing is seen through first, as what fades is mixed with what
-            // is behind it.
-            meshes.draw_solid(&mut pass);
+        // What the splats are drawn among, and what is drawn among them: lines, as they
+        // fade, and what something is seen through.
+        let draw_solid = |pass: &mut wgpu::RenderPass<'_>| {
+            meshes.draw_solid(pass);
             // Nothing of an empty buffer can be set.
             if !drawing.corners.is_empty() {
                 pass.set_bind_group(0, &eye, &[]);
@@ -448,16 +467,37 @@ impl SetRenderer {
                 pass.set_vertex_buffer(0, corners.slice(..));
                 pass.draw(0..drawing.corners.len() as u32, 0..1);
             }
-            self.lighting.draw_behind(&mut pass, &lit);
+            self.lighting.draw_behind(pass, &lit);
+        };
+        let draw_see_through = |pass: &mut wgpu::RenderPass<'_>, among: &wgpu::BindGroup| {
             if !drawing.lines.is_empty() {
                 pass.set_bind_group(0, &eye, &[]);
+                pass.set_bind_group(1, among, &[]);
                 pass.set_vertex_buffer(0, lines.slice(..));
                 pass.set_pipeline(&self.faint_lines);
                 pass.draw(0..6, 0..faint);
                 pass.set_pipeline(&self.lines);
                 pass.draw(0..6, faint..drawing.lines.len() as u32);
             }
-            meshes.draw_see_through(&mut pass);
+            meshes.draw_see_through(pass, among);
+        };
+
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let size = (width, height);
+        match (self.splats).prepare(&self.gpu, view, size, &held.splats) {
+            None => {
+                let mut pass = targets.pass(&mut encoder, Parts::All);
+                draw_solid(&mut pass);
+                draw_see_through(&mut pass, self.splats.nothing());
+            }
+            Some(splats) => {
+                let layer = || self.splats.layer(&self.gpu, size, &targets.depth);
+                let layer = targets.layer.get_or_init(layer);
+                draw_solid(&mut targets.pass(&mut encoder, Parts::First));
+                splats.draw(&mut encoder, layer, &targets.samples);
+                let mut pass = targets.pass(&mut encoder, Parts::Last);
+                draw_see_through(&mut pass, layer.among());
+            }
         }
         let target = targets.texture.create_view(&Default::default());
         self.display
@@ -485,9 +525,17 @@ fn look<T: Send + Sync + 'static>(
     }
 }
 
+/// What of a picture is drawn in one pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Parts {
+    All,
+    First,
+    Last,
+}
+
 impl Targets {
     fn new(gpu: &Gpu, width: u32, height: u32) -> Targets {
-        let sampled = |label, format| {
+        let sampled = |label, format, usage| {
             let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
                 size: extent(width, height),
@@ -495,16 +543,205 @@ impl Targets {
                 sample_count: SAMPLES,
                 dimension: wgpu::TextureDimension::D2,
                 format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | usage,
                 view_formats: &[],
             });
             texture.create_view(&Default::default())
         };
+        let read = wgpu::TextureUsages::TEXTURE_BINDING;
         Targets {
-            samples: sampled("a Set's samples", CANVAS),
-            depth: sampled("a Set's depth", DEPTH),
+            samples: sampled("a Set's samples", CANVAS, wgpu::TextureUsages::empty()),
+            depth: sampled("a Set's depth", DEPTH, read),
             canvas: canvas_texture(gpu, width, height),
             texture: display_texture(gpu, width, height),
+            layer: OnceLock::new(),
         }
+    }
+
+    /// A pass that draws these `parts`.
+    fn pass<'a>(
+        &self,
+        encoder: &'a mut wgpu::CommandEncoder,
+        parts: Parts,
+    ) -> wgpu::RenderPass<'a> {
+        let is_last = parts != Parts::First;
+        let store = match is_last {
+            true => wgpu::StoreOp::Discard,
+            false => wgpu::StoreOp::Store,
+        };
+        let (color, depth) = match parts {
+            Parts::Last => (wgpu::LoadOp::Load, wgpu::LoadOp::Load),
+            _ => (wgpu::LoadOp::Clear(BACKGROUND), wgpu::LoadOp::Clear(1.0)),
+        };
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("draw a Set"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &self.samples,
+                depth_slice: None,
+                resolve_target: is_last.then_some(&self.canvas),
+                ops: wgpu::Operations { load: color, store },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.depth,
+                depth_ops: Some(wgpu::Operations { load: depth, store }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        })
+    }
+}
+
+/// What needs a GPU with smaller limits than there may be here.
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use half::f16;
+    use studio_core::{
+        AssetId, BoundingBox, Correction, FrameRequest, FrameStream, MediaError, MediaRef,
+        Millionths, SetPiece, SplatSpec, Transform,
+    };
+
+    use super::*;
+    use crate::splats::upload_in;
+    use crate::three_d::{Gaussian, Splat};
+
+    const SIZE: (u32, u32) = (64, 64);
+    /// One of five Gaussians too.
+    const FIVE: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../studio-3d/tests/fixtures/splat.ply"
+    );
+
+    /// Nothing here has a picture around it.
+    struct NoPictures;
+
+    impl MediaReader for NoPictures {
+        fn probe(&self, _: &Path) -> Result<MediaSpec, MediaError> {
+            unreachable!("nobody asks")
+        }
+
+        fn open(&self, _: &Path, _: FrameRequest) -> Result<Box<dyn FrameStream>, MediaError> {
+            unreachable!("nobody asks")
+        }
+    }
+
+    fn renderer(wake: impl Fn() + Send + Sync + 'static) -> SetRenderer {
+        SetRenderer::new(Arc::new(NoPictures), wake).unwrap()
+    }
+
+    /// Five in a row, each in its own colours.
+    fn five() -> Splat {
+        let gaussians = (0..5_u8).map(|nth| Gaussian {
+            position: [f32::from(nth) - 2.0, 1.0, 0.0],
+            scale: [0.2; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            color: [f32::from(nth) / 5.0, 0.5, 1.0 - f32::from(nth) / 5.0],
+            opacity: 0.9,
+        });
+        let harmonics = (0..45_u8).map(|nth| f16::from_f32(f32::from(nth) / 100.0));
+        Splat {
+            gaussians: gaussians.collect(),
+            degree: 1,
+            harmonics: harmonics.collect(),
+            is_linear: false,
+            upright: Correction::NONE,
+        }
+    }
+
+    fn view(splats: u64) -> SetView {
+        let spec = MediaSpec::Splat(SplatSpec {
+            gaussians: 5,
+            degree: 1,
+            bounds: BoundingBox {
+                from: [Millionths::ZERO; 3],
+                to: [Millionths::ONE; 3],
+            },
+            upright: Correction::NONE,
+        });
+        let pieces = (1..=splats).map(|id| ResolvedSetPiece {
+            piece: SetPiece {
+                id: SetItemId(id),
+                name: String::new(),
+                asset: AssetId(1),
+                transform: Transform::default(),
+            },
+            media: MediaRef {
+                blob: BlobHash::of(b"five in a row"),
+                spec: spec.clone(),
+            },
+            correction: Correction::NONE,
+        });
+        SetView {
+            set: ResolvedSet {
+                set_pieces: pieces.collect(),
+                ..ResolvedSet::default()
+            },
+            time: Rational::ZERO,
+            format: Format::new(SIZE.0, SIZE.1).unwrap(),
+            eye: Eye::Outside(Orbit::default()),
+            selected: None,
+        }
+    }
+
+    /// A GPU that binds less at once works it out in parts.
+    #[test]
+    fn a_splat_in_parts_looks_the_same() {
+        let renderer = renderer(|| {});
+        let gpu = &renderer.gpu;
+        let shown = view(1);
+        let drawn = |largest: u64| {
+            let (splat, _) = upload_in(&gpu.device, &gpu.queue, &five(), largest).unwrap();
+            let place = placed(&shown.set.set_pieces[0]);
+            let upload = Arc::new(splat);
+            let (splats, refusals) =
+                (renderer.splats).together(gpu, vec![Placed { upload, place }]);
+            assert_eq!(refusals, [None]);
+            let held = Held {
+                meshes: Vec::new(),
+                splats,
+                sky: None,
+            };
+            let targets = Targets::new(gpu, SIZE.0, SIZE.1);
+            renderer.paint(
+                &shown,
+                &shown.view(1.0),
+                Drawing::default(),
+                &held,
+                &targets,
+            );
+            renderer.read(&targets.texture).unwrap().data
+        };
+        let whole = drawn(1 << 20);
+        let coloured = whole.chunks(4).filter(|pixel| pixel[1] > 100).count();
+        assert!(coloured > 20, "{coloured}");
+        for largest in [64, 32] {
+            assert!(drawn(largest) == whole, "{largest}");
+        }
+    }
+
+    #[test]
+    fn more_gaussians_than_the_gpu_takes_have_a_box_and_a_reason() {
+        let (wake, woken) = mpsc::channel();
+        let mut renderer = renderer(move || {
+            let _ = wake.send(());
+        });
+        renderer.splats.limit(12);
+        let shown = view(3);
+        let states = loop {
+            renderer
+                .draw(&shown, SIZE, |_| Some(Ok(FIVE.into())))
+                .unwrap();
+            let states: Vec<_> = renderer.drawn().map(|(_, state)| state.clone()).collect();
+            if !states.contains(&DrawState::Waiting) {
+                break states;
+            }
+            woken.recv_timeout(Duration::from_secs(60)).unwrap();
+        };
+        let why = "the GPU draws no more than 12 Gaussians at once".to_owned();
+        let expected = [DrawState::Drawn, DrawState::Drawn, DrawState::Refused(why)];
+        assert_eq!(states, expected);
     }
 }

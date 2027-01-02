@@ -13,12 +13,17 @@ struct Eye {
 
 @group(0) @binding(0) var<uniform> eye: Eye;
 
+// What the splats in the picture came to be, for the lines, which are drawn after.
+@group(1) @binding(0) var layer: texture_2d<f32>;
+@group(1) @binding(1) var layer_ahead: texture_2d<f32>;
+
 struct Drawn {
     @builtin(position) position: vec4<f32>,
     @location(0) colour: vec3<f32>,
     @location(1) at: vec3<f32>,
     // The normal of a triangle; of a line, whether it fades.
     @location(2) other: vec3<f32>,
+    @location(3) ahead: f32,
 }
 
 // A line is a quad of two triangles, as wide as it says wherever it is.
@@ -36,7 +41,7 @@ fn line(
     var ends = to_there;
     // What is nearer than anything shown would turn over in the picture.
     if begin.z < 0.0 && end.z < 0.0 {
-        return Drawn(vec4<f32>(0.0, 0.0, 2.0, 1.0), colour, from_there, vec3<f32>(0.0));
+        return Drawn(vec4<f32>(0.0, 0.0, 2.0, 1.0), colour, from_there, vec3<f32>(0.0), 0.0);
     }
     if begin.z < 0.0 {
         let share = begin.z / (begin.z - end.z);
@@ -57,14 +62,16 @@ fn line(
     let side = select(-1.0, 1.0, (corner & 1u) == 1u);
     var there = select(begin, end, is_end);
     there = vec4<f32>(there.xy + aside * side * there.w, there.zw);
-    return Drawn(there, colour, select(begins, ends, is_end), vec3<f32>(look.y, 0.0, 0.0));
+    let fades = vec3<f32>(look.y, 0.0, 0.0);
+    return Drawn(there, colour, select(begins, ends, is_end), fades, there.w);
 }
 
 @fragment
 fn paint_line(in: Drawn) -> @location(0) vec4<f32> {
     let away = distance(in.at.xz, eye.middle.xz) / eye.reach;
     let left = 1.0 - in.other.x * smoothstep(0.3, 1.0, away);
-    return vec4<f32>(in.colour, left);
+    let seen = seen_among_splats(layer, layer_ahead, vec2<i32>(in.position.xy), in.ahead);
+    return vec4<f32>(in.colour, left * seen);
 }
 
 @vertex
@@ -73,7 +80,8 @@ fn solid(
     @location(1) normal: vec3<f32>,
     @location(2) colour: vec3<f32>,
 ) -> Drawn {
-    return Drawn(eye.to_clip * vec4<f32>(at, 1.0), colour, at, normal);
+    let position = eye.to_clip * vec4<f32>(at, 1.0);
+    return Drawn(position, colour, at, normal, position.w);
 }
 
 @fragment

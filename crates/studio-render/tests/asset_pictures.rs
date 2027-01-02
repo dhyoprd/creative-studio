@@ -5,8 +5,11 @@ mod common;
 
 use std::time::Duration;
 
-use common::studio::{BLUE, CYAN, GREEN, PINK, RED, Rgb, Studio, YELLOW, millionths, painted};
-use studio_core::{Asset, AssetId, Correction, MediaSpec, Millionths, SplatSpec};
+use common::splats::{Ball, ply};
+use common::studio::{
+    BLUE, CYAN, GREEN, PINK, RED, Rgb, Studio, YELLOW, is_near, millionths, painted,
+};
+use studio_core::{Asset, AssetId, Correction, MediaRef, Millionths};
 use studio_render::{AssetPicture, DrawState, Eye, Orbit, Pictured};
 
 const SIZE: u32 = 96;
@@ -15,11 +18,15 @@ const SIZE: u32 = 96;
 fn painted_box(studio: &mut Studio) -> Asset {
     let piece = studio.place(&painted(), [0.0; 3]).clone();
     studio.set.set_pieces.clear();
+    an_asset(piece.media)
+}
+
+fn an_asset(media: MediaRef) -> Asset {
     Asset {
         id: AssetId(1),
         name: "Box".to_owned(),
-        blob: piece.media.blob,
-        spec: piece.media.spec,
+        blob: media.blob,
+        spec: media.spec,
         user_media: true,
         made_with: Vec::new(),
         correction: Correction::NONE,
@@ -133,18 +140,63 @@ fn what_cannot_be_pictured_says_why() {
     let found = studio.renderer.picture_asset(&picture, size, None);
     assert_eq!(found.map_err(|e| e.to_string()), Ok(Pictured::Waiting));
 
-    let MediaSpec::Mesh(mesh) = &asset.spec else {
-        panic!("it is a mesh");
+    asset.blob = studio.keep(b"ply, or so it says");
+    let found = loop {
+        match pictured(&studio, &AssetPicture::alone(&asset), &asset) {
+            Pictured::Waiting => studio.woken.recv_timeout(Duration::from_secs(60)).unwrap(),
+            found => break found,
+        }
     };
-    asset.spec = MediaSpec::Splat(SplatSpec {
-        gaussians: 1,
-        degree: 0,
-        bounds: mesh.bounds,
-        upright: Correction::NONE,
-    });
-    let found = pictured(&studio, &AssetPicture::alone(&asset), &asset);
-    assert_eq!(
-        found,
-        Pictured::Refused("splats can't be shown yet".to_owned())
-    );
+    assert!(matches!(found, Pictured::Refused(_)), "{found:?}");
+}
+
+/// In its own colours, and upright as it is corrected.
+#[test]
+fn a_splat_is_pictured_too() {
+    let ball = |y: f32, colour| Ball {
+        at: [0.0, y, 0.0],
+        scale: [0.12; 3],
+        colour,
+        ..Ball::default()
+    };
+    let green_on_red = ply(&[ball(0.3, [0.0, 1.0, 0.0]), ball(-0.3, [1.0, 0.0, 0.0])]);
+    let mut studio = Studio::new();
+    let piece = studio.place_splat(&green_on_red, [0.0; 3]).clone();
+    studio.set.set_pieces.clear();
+    let mut asset = an_asset(piece.media);
+    for (rotation, above) in [([0.0, 0.0, 0.0, 1.0], GREEN), ([1.0, 0.0, 0.0, 0.0], RED)] {
+        asset.correction.rotation = millionths(rotation);
+        let seen = pixels(&studio, &AssetPicture::alone(&asset), &asset);
+        let (top, bottom) = seen.split_at(seen.len() / 2);
+        let strongest = |part: &[Rgb], of: Rgb| {
+            let is_it = |pixel: &&Rgb| is_near(**pixel, of, 60);
+            part.iter().filter(is_it).count()
+        };
+        assert!(strongest(top, above) > 50, "{rotation:?}");
+        assert_eq!(strongest(bottom, above), 0, "{rotation:?}");
+    }
+}
+
+/// Captures have some that training left far away.
+#[test]
+fn what_is_far_from_all_else_does_not_make_a_splat_small() {
+    let red = |at| Ball {
+        at,
+        scale: [0.1; 3],
+        colour: [1.0, 0.0, 0.0],
+        ..Ball::default()
+    };
+    let mut balls = vec![red([0.0; 3]); 200];
+    balls[7] = red([300.0, 40.0, -500.0]);
+    let mut studio = Studio::new();
+    let piece = studio.place_splat(&ply(&balls), [0.0; 3]).clone();
+    studio.set.set_pieces.clear();
+    let asset = an_asset(piece.media);
+    let seen = pixels(&studio, &AssetPicture::alone(&asset), &asset);
+    let red = seen
+        .iter()
+        .filter(|pixel| is_near(**pixel, RED, 60))
+        .count();
+    let share = red as f64 / seen.len() as f64;
+    assert!((0.1..0.9).contains(&share), "{share}");
 }

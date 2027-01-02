@@ -10,12 +10,14 @@ use std::time::{Duration, Instant};
 
 use studio_core::{BlobHash, MediaError};
 
+use crate::view::Matrix;
+
 /// How many are read at once.
 const READERS: usize = 2;
 
 /// How long after something was refused for a reason that may pass it is tried
 /// again, if anybody still asks.
-const RETRY: Duration = Duration::from_secs(5);
+pub(crate) const RETRY: Duration = Duration::from_secs(5);
 /// How many bytes are on their way to the GPU at once.
 const STRIP: usize = 8 << 20;
 /// The longest that is waited for those.
@@ -27,15 +29,24 @@ pub(crate) type Wake = Arc<dyn Fn() + Send + Sync>;
 /// Something on the GPU, and how many bytes it takes there.
 pub(crate) type Taking<T> = (T, u64);
 
-/// Why there is nothing of an Asset on the GPU.
+/// Something on the GPU where it stands.
+pub(crate) struct Placed<T> {
+    pub upload: Arc<T>,
+    /// From the Asset's own space to the world.
+    pub place: Matrix,
+}
+
+/// Why there is nothing of an Asset on the GPU, or nothing is drawn of it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum UploadError {
     #[error(transparent)]
     Media(#[from] MediaError),
-    #[error("it isn't a mesh")]
-    IsNoMesh,
+    #[error("it isn't what it was imported as")]
+    IsOther,
     #[error("a part of it is larger than the GPU takes at once")]
     TooLarge,
+    #[error("the GPU draws no more than {most} Gaussians at once")]
+    TooMany { most: u64 },
     #[error("the GPU has no memory left for it")]
     NoRoom,
     #[error("reading it went wrong inside the app")]
@@ -48,8 +59,9 @@ impl UploadError {
         match self {
             UploadError::Media(MediaError::Unreadable { .. }) | UploadError::NoRoom => false,
             UploadError::Media(_)
-            | UploadError::IsNoMesh
+            | UploadError::IsOther
             | UploadError::TooLarge
+            | UploadError::TooMany { .. }
             | UploadError::Broken => true,
         }
     }
