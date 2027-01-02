@@ -15,6 +15,7 @@ use studio_core::{
 
 use super::steady::Steady;
 use super::storage::{MAP_TERMS, MEDIA_TERMS, SOUND_TERMS, SPOKEN_TERMS, VIDEO_TERMS};
+use super::{OUTPUTS, Output, three_d};
 use crate::{FAL, camera, characters};
 
 /// One Model on fal.
@@ -38,6 +39,11 @@ impl Model {
     /// fal's own name for it.
     pub fn id(&self) -> String {
         (self.endpoint)().id.0
+    }
+
+    /// Where it says what it made.
+    pub fn outputs(&self) -> &'static [Output] {
+        three_d::outputs(&(self.endpoint)().limits.three_d).unwrap_or(&OUTPUTS)
     }
 }
 
@@ -332,7 +338,58 @@ pub(super) const MODELS: &[Model] = &[
         bills_by_price: true,
         listed: listed(1_205_000, "megapixels"),
     },
+    Model {
+        endpoint: three_d::trellis_2,
+        input: three_d::trellis_2_input,
+        takes: OF_ONE_VIEW,
+        // Six units of these are one of its meshes.
+        bills_by_price: false,
+        listed: listed(50_000_000, "units"),
+    },
+    Model {
+        endpoint: three_d::tripo,
+        input: three_d::tripo_input,
+        takes: OF_ONE_VIEW,
+        bills_by_price: false,
+        listed: listed(10_000_000, "credits"),
+    },
+    Model {
+        endpoint: three_d::rodin,
+        input: three_d::rodin_input,
+        takes: Takes::Several {
+            place: three_d::place_all,
+            largest: Largest::NONE,
+        },
+        bills_by_price: true,
+        listed: listed(400_000_000, "generations"),
+    },
+    Model {
+        endpoint: three_d::seed3d,
+        input: three_d::seed3d_input,
+        takes: Takes::Several {
+            place: three_d::place_by_name,
+            largest: Largest {
+                picture: Some(three_d::SEED3D_PICTURE),
+                sound: None,
+            },
+        },
+        bills_by_price: false,
+        listed: listed(12_000_000, "1000 tokens"),
+    },
+    Model {
+        endpoint: three_d::idol,
+        input: three_d::idol_input,
+        takes: OF_ONE_VIEW,
+        bills_by_price: true,
+        listed: listed(100_000_000, "generations"),
+    },
 ];
+
+/// Of a thing that is made in 3D from its front alone.
+const OF_ONE_VIEW: Takes = Takes::Several {
+    place: three_d::place_front,
+    largest: Largest::NONE,
+};
 
 /// Of somebody whose lips are to move, and what to.
 const VIDEO_AND_SOUND: Takes = Takes::Several {
@@ -2108,7 +2165,7 @@ impl Videos {
     }
 }
 
-fn not_offered(request: &JobRequest) -> ProviderError {
+pub(super) fn not_offered(request: &JobRequest) -> ProviderError {
     ProviderError::Unsupported {
         reason: format!("it does not offer {}", request.capability()),
     }

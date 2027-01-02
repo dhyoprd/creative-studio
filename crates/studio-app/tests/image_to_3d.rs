@@ -122,9 +122,11 @@ fn seed(film: &mut Film<'_>, node: NodeId) -> u64 {
     shot.graph.node(node).unwrap().seed
 }
 
-/// The reasons against each Endpoint ruled out for `node`, by its id.
+/// The reasons against each of the test Provider's Endpoints that is ruled out,
+/// by its id. Those of others have no key here.
 fn against(rejected: &[Rejection]) -> Vec<(&str, String)> {
-    let said = rejected.iter();
+    let ours = |r: &&Rejection| r.endpoint.0.starts_with("test/");
+    let said = rejected.iter().filter(ours);
     said.map(|r| (r.endpoint.0.as_str(), r.reason.to_string()))
         .collect()
 }

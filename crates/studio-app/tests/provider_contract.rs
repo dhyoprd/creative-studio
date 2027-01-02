@@ -156,7 +156,7 @@ async fn outputs_what_was_asked_for(subject: Subject) {
             }
         };
         assert!(output.starts_with(workspace.dir()), "{}", output.display());
-        let is_three_d = subject.request.three_d_kind().is_some();
+        let is_three_d = subject.request.three_d().is_some();
         assert!(
             // The writer writes pictures and sound.
             is_three_d || subject.hosts.is_some() || workspace.writer.created().contains(&output),
@@ -1067,6 +1067,156 @@ fn fal_by(id: &str, hosts: Loopback, request: impl Fn(&str, u64) -> JobRequest) 
         hosts: Some(hosts),
         kept: None,
     }
+}
+
+/// fal by its Endpoint `id`, which makes a `kind` of the front and `views` of a
+/// thing, and answers like the recording `made`. `input` is what it is told for a
+/// seed and the links to them, the front first.
+fn fal_in_3d(
+    id: &str,
+    (kind, made): (ThreeDKind, &str),
+    views: &[SideView],
+    input: impl Fn(u64, &[&str]) -> Json,
+) -> Subject {
+    const FRONTS: [&str; 13] = [
+        "at dusk",
+        "at dawn",
+        "nobody waits for",
+        "with a bad key",
+        "with a limited key",
+        "without credit",
+        "too many",
+        "that is gone",
+        "that is refused",
+        "that is no prompt",
+        "without a runner",
+        "of last week",
+        "that never was",
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    // Seed3D takes none that is smaller.
+    let pictures = Vec::from_iter((0..17).map(|at| {
+        let (name, side) = (format!("seen{at}"), 300 + at);
+        common::faces::still_of(dir.path(), &name, (side, side), &[])
+    }));
+    let config = |port| studio_ml::ProvidersConfig {
+        loopback_port: Some(port),
+        fal_links_file: Some(dir.path().join("links.json")),
+        ..studio_ml::ProvidersConfig::default()
+    };
+    let (links, there) = fal::have_uploaded(&config, &pictures);
+    // Each prompt of the recordings is another front here.
+    let front = |prompt: &str| {
+        let of = |front: &&str| prompt.ends_with(*front);
+        FRONTS.iter().position(of).unwrap_or(FRONTS.len())
+    };
+    let sides = &pictures[FRONTS.len() + 1..][..views.len()];
+    let side_links = &links[FRONTS.len() + 1..][..views.len()];
+    let mut recordings = fal::stills_in_3d(STILLS, id, made, |prompt, seed| {
+        let links = Vec::from_iter([&links[front(prompt)]].into_iter().chain(side_links));
+        input(seed, &Vec::from_iter(links.into_iter().map(String::as_str)))
+    });
+    recordings.push(there);
+    let hosts = Loopback::replay(recordings);
+    let config = config(hosts.port());
+    let subject = fal_by(id, hosts, |prompt, seed| JobRequest::ImageTo3D {
+        front: media(&pictures[front(prompt)]),
+        sides: (views.iter().zip(sides))
+            .map(|(view, side)| SideImage {
+                view: *view,
+                image: media(side),
+            })
+            .collect(),
+        kind,
+        pbr_materials: false,
+        seed,
+    });
+    // Nothing of theirs is blacked out.
+    let mut failing = subject.failing;
+    failing.remove(6);
+    // One that takes no seed makes no other of the same pictures here.
+    let takes_seed = subject.endpoint.takes_seed;
+    let others = subject.others.into_iter().skip(usize::from(!takes_seed));
+    Subject {
+        provider: fal::fal_from(&config, Some(KEY)),
+        fresh: fal::fal_from(&config, Some(KEY)),
+        others: others.collect(),
+        files: pictures,
+        kept: Some(dir),
+        failing,
+        ..subject
+    }
+}
+
+fn fal_making_a_splat() -> Subject {
+    let splat = (ThreeDKind::Splat, "fal/splat_made");
+    fal_in_3d(fal::SPLAT_ENDPOINT, splat, &[], |seed, links| {
+        json!({
+            "enable_splat_glb": true,
+            "num_gaussians": 262_144,
+            "seed": seed,
+            "image_url": links[0],
+        })
+    })
+}
+
+const A_MESH: (ThreeDKind, &str) = (ThreeDKind::Mesh, "fal/mesh_made");
+
+fn fal_making_a_mesh() -> Subject {
+    fal_in_3d(fal::MESH_ENDPOINT, A_MESH, &[], |seed, links| {
+        json!({
+            "resolution": 1024,
+            "texture_size": 2048,
+            "seed": seed,
+            "image_url": links[0],
+        })
+    })
+}
+
+fn fal_making_a_mesh_in_metres() -> Subject {
+    fal_in_3d(fal::SIZED_MESH_ENDPOINT, A_MESH, &[], |seed, links| {
+        json!({
+            "texture": true,
+            "pbr": true,
+            "texture_quality": "standard",
+            "geometry_quality": "standard",
+            "auto_size": true,
+            "orientation": "align_image",
+            "model_seed": seed,
+            "texture_seed": seed,
+            "image_url": links[0],
+        })
+    })
+}
+
+fn fal_making_a_mesh_of_listed_views() -> Subject {
+    let (id, views) = (fal::LISTED_VIEWS_ENDPOINT, &SideView::ALL);
+    fal_in_3d(id, A_MESH, views, |seed, links| {
+        json!({
+            "tier": "Gen-2.5-High",
+            "quality_mesh_option": "500K Triangle",
+            "material": "PBR",
+            "geometry_file_format": "glb",
+            "seed": seed,
+            "image_urls": links,
+        })
+    })
+}
+
+fn fal_making_a_mesh_of_named_views() -> Subject {
+    let (id, views) = (fal::NAMED_VIEWS_ENDPOINT, &SideView::ALL);
+    fal_in_3d(id, A_MESH, views, |_, links| {
+        json!({
+            "texture": true,
+            "geometry_quality": "medium",
+            "texture_resolution": "4k",
+            "output_format": "glb",
+            "image_url": links[0],
+            "left_image_url": links[1],
+            "back_image_url": links[2],
+            "right_image_url": links[3],
+        })
+    })
 }
 
 /// fal by its Endpoint `id`, on `hosts`. `request` makes a request of a
@@ -2405,6 +2555,22 @@ contract_suite!(
     the_test_provider_making_a_splat,
     making_three_d(SPLAT_ENDPOINT, ThreeDKind::Splat, &[])
 );
+contract_suite!(fal_making_a_splat_of_a_front, fal_making_a_splat());
+input_suite!(fal_given_the_front_of_a_splat, fal_making_a_splat());
+contract_suite!(fal_making_a_mesh_of_a_front, fal_making_a_mesh());
+contract_suite!(
+    fal_making_a_mesh_as_large_as_it_is,
+    fal_making_a_mesh_in_metres()
+);
+contract_suite!(
+    fal_making_a_mesh_of_a_list,
+    fal_making_a_mesh_of_listed_views()
+);
+contract_suite!(
+    fal_making_a_mesh_of_every_field,
+    fal_making_a_mesh_of_named_views()
+);
+input_suite!(fal_given_every_view, fal_making_a_mesh_of_named_views());
 contract_suite!(the_test_provider_speaking_by_id, speaking_by_id());
 contract_suite!(the_test_provider_speaking_by_sounds, speaking_by_sounds());
 input_suite!(

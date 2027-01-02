@@ -68,7 +68,8 @@ it is, and the still has been paid for.
 put together from the documentation: they are more Jobs of the same kinds, and
 refusals nobody should have to provoke. So are ElevenLabs' recordings of
 speech, of ready-made voices, of cloning, of forced alignment and of music, and
-fal's of speech, music and foley. The videos in recordings of that kind
+fal's of speech, music, foley and 3D media. The box and the splat of four
+Gaussians in those are made up. The videos in recordings of that kind
 are stand-ins of one colour and 160 by 90 pixels, whatever size the request asks
 for. The depth maps there are of a made-up slope, with as many Frames as their
 videos.

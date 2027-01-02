@@ -1,7 +1,7 @@
 //! fal, a cloud Provider (ADR-0004). [`queue`] speaks its queue API,
 //! [`models`] has what it offers, and [`storage`] gets the user's media
-//! there. What is special to depth maps is in [`depth`], and to Control Maps
-//! for a video in [`steady`].
+//! there. What is special to depth maps is in [`depth`], to Control Maps for a
+//! video in [`steady`], and to 3D media in [`three_d`].
 //!
 //! What a Job has made is fal's to keep, so this holds nothing about any Job:
 //! every poll and cancel goes by the handle alone, in this engine or the next.
@@ -18,6 +18,7 @@ mod sound;
 mod steady;
 mod storage;
 mod terms;
+mod three_d;
 
 use std::path::{Path, PathBuf};
 use std::pin::pin;
@@ -41,7 +42,7 @@ use crate::key_check::{KeyQuestion, read_key};
 use client::Client;
 use depth::{NoMap, Source};
 use links::{Links, MediaId};
-use models::Takes;
+use models::{Model, Takes};
 use queue::{Ended, Outcome, Queue, Queued, Standing};
 use steady::Steady;
 use storage::{Storage, Upload};
@@ -147,8 +148,10 @@ impl Fal {
             endpoint: id.clone(),
         })?;
         let limits = (model.endpoint)().limits;
+        let in_3d = request.three_d();
         limits
             .take_driving_audio(request.driving_audio().is_some())
+            .and_then(|()| in_3d.map_or(Ok(()), |wish| limits.three_d.take(&wish)))
             .map_err(|unmet| ProviderError::Unsupported {
                 reason: format!("{id}: {unmet}"),
             })?;
@@ -278,7 +281,9 @@ impl Fal {
         key: &ProviderKey,
         workspace: &JobWorkspace,
     ) -> Result<JobStatus, ProviderError> {
-        let (url, output) = match output(made) {
+        let model = models::model(&queued.model);
+        let outputs = model.map_or(&OUTPUTS[..], Model::outputs);
+        let (url, output) = match output(made, outputs) {
             Ok(found) => found,
             Err(failure) => return Ok(JobStatus::Failed(failure)),
         };
@@ -425,7 +430,8 @@ struct Output {
     is_picture: bool,
 }
 
-/// fal's Models answer in one of these forms.
+/// fal's Models answer in one of these forms. Those that make 3D media have
+/// [others](three_d::outputs).
 ///
 /// A PNG of 8.3 megapixels, the most any of its Models here makes, has at most
 /// 67 million bytes of pixels, at 16 bits a channel. Somebody
@@ -468,9 +474,12 @@ const OUTPUTS: [Output; 5] = [
 
 const LARGEST_SOUND: u64 = 256 << 20;
 
-/// The URL of what a Model made, from its answer in `body`, or why there is
-/// none to use.
-fn output(body: &[u8]) -> Result<(String, &'static Output), JobFailure> {
+/// The URL of what a Model made, which is at one of `outputs` in its answer in
+/// `body`, or why there is none to use. The first that is there counts.
+fn output(
+    body: &[u8],
+    outputs: &'static [Output],
+) -> Result<(String, &'static Output), JobFailure> {
     let answer: Value = serde_json::from_slice(body).unwrap_or_default();
     // "Images flagged as unsafe are returned as black images."
     if answer["has_nsfw_concepts"][0] == true {
@@ -479,7 +488,7 @@ fn output(body: &[u8]) -> Result<(String, &'static Output), JobFailure> {
             "fal's safety checker blacked the picture out",
         ));
     }
-    let found = OUTPUTS.iter().find_map(|output| {
+    let found = outputs.iter().find_map(|output| {
         let url = answer.pointer(output.at)?.as_str()?;
         Some((url.to_owned(), output))
     });
@@ -544,7 +553,7 @@ mod tests {
                 r#"{{ "images": [{{ "url": "https://v3b.fal.media/files/a.png" }}],
                       "has_nsfw_concepts": {flagged} }}"#
             );
-            let found = output(body.as_bytes()).map(|(url, _)| url);
+            let found = output(body.as_bytes(), &OUTPUTS).map(|(url, _)| url);
             found.map_err(|failure| failure.kind)
         };
         let url = "https://v3b.fal.media/files/a.png".to_owned();
@@ -553,7 +562,7 @@ mod tests {
         assert_eq!(made("[]"), Ok(url));
         assert_eq!(made("[true]"), Err(Some(FailureKind::RefusedContent)));
         for body in ["", "{}", r#"{ "images": [] }"#, r#"{ "video": null }"#] {
-            assert!(output(body.as_bytes()).is_err(), "{body}");
+            assert!(output(body.as_bytes(), &OUTPUTS).is_err(), "{body}");
         }
     }
 
@@ -561,7 +570,7 @@ mod tests {
     fn a_video_is_found_and_may_be_larger_than_a_picture() {
         let body = br#"{ "video": { "url": "https://v3b.fal.media/files/a.mp4" } }"#;
 
-        let (url, found) = output(body).unwrap();
+        let (url, found) = output(body, &OUTPUTS).unwrap();
 
         assert_eq!(url, "https://v3b.fal.media/files/a.mp4");
         assert!(!found.is_picture);
@@ -576,8 +585,49 @@ mod tests {
             json!({ "audio": url }),
             json!({ "audio": [{ "url": url, "content_type": "audio/wav" }] }),
         ] {
-            let found = output(body.to_string().as_bytes()).map(|(url, _)| url);
+            let found = output(body.to_string().as_bytes(), &OUTPUTS).map(|(url, _)| url);
             assert_eq!(found.as_deref(), Ok(url), "{body}");
         }
+    }
+
+    /// What a Model makes beside what was asked for is never taken for it.
+    #[test]
+    fn of_several_files_the_one_of_the_kind_asked_for_is_taken() {
+        let at = |name: &str| json!({ "url": format!("https://v3b.fal.media/files/{name}") });
+        let found = |id: &str, answer: Value| {
+            let outputs = models::model(id).unwrap().outputs();
+            let (url, _) = output(answer.to_string().as_bytes(), outputs).ok()?;
+            Some(url.rsplit('/').next().unwrap().to_owned())
+        };
+        let (idol, tripo) = ("speridlabs/idol", "tripo3d/h3.5/image-to-3d");
+
+        let mut splat = json!({
+            "model_mesh": at("splat.ply"),
+            "model_glb": at("points.glb"),
+            "model_splat_glb": at("splat.glb"),
+            "preprocessed_image": at("cut_out.png"),
+        });
+        assert_eq!(found(idol, splat.clone()).as_deref(), Some("splat.glb"));
+        splat["model_splat_glb"] = Value::Null;
+        assert_eq!(found(idol, splat).as_deref(), Some("splat.ply"));
+        assert_eq!(found(idol, json!({ "model_glb": at("points.glb") })), None);
+
+        let mesh = json!({
+            "model_mesh": at("chair.fbx"),
+            "model_urls": { "glb": at("chair.glb"), "fbx": at("chair.fbx"), "base_model": null },
+            "rendered_image": at("chair.webp"),
+        });
+        assert_eq!(found(tripo, mesh).as_deref(), Some("chair.glb"));
+        let mesh = json!({ "model_mesh": at("chair.glb"), "model_urls": {} });
+        assert_eq!(found(tripo, mesh).as_deref(), Some("chair.glb"));
+        let rodin = json!({
+            "model_mesh": at("chair.glb"),
+            "model_meshes": [at("shaded.glb")],
+            "textures": [at("colour.png")],
+        });
+        let rodin = found("fal-ai/hyper3d/rodin/v2.5", rodin);
+        assert_eq!(rodin.as_deref(), Some("chair.glb"));
+        let trellis = found("fal-ai/trellis-2", json!({ "model_glb": at("chair.glb") }));
+        assert_eq!(trellis.as_deref(), Some("chair.glb"));
     }
 }
