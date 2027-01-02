@@ -125,9 +125,18 @@ pub(super) fn sws_matrix(matrix: YuvMatrix) -> c_int {
     }
 }
 
+/// The luma of an RGB pixel by BT.709, in 256ths. Of a grey one it is that grey.
+fn brightness(&[red, green, blue]: &[u8; 3]) -> u8 {
+    let weighed = 54 * u32::from(red) + 183 * u32::from(green) + 19 * u32::from(blue);
+    ((weighed + 128) >> 8) as u8
+}
+
 struct Scaler {
     source: Source,
     format: PixelFormat,
+    /// Whether what swscale gives is RGB, of which the brightness is asked for.
+    /// Its own grey is a step or two off, and not by the same on every machine.
+    is_weighed: bool,
     ctx: *mut sys::SwsContext,
     /// swscale's aligned output, packed into a `Vec` after each run.
     out: *mut sys::AVFrame,
@@ -142,7 +151,11 @@ impl Scaler {
         let (width, height) = fit(source.width as u32, source.height as u32, request.max_size);
         // No larger than the source's, which fit.
         let (width, height) = (width as c_int, height as c_int);
+        let is_grey = source.format == sys::AVPixelFormat::AV_PIX_FMT_GRAY8 && source.full_range;
+        let is_weighed = request.format == PixelFormat::Gray8 && !is_grey;
         let target = match request.format {
+            PixelFormat::Gray8 if is_weighed => sys::AVPixelFormat::AV_PIX_FMT_RGB24,
+            PixelFormat::Gray8 => sys::AVPixelFormat::AV_PIX_FMT_GRAY8,
             PixelFormat::Rgba8 => sys::AVPixelFormat::AV_PIX_FMT_RGBA,
             PixelFormat::Rgb8 => sys::AVPixelFormat::AV_PIX_FMT_RGB24,
             PixelFormat::Nv12 => sys::AVPixelFormat::AV_PIX_FMT_NV12,
@@ -157,7 +170,13 @@ impl Scaler {
                 });
             }
         };
-        let flags = sys::SwsFlags::SWS_BILINEAR as c_int | sys::SwsFlags::SWS_ACCURATE_RND as c_int;
+        let flags = sys::SwsFlags::SWS_BILINEAR as c_int
+            | sys::SwsFlags::SWS_ACCURATE_RND as c_int
+            | if is_weighed {
+                sys::SwsFlags::SWS_FULL_CHR_H_INT as c_int
+            } else {
+                0
+            };
         // SAFETY: plain values; no filters or parameters.
         let ctx = unsafe {
             sys::sws_getContext(
@@ -184,12 +203,13 @@ impl Scaler {
         let scaler = Scaler {
             source,
             format: request.format,
+            is_weighed,
             ctx,
             out,
         };
         // SAFETY: `ctx` is a fresh context and the tables are static. The
         // source keeps its own matrix: NV12 output stays in it, limited
-        // range, and RGB output is always full range.
+        // range, and RGB and grey output is always full range.
         unsafe {
             let table = sys::sws_getCoefficients(sws_matrix(source.matrix));
             sys::sws_setColorspaceDetails(
@@ -197,7 +217,7 @@ impl Scaler {
                 table,
                 c_int::from(source.full_range),
                 table,
-                0,
+                c_int::from(target == sys::AVPixelFormat::AV_PIX_FMT_GRAY8),
                 0,
                 1 << 16,
                 1 << 16,
@@ -259,6 +279,11 @@ impl Scaler {
         match format {
             PixelFormat::Rgba8 => pack(0, width * 4, height),
             PixelFormat::Rgb8 => pack(0, width * 3, height),
+            PixelFormat::Gray8 if self.is_weighed => {
+                pack(0, width * 3, height);
+                data = data.as_chunks().0.iter().map(brightness).collect();
+            }
+            PixelFormat::Gray8 => pack(0, width, height),
             PixelFormat::P010 | PixelFormat::RgbaF32 => {
                 unreachable!("a Scaler is never made for these")
             }
@@ -269,7 +294,9 @@ impl Scaler {
         }
         let range = match format {
             PixelFormat::Nv12 | PixelFormat::P010 => ColorRange::Limited,
-            PixelFormat::Rgba8 | PixelFormat::Rgb8 | PixelFormat::RgbaF32 => ColorRange::Full,
+            PixelFormat::Rgba8 | PixelFormat::Rgb8 | PixelFormat::RgbaF32 | PixelFormat::Gray8 => {
+                ColorRange::Full
+            }
         };
         Ok(Picture {
             width: width as u32,

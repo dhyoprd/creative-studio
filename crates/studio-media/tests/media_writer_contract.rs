@@ -25,12 +25,22 @@ fn color(format: PixelFormat) -> ColorMeta {
             matrix: YuvMatrix::Bt709,
             range: ColorRange::Limited,
         },
-        PixelFormat::Rgba8 | PixelFormat::Rgb8 | PixelFormat::RgbaF32 => ColorMeta {
-            matrix: YuvMatrix::Bt709,
-            range: ColorRange::Full,
-        },
+        PixelFormat::Rgba8 | PixelFormat::Rgb8 | PixelFormat::RgbaF32 | PixelFormat::Gray8 => {
+            ColorMeta {
+                matrix: YuvMatrix::Bt709,
+                range: ColorRange::Full,
+            }
+        }
     }
 }
+
+/// The layouts that lossless video keeps exactly.
+const KEPT: [PixelFormat; 4] = [
+    PixelFormat::Nv12,
+    PixelFormat::Rgb8,
+    PixelFormat::Rgba8,
+    PixelFormat::Gray8,
+];
 
 fn encoding(codec: VideoCodec, format: PixelFormat) -> VideoEncoding {
     VideoEncoding {
@@ -69,7 +79,10 @@ fn sized(format: PixelFormat, index: u64, (width, height): (u32, u32)) -> Frame 
             let byte = (state >> 32) as u8;
             match format {
                 PixelFormat::Nv12 | PixelFormat::P010 => 16 + byte % 220,
-                PixelFormat::Rgba8 | PixelFormat::Rgb8 | PixelFormat::RgbaF32 => byte,
+                PixelFormat::Rgba8
+                | PixelFormat::Rgb8
+                | PixelFormat::RgbaF32
+                | PixelFormat::Gray8 => byte,
             }
         })
         .collect();
@@ -133,7 +146,7 @@ fn video_spec(spec: &MediaSpec) -> &studio_core::VideoSpec {
 
 #[test]
 fn ffv1_round_trips_frames_bit_for_bit_in_every_layout() {
-    for format in [PixelFormat::Nv12, PixelFormat::Rgb8, PixelFormat::Rgba8] {
+    for format in KEPT {
         let (_dir, file) = temp("lossless.mkv");
         let written: Vec<Frame> = (0..FRAMES).map(|i| frame(format, i)).collect();
 
@@ -341,8 +354,8 @@ fn frames_of_ten_bits_or_in_linear_light_are_not_encoded() {
 }
 
 #[test]
-fn a_still_round_trips_bit_for_bit_in_every_rgb_layout() {
-    for format in [PixelFormat::Rgb8, PixelFormat::Rgba8] {
+fn a_still_round_trips_bit_for_bit_in_every_layout_it_takes() {
+    for format in [PixelFormat::Rgb8, PixelFormat::Rgba8, PixelFormat::Gray8] {
         let (_dir, file) = temp("still.png");
         let written = frame(format, 0);
 
@@ -645,7 +658,7 @@ fn ffv1_round_trips_pictures_of_any_size() {
     let small = (1..=9).flat_map(|width| (1..=9).map(move |height| (width, height)));
     let around = (345..=361).map(|width| (width, 291));
     for size in small.chain(around).chain(named) {
-        for format in [PixelFormat::Nv12, PixelFormat::Rgb8, PixelFormat::Rgba8] {
+        for format in KEPT {
             round_trips(format, size);
         }
     }
@@ -655,7 +668,7 @@ fn ffv1_round_trips_pictures_of_any_size() {
 #[test]
 fn a_tall_picture_too_narrow_for_ffv1_is_unsupported() {
     let (_dir, file) = temp("narrow.mkv");
-    for format in [PixelFormat::Nv12, PixelFormat::Rgb8, PixelFormat::Rgba8] {
+    for format in KEPT {
         let encoding = VideoEncoding {
             width: 1,
             height: 1000,
@@ -849,6 +862,162 @@ fn sound_nobody_can_play_is_refused() {
     );
 }
 
+/// Every step of grey there is, written from and read as one channel.
+fn ramp(format: PixelFormat) -> Frame {
+    let steps = 0..=u8::MAX;
+    Frame {
+        width: 256,
+        height: 1,
+        data: match format {
+            PixelFormat::Gray8 => steps.collect(),
+            PixelFormat::Rgb8 => steps.flat_map(|step| [step; 3]).collect(),
+            // How transparent a pixel is doesn't count.
+            PixelFormat::Rgba8 => steps
+                .flat_map(|step| [step, step, step, 255 - step])
+                .collect(),
+            other => panic!("no ramp in {other:?}"),
+        },
+        ..frame(format, 0)
+    }
+}
+
+#[test]
+fn grey_reads_as_one_channel_step_for_step() {
+    for format in [PixelFormat::Gray8, PixelFormat::Rgb8, PixelFormat::Rgba8] {
+        let written = ramp(format);
+        let (dir, video) = temp("ramp.mkv");
+        let still = dir.path().join("ramp.png");
+        let encoding = VideoEncoding {
+            width: written.width,
+            height: written.height,
+            ..encoding(VideoCodec::Ffv1, format)
+        };
+        write(&video, &encoding, [written.clone()]);
+        Writer::new().write_still(&still, &written).unwrap();
+
+        for file in [video, still] {
+            let (_, read) = read_all(&file, PixelFormat::Gray8);
+            assert!(read[0].data == ramp(PixelFormat::Gray8).data, "{format:?}");
+            assert_eq!(read[0].color.range, ColorRange::Full);
+        }
+    }
+}
+
+/// What others make of one channel.
+#[test]
+fn one_channel_reads_as_grey_in_the_other_layouts() {
+    let (_dir, file) = temp("ramp.mkv");
+    let written = ramp(PixelFormat::Gray8);
+    let encoding = VideoEncoding {
+        width: written.width,
+        height: written.height,
+        ..encoding(VideoCodec::Ffv1, PixelFormat::Gray8)
+    };
+    write(&file, &encoding, [written]);
+
+    let rgb = read_all(&file, PixelFormat::Rgb8).1.remove(0);
+    assert!(rgb.data == ramp(PixelFormat::Rgb8).data);
+    let nv12 = read_all(&file, PixelFormat::Nv12).1.remove(0);
+    let (luma, chroma) = nv12.data.split_at(256);
+    assert_eq!(
+        (luma[0], luma[255]),
+        (16, 235),
+        "video's own black and white"
+    );
+    assert!(chroma.iter().all(|&sample| sample == 128));
+}
+
+/// A white that video calls 235 is as white as any other, and a black is black.
+#[test]
+fn the_levels_of_video_read_as_the_full_range() {
+    let (_dir, file) = temp("levels.mkv");
+    let mut levels = frame(PixelFormat::Nv12, 0);
+    levels.data.fill(128);
+    let size = (WIDTH * HEIGHT) as usize;
+    levels.data[..size / 2].fill(16);
+    levels.data[size / 2..size].fill(235);
+    write(
+        &file,
+        &encoding(VideoCodec::Ffv1, PixelFormat::Nv12),
+        [levels],
+    );
+
+    let read = read_all(&file, PixelFormat::Gray8).1.remove(0);
+
+    let (black, white) = read.data.split_at(size / 2);
+    assert!(black.iter().all(|&light| light == 0));
+    assert!(white.iter().all(|&light| light == 255));
+}
+
+/// Each sample as it was, whatever the rate and the times of the Frames.
+#[test]
+fn sound_beside_lossless_video_is_read_back_bit_for_bit() {
+    let awkward = [0.0, -0.0, 1.0, 1.5, -40.0, 1e-30, 0.1];
+    let at = |millis: i64| Rational::new(millis, 1000).unwrap();
+    for (rate, layout) in [
+        (48_000, SoundLayout::Stereo),
+        (44_100, SoundLayout::Stereo),
+        (16_000, SoundLayout::Mono),
+    ] {
+        let format = sound_format(rate, layout);
+        let channels = layout.channels();
+        // Two seconds and a bit, and no whole number of blocks.
+        let count = 2 * rate as usize + 1234;
+        let samples: Vec<f32> = awkward.into_iter().cycle().take(count * channels).collect();
+        let encoding = encoding(VideoCodec::Ffv1, PixelFormat::Gray8);
+        let (dir, constant) = temp("constant.mkv");
+        let timed = dir.path().join("timed.mkv");
+        let writer = Writer::new();
+        let mut sink = writer
+            .create_with_sound(&constant, &encoding, format)
+            .unwrap();
+        for index in 0..48 {
+            sink.write_frame(&frame(encoding.format, index)).unwrap();
+        }
+        sink.write_sound(&samples).unwrap();
+        sink.finish().unwrap();
+        let mut sink = writer
+            .create_timed_with_sound(&timed, &encoding, at(2000), format)
+            .unwrap();
+        for (index, millis) in [0, 41, 900, 1999].into_iter().enumerate() {
+            let piece = index * samples.len() / 4 / channels * channels;
+            let next = (index + 1) * samples.len() / 4 / channels * channels;
+            sink.write_sound(&samples[piece..next]).unwrap();
+            sink.write_frame(&frame_at(encoding.format, index, at(millis)))
+                .unwrap();
+        }
+        sink.finish().unwrap();
+
+        for (file, frames) in [(constant, 48), (timed, 4)] {
+            let reader = Reader::new(Decoding::Software);
+            let MediaSpec::Video(video) = reader.probe(&file).unwrap() else {
+                panic!("expected a video");
+            };
+            assert_eq!((video.frames, video.duration), (frames, at(2000)));
+            let Some(VideoSound::Heard(sound)) = video.sound else {
+                panic!("expected sound, got {:?}", video.sound);
+            };
+            assert_eq!(
+                (sound.sample_rate, sound.codec.as_str()),
+                (rate, "pcm_f32le")
+            );
+            assert_eq!(sound.channels as usize, channels);
+            assert_eq!(sound.duration, Rational::new(count as i64, rate).unwrap());
+            let bits = |samples: &[f32]| samples.iter().map(|s| s.to_bits()).collect::<Vec<_>>();
+            let mut read = vec![0.0; samples.len() + channels];
+            let mut stream = reader.open_sound(&file, format).unwrap();
+            assert_eq!(stream.read(&mut read).unwrap(), count);
+            assert!(bits(&read[..samples.len()]) == bits(&samples), "{format:?}");
+            // And from anywhere in it.
+            let from = count / 2 + 77;
+            stream.seek(from as u64).unwrap();
+            assert_eq!(stream.read(&mut read).unwrap(), count - from);
+            let rest = (count - from) * channels;
+            assert!(bits(&read[..rest]) == bits(&samples[from * channels..]));
+        }
+    }
+}
+
 /// What the sink refuses of a video's sound, and what the writer does.
 #[test]
 fn sound_beside_a_picture_goes_into_webm_at_48_khz() {
@@ -863,11 +1032,6 @@ fn sound_beside_a_picture_goes_into_webm_at_48_khz() {
         let sound = format(sample_rate, SoundLayout::Mono);
         writer.create_with_sound(&file, encoding, sound).err()
     };
-    let lossless = encoding(VideoCodec::Ffv1, PixelFormat::Nv12);
-    assert!(matches!(
-        refused(&lossless, 48_000),
-        Some(MediaError::Unsupported { .. })
-    ));
     assert!(matches!(
         refused(&vp9, 44_100),
         Some(MediaError::InvalidRequest { .. })

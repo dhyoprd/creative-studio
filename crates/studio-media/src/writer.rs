@@ -1,6 +1,7 @@
 //! `studio-media`'s [`MediaWriter`]: video through libav, FFV1 in Matroska
 //! for lossless intermediates and AV1 or VP9 in WebM for Export (ADR-0013,
-//! ADR-0015), with Opus where there is sound, lossless stills as PNG, and sound
+//! ADR-0015), with sound as 32-bit float and as Opus,
+//! lossless stills as PNG, and sound
 //! alone as 32-bit float WAV.
 
 use std::path::Path;
@@ -47,7 +48,7 @@ fn check(encoding: &VideoEncoding) -> Result<Rational, MediaError> {
     let unsupported = match encoding.format {
         PixelFormat::P010 => Some("10-bit frames cannot be encoded yet"),
         PixelFormat::RgbaF32 => Some("frames in linear light cannot be encoded"),
-        PixelFormat::Nv12 | PixelFormat::Rgb8 | PixelFormat::Rgba8 => None,
+        PixelFormat::Nv12 | PixelFormat::Rgb8 | PixelFormat::Rgba8 | PixelFormat::Gray8 => None,
     };
     if let Some(reason) = unsupported {
         return Err(MediaError::Unsupported {
@@ -65,13 +66,11 @@ fn check(encoding: &VideoEncoding) -> Result<Rational, MediaError> {
         })
 }
 
-/// Refuses sound that can't go into the file with `encoding`, or says how it is
-/// written.
+/// How sound is written in the file with `encoding`, unless it can't be.
 fn sound_codec(encoding: &VideoEncoding, sound: SoundFormat) -> Result<SoundCodec, MediaError> {
     if encoding.codec == VideoCodec::Ffv1 {
-        return Err(MediaError::Unsupported {
-            reason: "sound goes into WebM alone, not beside FFV1".to_owned(),
-        });
+        // As lossless as the picture.
+        return Ok(SoundCodec::PcmFloat);
     }
     if sound.sample_rate != SoundFormat::PROJECT.sample_rate {
         return Err(invalid(format!(
@@ -112,14 +111,17 @@ impl MediaWriter for Writer {
         encoding: &VideoEncoding,
         end: Rational,
     ) -> Result<Box<dyn MediaSink>, MediaError> {
-        check(encoding)?;
-        let tick = Rational::new(1, TICKS_PER_SECOND).expect("a non-zero denominator");
-        Ok(Box::new(TimedSink {
-            encoding: *encoding,
-            end,
-            last: None,
-            encoder: Encoder::create(file, encoding, tick, None)?,
-        }))
+        create_timed(file, encoding, end, None)
+    }
+
+    fn create_timed_with_sound(
+        &self,
+        file: &Path,
+        encoding: &VideoEncoding,
+        end: Rational,
+        sound: SoundFormat,
+    ) -> Result<Box<dyn MediaSink>, MediaError> {
+        create_timed(file, encoding, end, Some(sound))
     }
 
     fn write_still(&self, file: &Path, frame: &Frame) -> Result<(), MediaError> {
@@ -148,14 +150,39 @@ fn create(
     sound: Option<SoundFormat>,
 ) -> Result<Box<dyn MediaSink>, MediaError> {
     let frame_time = check(encoding)?;
-    let codec = |format| Ok((sound_codec(encoding, format)?, format));
-    let written_as = sound.map(codec).transpose()?;
+    let written_as = written_as(encoding, sound)?;
     Ok(Box::new(Sink {
         encoding: *encoding,
         frame_time,
         written: 0,
         encoder: Encoder::create(file, encoding, frame_time, written_as)?,
     }))
+}
+
+fn create_timed(
+    file: &Path,
+    encoding: &VideoEncoding,
+    end: Rational,
+    sound: Option<SoundFormat>,
+) -> Result<Box<dyn MediaSink>, MediaError> {
+    check(encoding)?;
+    let written_as = written_as(encoding, sound)?;
+    let tick = Rational::new(1, TICKS_PER_SECOND).expect("a non-zero denominator");
+    Ok(Box::new(TimedSink {
+        encoding: *encoding,
+        end,
+        last: None,
+        encoder: Encoder::create(file, encoding, tick, written_as)?,
+    }))
+}
+
+/// `sound`, if there is any, and how it is written beside `encoding`.
+fn written_as(
+    encoding: &VideoEncoding,
+    sound: Option<SoundFormat>,
+) -> Result<Option<(SoundCodec, SoundFormat)>, MediaError> {
+    let codec = |format| Ok((sound_codec(encoding, format)?, format));
+    sound.map(codec).transpose()
 }
 
 /// Refuses a frame that isn't one of `encoding`, whenever it starts.
@@ -267,6 +294,10 @@ impl MediaSink for TimedSink {
         last.tick = tick;
         last.data.copy_from_slice(&frame.data);
         Ok(())
+    }
+
+    fn write_sound(&mut self, samples: &[f32]) -> Result<(), MediaError> {
+        self.encoder.push_sound(samples)
     }
 
     fn finish(mut self: Box<Self>) -> Result<(), MediaError> {

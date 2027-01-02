@@ -50,7 +50,8 @@ use crate::ledger::{JobRecord, Unfinished};
 use crate::live_jobs::LiveJob;
 use crate::made_with::{Behind, MadeWith};
 use crate::map_frames::{
-    FrameIo, Unkept, failed, keep_outputs, make_still, make_video, map_frames,
+    FrameIo, Together, Unkept, failed, keep_outputs, make_still, make_video, map_frames,
+    map_together,
 };
 use crate::media::{Frame, FrameRequest, MediaReader, MediaWriter, ThreeDReader};
 use crate::model::{Format, ProjectId, Revision};
@@ -881,6 +882,17 @@ impl NodeEnv {
         supervisor: &dyn Supervisor,
     ) -> Result<MediaRef, ExecError> {
         map_frames(&self.frame_io(), supervisor, input, request, None, map)
+    }
+
+    /// Maps the Frames of `read` into media of its lead's kind, stopping once the
+    /// `supervisor` is cancelled.
+    pub(crate) fn map_together(
+        &self,
+        read: &Together<'_>,
+        map: impl FnMut(Frame, &[Option<&Frame>]) -> Result<Frame, ExecError>,
+        supervisor: &dyn Supervisor,
+    ) -> Result<MediaRef, ExecError> {
+        map_together(&self.frame_io(), supervisor, read, None, map)
     }
 
     /// Makes a video of `frames` Frames at `rate`, which `draw` draws, stopping once

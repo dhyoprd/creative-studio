@@ -96,10 +96,11 @@ pub(crate) fn write(file: &Path, frame: &Frame) -> Result<(), MediaError> {
     let color = match frame.format {
         PixelFormat::Rgb8 => ExtendedColorType::Rgb8,
         PixelFormat::Rgba8 => ExtendedColorType::Rgba8,
+        PixelFormat::Gray8 => ExtendedColorType::L8,
         PixelFormat::Nv12 | PixelFormat::P010 | PixelFormat::RgbaF32 => {
             return Err(MediaError::Unsupported {
                 reason: format!(
-                    "a still keeps 8-bit RGB samples, and a {:?} frame has none",
+                    "a still keeps 8-bit samples of RGB or grey, and a {:?} frame has none",
                     frame.format
                 ),
             });

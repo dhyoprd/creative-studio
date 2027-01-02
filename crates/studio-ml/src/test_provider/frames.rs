@@ -554,6 +554,7 @@ fn purpleness(frame: &Frame, x: usize, y: usize) -> i32 {
         PixelFormat::Rgb8 | PixelFormat::Rgba8 => {
             blue + red - 2 * i32::from(brightness(frame, x, y))
         }
+        PixelFormat::Gray8 => 0,
         PixelFormat::RgbaF32 => unreachable!("no Node asks for linear light"),
     }
 }
@@ -569,6 +570,7 @@ fn blue_and_red(frame: &Frame, x: usize, y: usize) -> (i32, i32) {
         PixelFormat::Nv12 => (chroma, chroma + 1),
         PixelFormat::Rgb8 => (3 * (y * w + x) + 2, 3 * (y * w + x)),
         PixelFormat::Rgba8 => (4 * (y * w + x) + 2, 4 * (y * w + x)),
+        PixelFormat::Gray8 => (y * w + x, y * w + x),
         PixelFormat::RgbaF32 => unreachable!("no Node asks for linear light"),
     };
     (i32::from(frame.data[blue]), i32::from(frame.data[red]))
@@ -596,6 +598,7 @@ fn brightness(frame: &Frame, x: usize, y: usize) -> u8 {
             let p = &frame.data[(y * w + x) * size..];
             ((54 * u32::from(p[0]) + 183 * u32::from(p[1]) + 19 * u32::from(p[2])) >> 8) as u8
         }
+        PixelFormat::Gray8 => frame.data[y * w + x],
         PixelFormat::RgbaF32 => unreachable!("no Node asks for linear light"),
     }
 }

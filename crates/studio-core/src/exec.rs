@@ -22,7 +22,7 @@ use crate::fitting::{LimitUnmet, Limits, seconds};
 use crate::graph::ParamValue;
 use crate::job_layer::JobOrder;
 use crate::jobs::{CharacterImages, FailureKind, JobId, JobPhase, JobRequest, VoiceSource};
-use crate::map_frames::Unkept;
+use crate::map_frames::{Together, Unkept};
 use crate::media::{
     Frame, FrameRequest, MediaKind, MediaReader, MediaSpec, SampleDepth, SampleStream, SoundFormat,
 };
@@ -438,6 +438,18 @@ impl ExecCtx<'_> {
         map: impl FnMut(Frame) -> Result<Frame, ExecError>,
     ) -> Result<MediaRef, ExecError> {
         self.env.map_frames(input, request, map, self.supervisor)
+    }
+
+    /// Lifts a per-frame operation over several media as [`ExecCtx::map_frames`] does
+    /// over one: `map` makes a Frame of each Frame of the lead and of what shows
+    /// beside it at the same time, in their order. That is `None` for a video which is
+    /// over by then.
+    pub fn map_together(
+        &self,
+        read: &Together<'_>,
+        map: impl FnMut(Frame, &[Option<&Frame>]) -> Result<Frame, ExecError>,
+    ) -> Result<MediaRef, ExecError> {
+        self.env.map_together(read, map, self.supervisor)
     }
 
     /// Makes a video of `frames` Frames at `rate` per second: `draw` draws each, by its
