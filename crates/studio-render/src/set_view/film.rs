@@ -199,6 +199,12 @@ fn load(
     Ok((meshes, FilmedSplats { placed, id_colors }))
 }
 
+/// Asked before each step that takes long on a software adapter, such as making
+/// pipelines.
+fn still_wanted(goes_on: impl Fn() -> bool) -> Result<(), FilmError> {
+    goes_on().then_some(()).ok_or(FilmError::Cancelled)
+}
+
 fn refused(piece: &SetPiece, why: &UploadError) -> FilmError {
     FilmError::SetPiece {
         name: piece.name.clone(),
@@ -232,6 +238,7 @@ impl SetFilm {
         goes_on: impl Fn() -> bool,
     ) -> Result<SetFilm, FilmError> {
         let gpu = Gpu::shared(None)?;
+        still_wanted(&goes_on)?;
         let splat_renderer = SplatRenderer::new(&gpu, SAMPLES, DEPTH);
         SetFilm::open_with(splat_renderer, set, size, passes, media, file, goes_on)
     }
@@ -248,6 +255,7 @@ impl SetFilm {
         let gpu = Gpu::shared(None)?;
         let (width, height) = (size.width(), size.height());
         check_size(&gpu, width, height)?;
+        still_wanted(&goes_on)?;
         let (meshes, splats) = load(&gpu, &splat_renderer, set, &file, &goes_on)?;
         let has_splats = !splats.id_colors.is_empty();
         let no_memory = |_| RenderError::Unsupported {
@@ -266,6 +274,7 @@ impl SetFilm {
             })
         };
         let map_targets = if passes.any_map() {
+            still_wanted(&goes_on)?;
             let targets = made(&gpu.device, || {
                 let nearness = (passes.depth || has_splats).then(|| {
                     let usage =
@@ -295,9 +304,7 @@ impl SetFilm {
             None
         };
         let guide_targets = if passes.guide {
-            if !goes_on() {
-                return Err(FilmError::Cancelled);
-            }
+            still_wanted(&goes_on)?;
             let (skies, sky) = match set.environment.as_ref().and_then(|e| e.media.as_ref()) {
                 Some(env_media) => {
                     let reader = media.ok_or_else(|| FilmError::Environment {
@@ -335,7 +342,9 @@ impl SetFilm {
             })
             .map_err(no_memory)?;
             let (depth, layer) = targets.1;
+            still_wanted(&goes_on)?;
             let lighting = Lighting::new(&gpu, SAMPLES, DEPTH);
+            still_wanted(&goes_on)?;
             let meshes = MeshRenderer::new(&gpu, &lighting, &splat_renderer, SAMPLES, DEPTH);
             Some(GuideTargets {
                 display: Display::new(&gpu.device),
