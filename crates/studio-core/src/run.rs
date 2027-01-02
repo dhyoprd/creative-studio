@@ -6,7 +6,7 @@
 //! its owner's Output Nodes yields a Take, which goes back through the writer
 //! as its own change.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
 use std::panic::AssertUnwindSafe;
@@ -405,28 +405,62 @@ pub(crate) fn node_cache(services: &Services, writer: &WriterClient) -> NodeCach
     )
 }
 
+/// The output ports a multi-pass Set render Node needs for `dag`: whichever
+/// downstream Nodes wire from it, or all of its outputs if it is an Output Node
+/// or nothing downstream reads it. `None` for every other Node type.
+fn needed_outputs(
+    dag: &ExecutionDag,
+    descriptor: &NodeTypeDescriptor,
+    node: &DagNode,
+) -> Option<BTreeSet<String>> {
+    if !descriptor.renders_set() {
+        return None;
+    }
+    let wired: BTreeSet<String> = dag
+        .nodes
+        .iter()
+        .flat_map(|n| &n.inputs)
+        .filter(|input| input.from.node == node.id)
+        .map(|input| input.from.port.clone())
+        .collect();
+    if node.output || wired.is_empty() {
+        Some(
+            descriptor
+                .outputs
+                .iter()
+                .map(|port| port.name.clone())
+                .collect(),
+        )
+    } else {
+        Some(wired)
+    }
+}
+
 /// What `cache` has for `node`, if a Run whose Nodes ask Routing for `asks`
-/// would take it.
-fn cached(
+/// would take it for `needed` ports.
+fn cached_for(
     node_types: &NodeRegistry,
     cache: &NodeCache,
     node: &DagNode,
     asks: &Asks,
+    needed: Option<&BTreeSet<String>>,
 ) -> Option<NodeOutputs> {
     let descriptor = node_types.get(&node.node_type)?;
     let outputs = cache.peek(&node.key, descriptor.cost)?;
-    serve(descriptor, node, asks, &outputs).then_some(outputs)
+    serve(descriptor, node, asks, &outputs, needed).then_some(outputs)
 }
 
 /// Whether a Run whose Nodes ask Routing for `asks` takes `outputs` out of the
-/// cache for `node`.
+/// cache for `node`, satisfying `needed` ports.
 fn serve(
     descriptor: &NodeTypeDescriptor,
     node: &DagNode,
     asks: &Asks,
     outputs: &NodeOutputs,
+    needed: Option<&BTreeSet<String>>,
 ) -> bool {
-    unfilled_port(descriptor, node, &outputs.values).is_none() && asks.take(&outputs.fallbacks)
+    unfilled_port(descriptor, node, &outputs.values, needed).is_none()
+        && asks.take(&outputs.fallbacks)
 }
 
 /// What a graph is compiled in: the registries, what Routing goes by, and what
@@ -439,20 +473,29 @@ pub(crate) struct Surroundings {
 }
 
 impl Surroundings {
-    /// What a Run would take out of the cache for `node`, if anything, with its
-    /// media in the project's blobs.
-    pub(crate) fn taken(&self, node: &DagNode, asks: &Asks) -> io::Result<Option<NodeOutputs>> {
+    /// What a Run would take out of the cache for `port` of `node`, if anything,
+    /// with its media in the project's blobs. For a multi-pass Set render Node,
+    /// only `port` needs to be present.
+    pub(crate) fn taken_port(
+        &self,
+        node: &DagNode,
+        port: &str,
+        asks: &Asks,
+    ) -> io::Result<Option<NodeOutputs>> {
         let Some(descriptor) = self.node_types.get(&node.node_type) else {
             return Ok(None);
         };
         let cached = self.cache.get(&node.key, descriptor.cost)?;
         let outputs = cached.map(|(_, outputs)| outputs);
-        Ok(outputs.filter(|outputs| serve(descriptor, node, asks, outputs)))
+        let needed = descriptor
+            .renders_set()
+            .then(|| BTreeSet::from([port.to_owned()]));
+        Ok(outputs.filter(|outputs| serve(descriptor, node, asks, outputs, needed.as_ref())))
     }
 
     /// What the cache has for `node`, if it has anything that a Run would take.
     pub(crate) fn made_before(&self, node: &DagNode, asks: &Asks) -> Option<Earlier> {
-        let outputs = cached(&self.node_types, &self.cache, node, asks)?;
+        let outputs = cached_for(&self.node_types, &self.cache, node, asks, None)?;
         let media = outputs.values.values().find_map(Value::as_media);
         Some(Earlier {
             media: media.map(|media| media.spec.clone()),
@@ -470,8 +513,14 @@ pub(crate) fn reuse(
     runner: Option<&Runner>,
 ) -> Reuse {
     let cache = node_cache(services, writer);
-    let is_cached = |node: &DagNode| cached(&services.node_types, &cache, node, asks).is_some();
-    Reuse::of(dag, |node| {
+    let is_cached = |node: &DagNode| {
+        let needed = services
+            .node_types
+            .get(&node.node_type)
+            .and_then(|descriptor| needed_outputs(dag, descriptor, node));
+        cached_for(&services.node_types, &cache, node, asks, needed.as_ref()).is_some()
+    };
+    let mut result = Reuse::of(dag, |node| {
         // In this order: a result is cached before it stops being in flight.
         if runner.is_some_and(|runner| runner.is_making(&node.key)) {
             Standing::InFlight
@@ -480,7 +529,31 @@ pub(crate) fn reuse(
         } else {
             Standing::Missing
         }
-    })
+    });
+    for node in &dag.nodes {
+        let Some(descriptor) = services.node_types.get(&node.node_type) else {
+            continue;
+        };
+        if !descriptor.renders_set() {
+            continue;
+        }
+        let Some(outputs) = cache.peek(&node.key, descriptor.cost) else {
+            continue;
+        };
+        if !asks.take(&outputs.fallbacks) {
+            continue;
+        }
+        let present: Vec<String> = descriptor
+            .outputs
+            .iter()
+            .filter(|port| outputs.values.contains_key(&port.name))
+            .map(|port| port.name.clone())
+            .collect();
+        if !present.is_empty() {
+            result.cached_outputs.insert(node.id, present);
+        }
+    }
+    result
 }
 
 /// What a Run's coordinator is told.
@@ -828,19 +901,34 @@ impl NodeEnv {
     pub(crate) fn file(&self, blob: &BlobHash) -> PathBuf {
         self.home.blobs.path(blob)
     }
+
+    /// The engine's media reader.
+    pub(crate) fn media_reader(&self) -> Arc<dyn MediaReader> {
+        self.reader.clone()
+    }
+}
+
+/// Which Node is being executed, in which Run, and which of its output ports
+/// are asked for (`None` means every required output port).
+#[derive(Clone, Copy)]
+struct NodeCall<'a> {
+    run: RunId,
+    node: &'a DagNode,
+    wanted: Option<&'a BTreeSet<String>>,
 }
 
 /// Runs one Node with its type's executor, and checks that the executor
-/// put a value of the right kind on each of the type's output ports.
+/// put a value of the right kind on each output port `call.wanted` asks for
+/// (or each required output port when `call.wanted` is `None`).
 fn execute(
     node_types: &NodeRegistry,
     env: &NodeEnv,
-    run: RunId,
-    node: &DagNode,
+    call: NodeCall<'_>,
     attempt: &Attempt,
     inputs: &Values,
     supervisor: &dyn Supervisor,
 ) -> Result<Values, ExecError> {
+    let NodeCall { run, node, wanted } = call;
     let (Some(descriptor), Some(executor)) = (
         node_types.get(&node.node_type),
         node_types.executor(&node.node_type),
@@ -857,12 +945,13 @@ fn execute(
         run,
         node,
         outputs: &descriptor.outputs,
+        wanted,
         attempt,
         env,
         supervisor,
     };
     let outputs = executor.execute(&ctx, inputs)?;
-    if let Some(port) = unfilled_port(descriptor, node, &outputs) {
+    if let Some(port) = unfilled_port(descriptor, node, &outputs, wanted) {
         return Err(ExecError::failed(format!(
             "the executor put no {} value on the output {:?}",
             port.ty, port.name
@@ -872,19 +961,24 @@ fn execute(
 }
 
 /// The first of the type's output ports that holds a value of the wrong kind in
-/// `outputs`, or that is empty and that `node` needs filled: every one that isn't
-/// optional, and that for Word Timings if it insists on them.
+/// `outputs`, or that is empty and that `node` needs filled: every one in
+/// `needed` when specified, or else every one that isn't optional and that for
+/// Word Timings if it insists on them.
 fn unfilled_port<'a>(
     descriptor: &'a NodeTypeDescriptor,
     node: &DagNode,
     outputs: &Values,
+    needed: Option<&BTreeSet<String>>,
 ) -> Option<&'a PortDecl> {
     let insists = |port: &PortDecl| port.ty == PortType::Words && insists_on_words(&node.params);
     descriptor
         .outputs
         .iter()
         .find(|port| !match outputs.get(&port.name) {
-            None if port.optional => !insists(port),
+            None => match needed {
+                Some(ports) => !ports.contains(&port.name),
+                None => port.optional && !insists(port),
+            },
             Some(Value::Text(_)) => port.ty == PortType::Text,
             Some(Value::PoseTrack(_)) => port.ty == PortType::PoseTrack,
             Some(Value::Camera(_)) => port.ty == PortType::Camera,
@@ -894,7 +988,7 @@ fn unfilled_port<'a>(
                 let is_three_d = media.spec.kind().is_three_d();
                 port.ty.is_media() && is_three_d == (port.ty == PortType::ThreeD)
             }
-            Some(Value::Faces(_) | Value::FaceEmbedding(_)) | None => false,
+            Some(Value::Faces(_) | Value::FaceEmbedding(_)) => false,
         })
 }
 
@@ -905,12 +999,12 @@ fn unfilled_port<'a>(
 fn execute_somewhere(
     node_types: &NodeRegistry,
     env: &NodeEnv,
-    run: RunId,
-    node: &DagNode,
+    call: NodeCall<'_>,
     mut live: Option<Arc<LiveJob>>,
     inputs: &NodeOutputs,
     supervisor: &dyn Supervisor,
 ) -> Result<NodeOutputs, NodeFailure> {
+    let node = call.node;
     let mut tries = Tries::new(node, env.standby.as_ref());
     let mut stand_in = None;
     // How the last Job that was submitted ended.
@@ -927,8 +1021,10 @@ fn execute_somewhere(
         let made = execute(
             node_types,
             env,
-            run,
-            going,
+            NodeCall {
+                node: going,
+                ..call
+            },
             &attempt,
             &inputs.values,
             supervisor,
@@ -967,17 +1063,30 @@ fn cached_or_execute(
     node_types: &NodeRegistry,
     cache: &NodeCache,
     env: &NodeEnv,
-    run: RunId,
-    node: &DagNode,
+    call: NodeCall<'_>,
     inputs: &NodeOutputs,
     supervisor: &dyn Supervisor,
 ) -> NodeResult {
+    let NodeCall {
+        node,
+        wanted: needed,
+        ..
+    } = call;
     // Before the cache: a Job leaves only once its result is there.
     let live = env.jobs.making(&node.key);
-    let run_it = || execute_somewhere(node_types, env, run, node, live, inputs, supervisor);
+    let run_it = |wanted: Option<&BTreeSet<String>>| {
+        execute_somewhere(
+            node_types,
+            env,
+            NodeCall { wanted, ..call },
+            live,
+            inputs,
+            supervisor,
+        )
+    };
     // An unregistered type has nothing to look up; executing it says so.
     let Some(descriptor) = node_types.get(&node.node_type) else {
-        return Ok((NodeOutcome::Executed, run_it()?));
+        return Ok((NodeOutcome::Executed, run_it(needed)?));
     };
     let measure = |outputs: &mut NodeOutputs| {
         let cancelled = || supervisor.is_cancelled();
@@ -988,31 +1097,55 @@ fn cached_or_execute(
             &cancelled,
         )
     };
+    let mut existing: Option<NodeOutputs> = None;
     if !supervisor.is_cancelled() {
         let cached = cache.get(&node.key, descriptor.cost).map_err(|error| {
             ExecError::failed(format!("cannot read the cached result: {error}"))
         })?;
         if let Some((tier, mut outputs)) = cached
-            && unfilled_port(descriptor, node, &outputs.values).is_none()
             && env.takes(&outputs.fallbacks)
         {
-            let outcome = match tier {
-                Tier::Memory => NodeOutcome::MemoryHit,
-                Tier::Disk => NodeOutcome::DiskHit,
-            };
-            // Made before M5, so nobody listened to it.
-            if measure(&mut outputs) {
-                cache.put(node.key, descriptor.cost, &outputs);
+            if unfilled_port(descriptor, node, &outputs.values, needed).is_none() {
+                let outcome = match tier {
+                    Tier::Memory => NodeOutcome::MemoryHit,
+                    Tier::Disk => NodeOutcome::DiskHit,
+                };
+                // Made before M5, so nobody listened to it.
+                if measure(&mut outputs) {
+                    cache.put(node.key, descriptor.cost, &outputs);
+                }
+                return Ok((outcome, outputs));
             }
-            return Ok((outcome, outputs));
+            if descriptor.renders_set() {
+                existing = Some(outputs);
+            }
         }
     }
-    let mut outputs = run_it()?;
+    let missing: Option<BTreeSet<String>> = match (needed, &existing) {
+        (Some(ports), Some(cached)) => Some(
+            ports
+                .iter()
+                .filter(|port| !cached.values.contains_key(*port))
+                .cloned()
+                .collect(),
+        ),
+        _ => needed.cloned(),
+    };
+    let mut outputs = run_it(missing.as_ref())?;
+    if let Some(mut prior) = existing {
+        prior.values.extend(outputs.values);
+        prior.fallbacks.extend(outputs.fallbacks);
+        outputs = prior;
+    }
     // An Asset source may give a video that was still to be measured when the
     // Run was compiled.
     measure(&mut outputs);
     if !supervisor.is_cancelled() {
-        cache.put(node.key, descriptor.cost, &outputs);
+        if descriptor.renders_set() {
+            outputs = cache.merge_memory(node.key, &outputs);
+        } else {
+            cache.put(node.key, descriptor.cost, &outputs);
+        }
     }
     Ok((NodeOutcome::Executed, outputs))
 }
@@ -1217,7 +1350,7 @@ impl Coordinator {
         let shared = matches!(schedule.states[i], NodeState::Running { shared: true, .. });
         if shared
             && let Ok((_, outputs)) = &result
-            && !self.env.takes(&outputs.fallbacks)
+            && (!self.env.takes(&outputs.fallbacks) || !self.has_needed(node, outputs))
         {
             return self.start_node(i, schedule);
         }
@@ -1336,6 +1469,14 @@ impl Coordinator {
             .map_err(|error| ExecError::failed(format!("cannot take the shared result: {error}")))
     }
 
+    fn has_needed(&self, node: &DagNode, outputs: &NodeOutputs) -> bool {
+        let Some(descriptor) = self.runner.services.node_types.get(&node.node_type) else {
+            return true;
+        };
+        let needed = needed_outputs(&self.dag, descriptor, node);
+        unfilled_port(descriptor, node, &outputs.values, needed.as_ref()).is_none()
+    }
+
     /// Hands Node `i` its inputs and queues it on its pool.
     fn start_node(&self, i: usize, schedule: &mut Schedule) {
         let node = self.dag.nodes[i].clone();
@@ -1349,11 +1490,32 @@ impl Coordinator {
                 inputs.fallbacks.extend(outputs.fallbacks.clone());
             }
         }
+        let needed = self
+            .runner
+            .services
+            .node_types
+            .get(&node.node_type)
+            .and_then(|descriptor| needed_outputs(&self.dag, descriptor, &node));
         let outbox = self.outbox.clone();
         let stopped = self.stopped.clone();
-        let is_cached = || {
-            let cached = self.cache.on_disk(&node.key);
-            cached.is_some_and(|fallbacks| self.env.takes(&fallbacks))
+        let is_cached = || match &needed {
+            Some(_) => self
+                .runner
+                .services
+                .node_types
+                .get(&node.node_type)
+                .and_then(|descriptor| {
+                    let outputs = self.cache.peek(&node.key, descriptor.cost)?;
+                    let ok = unfilled_port(descriptor, &node, &outputs.values, needed.as_ref())
+                        .is_none()
+                        && self.env.takes(&outputs.fallbacks);
+                    ok.then_some(())
+                })
+                .is_some(),
+            None => {
+                let cached = self.cache.on_disk(&node.key);
+                cached.is_some_and(|fallbacks| self.env.takes(&fallbacks))
+            }
         };
         let tell = move |update| {
             // A coordinator that stopped listening has left first.
@@ -1372,12 +1534,16 @@ impl Coordinator {
         let run = self.run;
         let work = move || {
             let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                let call = NodeCall {
+                    run,
+                    node: &node,
+                    wanted: needed.as_ref(),
+                };
                 cached_or_execute(
                     &runner.services.node_types,
                     &cache,
                     &env,
-                    run,
-                    &node,
+                    call,
                     &inputs,
                     &*execution,
                 )
@@ -1432,11 +1598,20 @@ impl Coordinator {
             let words = outputs.values.values().find_map(Value::as_words);
             let made_with = self.made_with(node.id, outputs, states);
             // Compile checked that an Output Node outputs media that a Take can
-            // hold. Whatever it makes in 3D besides stays in the cache.
+            // hold. Whatever it makes in 3D besides stays in the cache. Emit in
+            // port declaration order so a multi-pass Node's primary picture
+            // (such as Render Set's `guide`) is first for playback and Timeline.
+            let ordered: Vec<&Value> = match self.runner.services.node_types.get(&node.node_type) {
+                Some(descriptor) => descriptor
+                    .outputs
+                    .iter()
+                    .filter_map(|port| outputs.values.get(&port.name))
+                    .collect(),
+                None => outputs.values.values().collect(),
+            };
             media.extend(
-                outputs
-                    .values
-                    .values()
+                ordered
+                    .into_iter()
                     .filter_map(Value::as_media)
                     .filter(|m| !m.spec.kind().is_three_d())
                     .map(|m| TakeMedia {
@@ -1529,8 +1704,11 @@ impl NodeHarness {
         execute(
             &self.node_types,
             &self.env,
-            run,
-            node,
+            NodeCall {
+                run,
+                node,
+                wanted: None,
+            },
             &attempt,
             inputs,
             cancel,

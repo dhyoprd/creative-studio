@@ -150,6 +150,24 @@ impl NodeCache {
         false
     }
 
+    /// Keeps `outputs` in memory under `key`, atomically merging into any
+    /// existing cached entry so concurrent partial-pass Runs never drop one
+    /// another's rendered passes. Returns the merged outputs.
+    pub(crate) fn merge_memory(&self, key: CacheKey, outputs: &NodeOutputs) -> NodeOutputs {
+        let mut entries = self.memory.entries();
+        match entries.get_mut(&key) {
+            Some(existing) => {
+                existing.values.extend(outputs.values.clone());
+                existing.fallbacks.extend(outputs.fallbacks.clone());
+                existing.clone()
+            }
+            None => {
+                entries.insert(key, outputs.clone());
+                outputs.clone()
+            }
+        }
+    }
+
     /// The fallbacks behind what the disk cache has under `key`, if it has
     /// anything.
     pub(crate) fn on_disk(&self, key: &CacheKey) -> Option<Fallbacks> {

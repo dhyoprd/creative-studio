@@ -10741,6 +10741,47 @@
           "type": "object"
         },
         {
+          "description": "One cached media output of a Node (such as a rendered pass in the\nInspector), played without creating a Take or an Asset.",
+          "oneOf": [
+            {
+              "properties": {
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "shot"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "cue": {
+                  "$ref": "#/$defs/CueId"
+                }
+              },
+              "required": [
+                "cue"
+              ],
+              "type": "object"
+            }
+          ],
+          "properties": {
+            "output": {
+              "$ref": "#/$defs/PortRef"
+            },
+            "type": {
+              "const": "node_output",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "output"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The Timeline as it stands, Track upon Track.",
           "properties": {
             "type": {
@@ -18132,6 +18173,19 @@
             "$ref": "#/$defs/NodeId"
           },
           "type": "array"
+        },
+        "cached_outputs": {
+          "additionalProperties": false,
+          "description": "For multi-pass Nodes that render only the outputs a Run needs, the names\nof the output ports already cached for this Node's current key, in port\ndeclaration order.",
+          "patternProperties": {
+            "^\\d+$": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
         },
         "in_flight": {
           "description": "The Nodes whose result is being made by a Run in progress, which\nanother Run joins, in the DAG's order.",

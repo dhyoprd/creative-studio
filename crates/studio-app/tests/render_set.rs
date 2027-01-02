@@ -13,12 +13,14 @@ use common::harbour::{Harbour, metres, placed, placing};
 use common::jobs::decode;
 use common::secrecy::{KEY, set};
 use common::studio::{InProcess, Studio};
-use studio_core::api::{Command, Event, Reply, Request, RunOutcome};
+use common::ui::UiHarness;
+use egui_kittest::kittest::Queryable as _;
+use studio_core::api::{Command, Event, NodeOutcome, Reply, Request, RunOutcome};
 use studio_core::{
-    Camera, CameraKey, CompileError, ControlKind, DepthRange, Environment, EnvironmentKind, Error,
-    Format, MediaReader, MediaSpec, Millionths, NodeId, ParamValue, PixelFormat, PortRef, Rational,
-    Resolution, ResolutionChoice, RunAcceptance, RunNeed, SetHolder, SetPieceChange, SimpleShape,
-    Transform,
+    Camera, CameraKey, ClipSource, Color, CompileError, ControlKind, DepthRange, Environment,
+    EnvironmentKind, Error, Format, MediaReader, MediaSpec, Millionths, NodeId, ParamValue,
+    PixelFormat, PortRef, Rational, Resolution, ResolutionChoice, Reuse, RunAcceptance, RunNeed,
+    SetHolder, SetPieceChange, SimpleShape, TrackKind, Transform,
 };
 use studio_media::{Decoding, Reader};
 use studio_ml::loopback::{Fault, Loopback};
@@ -639,4 +641,529 @@ fn consent_and_made_with_follow_visible_set_assets() {
             .any(|n| matches!(n, RunNeed::MediaConsent { .. })),
         "imported mesh in Set must ask user-media consent: {needs:?}"
     );
+}
+
+fn compile_with_reuse(film: &mut Film<'_>) -> (studio_core::ExecutionDag, Reuse) {
+    let (project, shot) = (film.project, film.shot);
+    match film.send(Command::Compile {
+        project,
+        owner: shot.into(),
+    }) {
+        Reply::Compiled { dag, reuse } => (dag, reuse),
+        other => panic!("expected Compiled, got {other:?}"),
+    }
+}
+
+/// Ticket #341: only used passes render; pass selection is not in the cache key;
+/// wiring another pass later renders only that pass and keeps a paid video fed
+/// by the first a cache hit; ending the Run at Render Set renders all four.
+#[test]
+fn only_used_passes_render_and_adding_a_pass_keeps_paid_video_a_hit() {
+    let root = TestRoot::with_config(|config| {
+        config.providers.test_provider.steered = true;
+    });
+    let mut studio = InProcess::new(&root.engine);
+    let film = &mut Film::new(&mut studio, root.bundles(), 24, (160, 90));
+    let harbour = Harbour::new(film);
+    film.turn_to(harbour.shots[0]);
+    film.send(placing(
+        film,
+        SetHolder::Scene(harbour.scene),
+        harbour.cube,
+        "Crate",
+        0.0,
+    ));
+
+    let set_src = film.add("set_source", []);
+    let render = film.add(
+        "render_set",
+        [
+            ("duration", ParamValue::Rational(Rational::whole(1))),
+            ("frame_rate", ParamValue::Rational(Rational::whole(4))),
+        ],
+    );
+    let prompt = film.add("prompt", [("text", ParamValue::Text("Quay".to_owned()))]);
+    let first = film.add("text_to_image", []);
+    let video = film.add(
+        "image_to_video",
+        [("duration", ParamValue::Rational(Rational::whole(1)))],
+    );
+    film.connect((set_src, "set"), (render, "set"));
+    film.connect((prompt, "text"), (first, "prompt"));
+    film.connect((prompt, "text"), (video, "prompt"));
+    film.connect((first, "image"), (video, "first_image"));
+    film.connect((render, "depth"), (video, "depth"));
+    film.set_output(video);
+
+    let (dag1, _) = compile_with_reuse(film);
+    let key_of = |dag: &studio_core::ExecutionDag, id: NodeId| {
+        dag.nodes.iter().find(|n| n.id == id).unwrap().key
+    };
+    let render_key_1 = key_of(&dag1, render);
+    let video_key_1 = key_of(&dag1, video);
+
+    // Run 1: only `depth` is wired, so only `depth` renders.
+    assert_eq!(run_accepting(film).0, RunOutcome::Succeeded);
+    let (_, reuse1) = compile_with_reuse(film);
+    assert_eq!(
+        reuse1.cached_outputs.get(&render),
+        Some(&vec!["depth".to_owned()]),
+        "only the wired depth pass should be cached"
+    );
+    // KeepAsAsset succeeds on depth and fails on guide (not rendered yet).
+    assert!(matches!(
+        film.send(Command::KeepAsAsset {
+            project: film.project,
+            owner: film.shot.into(),
+            output: PortRef::new(render, "depth"),
+            name: Some("DepthPass".to_owned()),
+        }),
+        Reply::AssetKept { .. }
+    ));
+    assert!(matches!(
+        film.refusal(Command::KeepAsAsset {
+            project: film.project,
+            owner: film.shot.into(),
+            output: PortRef::new(render, "guide"),
+            name: Some("GuidePass".to_owned()),
+        }),
+        Error::NoResultToKeep { .. }
+    ));
+
+    // Now also wire `guide` into Edges: neither render_set's nor video's key changes.
+    let edges = film.add("edges", []);
+    film.connect((render, "guide"), (edges, "media"));
+    let (dag2, reuse2) = compile_with_reuse(film);
+    assert_eq!(key_of(&dag2, render), render_key_1);
+    assert_eq!(key_of(&dag2, video), video_key_1);
+    assert!(reuse2.cached.contains(&video), "video must stay cached");
+    assert!(
+        !reuse2.cached.contains(&render),
+        "render_set must run to produce the newly wired guide pass"
+    );
+
+    // Run 2: render_set produces guide (keeping depth), and video is a cache hit!
+    let run2 = film.start(None).unwrap();
+    let mut video_outcome = None;
+    let mut render_outcome = None;
+    let run_outcome = loop {
+        match film.studio.next_event() {
+            Event::NodeFinished {
+                run, node, outcome, ..
+            } if run == run2 => {
+                if node == video {
+                    video_outcome = Some(outcome);
+                } else if node == render {
+                    render_outcome = Some(outcome);
+                }
+            }
+            Event::RunFinished { run, outcome, .. } if run == run2 => break outcome,
+            _ => {}
+        }
+    };
+    assert_eq!(run_outcome, RunOutcome::Succeeded);
+    assert_eq!(render_outcome, Some(NodeOutcome::Executed));
+    assert!(
+        matches!(
+            video_outcome,
+            Some(NodeOutcome::MemoryHit | NodeOutcome::DiskHit)
+        ),
+        "paid video fed by depth must stay a cache hit, got {video_outcome:?}"
+    );
+    let (_, reuse_after_2) = compile_with_reuse(film);
+    assert_eq!(
+        reuse_after_2.cached_outputs.get(&render),
+        Some(&vec!["guide".to_owned(), "depth".to_owned()])
+    );
+
+    // Run 3: mark render_set itself as Output Node so the Run ends at it -> all 4 passes render!
+    film.set_output(render);
+    assert_eq!(run_accepting(film).0, RunOutcome::Succeeded);
+    let (_, reuse_after_3) = compile_with_reuse(film);
+    assert_eq!(
+        reuse_after_3.cached_outputs.get(&render),
+        Some(&vec![
+            "guide".to_owned(),
+            "depth".to_owned(),
+            "normals".to_owned(),
+            "ids".to_owned()
+        ])
+    );
+}
+
+/// Ticket #341: an empty Set is a compile error for depth, normals and IDs,
+/// and valid for guide alone when the Location has an environment.
+#[test]
+fn empty_set_fails_for_maps_but_allows_guide_with_environment() {
+    let root = TestRoot::new();
+    let mut studio = InProcess::new(&root.engine);
+    let film = &mut Film::new(&mut studio, root.bundles(), 24, (160, 90));
+    let harbour = Harbour::new(film);
+    film.turn_to(harbour.shots[0]);
+
+    let set_src = film.add("set_source", []);
+    let render = film.add(
+        "render_set",
+        [
+            ("duration", ParamValue::Rational(Rational::whole(1))),
+            ("frame_rate", ParamValue::Rational(Rational::whole(4))),
+        ],
+    );
+    let edges = film.add("edges", []);
+    film.connect((set_src, "set"), (render, "set"));
+    film.connect((render, "guide"), (edges, "media"));
+    film.set_output(edges);
+
+    // Neither Set Pieces nor environment -> NothingInSet.
+    assert_eq!(
+        compile_shot(film).unwrap_err(),
+        vec![CompileError::NothingInSet { node: render }]
+    );
+
+    // Add a flat colour environment (still zero Set Pieces): guide compiles & runs!
+    film.send(Command::SetEnvironment {
+        project: film.project,
+        scene: harbour.scene,
+        environment: Some(Environment {
+            kind: EnvironmentKind::Color(Color([
+                Millionths::new(0.1).unwrap(),
+                Millionths::new(0.2).unwrap(),
+                Millionths::new(0.7).unwrap(),
+            ])),
+            brightness: Millionths::ONE,
+        }),
+    });
+    assert!(compile_shot(film).is_ok());
+    assert_eq!(run_accepting(film).0, RunOutcome::Succeeded);
+
+    // Wiring normals or ids with zero Set Pieces is still NothingInSet.
+    for map_port in ["normals", "ids", "depth"] {
+        let extra = film.add("edges", []);
+        film.connect((render, map_port), (extra, "media"));
+        assert_eq!(
+            compile_shot(film).unwrap_err(),
+            vec![CompileError::NothingInSet { node: render }],
+            "empty Set must fail compile when {map_port} is wired"
+        );
+        film.send(Command::RemoveNode {
+            project: film.project,
+            owner: film.shot.into(),
+            node: extra,
+        });
+    }
+}
+
+/// Ticket #341: `guide` feeds Edges and delivers as a Shot's Take (primary
+/// picture) so it can go directly onto the Timeline.
+#[test]
+fn guide_feeds_edges_and_delivers_a_take_for_the_timeline() {
+    let root = TestRoot::new();
+    let mut studio = InProcess::new(&root.engine);
+    let film = &mut Film::new(&mut studio, root.bundles(), 24, (160, 90));
+    let harbour = Harbour::new(film);
+    film.turn_to(harbour.shots[0]);
+    film.send(placing(
+        film,
+        SetHolder::Scene(harbour.scene),
+        harbour.cube,
+        "Crate",
+        0.0,
+    ));
+    film.send(Command::SetEnvironment {
+        project: film.project,
+        scene: harbour.scene,
+        environment: Some(Environment {
+            kind: EnvironmentKind::Color(Color([
+                Millionths::new(0.05).unwrap(),
+                Millionths::new(0.1).unwrap(),
+                Millionths::new(0.8).unwrap(),
+            ])),
+            brightness: Millionths::ONE,
+        }),
+    });
+
+    let set_src = film.add("set_source", []);
+    let render = film.add(
+        "render_set",
+        [
+            ("duration", ParamValue::Rational(Rational::whole(1))),
+            ("frame_rate", ParamValue::Rational(Rational::whole(4))),
+        ],
+    );
+    let edges = film.add("edges", []);
+    film.connect((set_src, "set"), (render, "set"));
+    film.connect((render, "guide"), (edges, "media"));
+    film.set_output(render);
+
+    assert_eq!(run_accepting(film).0, RunOutcome::Succeeded);
+    let outputs = film.newest_take();
+    assert_eq!(outputs.len(), 4);
+    // First output of the Take is `guide` (shaded with blue sky, not black depth).
+    let Reply::AssetLocated { file, .. } = film.send(Command::LocateAsset {
+        project: film.project,
+        asset: outputs[0].asset,
+    }) else {
+        panic!("expected AssetLocated");
+    };
+    let (_, frames) = decode(&file, PixelFormat::Rgb8);
+    let corner_b = frames[0].data[(2 * 160 + 2) * 3 + 2];
+    assert!(
+        corner_b > 80,
+        "first Take output should be shaded guide with blue sky, got blue={corner_b}"
+    );
+
+    // Place the Shot's Take on a Video Track on the Timeline.
+    let Reply::TrackAdded { track, .. } = film.send(Command::AddTrack {
+        project: film.project,
+        kind: TrackKind::Video,
+    }) else {
+        panic!("expected TrackAdded");
+    };
+    film.send(Command::PlaceClip {
+        project: film.project,
+        track,
+        source: ClipSource::Shot {
+            shot: film.shot,
+            pinned_take: None,
+            output: None,
+        },
+        start: Rational::ZERO,
+        in_point: Rational::ZERO,
+        out_point: Rational::whole(1),
+        with_sound: false,
+    });
+}
+
+/// Ticket #341: the Inspector shows a small picture for each pass of Render Set
+/// that has run (and only those).
+#[test]
+fn inspector_shows_thumbnails_for_rendered_passes() {
+    let mut ui = UiHarness::open();
+    let (project, bundle, _) = ui.root.create("Pilot", "");
+    let shot = ui.root.create_shot(project, None, "Lighthouse").unwrap();
+    let Reply::AssetKept {
+        asset: box_asset, ..
+    } = ui
+        .root
+        .send(Command::AddSimpleShape {
+            project,
+            shape: SimpleShape::Box,
+        })
+        .unwrap()
+    else {
+        panic!("expected AssetKept");
+    };
+    ui.root
+        .send(Command::PlaceSetPiece {
+            project,
+            holder: SetHolder::Shot(shot),
+            asset: box_asset,
+            name: Some("Box".to_owned()),
+            transform: Transform {
+                position: metres([0.0, 0.0, -4.0]),
+                ..Transform::default()
+            },
+        })
+        .unwrap();
+    let set_src = ui.root.add_node(project, shot, "set_source", []);
+    let render = ui.root.add_node(
+        project,
+        shot,
+        "render_set",
+        [
+            ("duration", ParamValue::Rational(Rational::whole(1))),
+            ("frame_rate", ParamValue::Rational(Rational::whole(4))),
+        ],
+    );
+    let edges = ui.root.add_node(project, shot, "edges", []);
+    ui.root
+        .connect(project, shot, (set_src, "set"), (render, "set"));
+    ui.root
+        .connect(project, shot, (render, "depth"), (edges, "media"));
+    ui.root
+        .send(Command::SetOutputNode {
+            project,
+            owner: shot.into(),
+            node: edges,
+            output: true,
+        })
+        .unwrap();
+    // Open in the UI, run while the project is open (Cheap outputs stay in
+    // memory for as long as the project is open), and select Render Set.
+    ui.root.apply_session(Command::CloseProject { project });
+    ui.dialogs.answer(&bundle);
+    ui.menu("File", "Open Project…");
+    assert!(ui.has("Scenes"), "project did not open");
+    let open_id = ui.engine_project().0;
+    let mut studio = InProcess::new(&ui.root.engine);
+    studio.watch(open_id);
+    let film = &mut Film::of(&mut studio, open_id, shot);
+    assert_eq!(run_accepting(film).0, RunOutcome::Succeeded);
+
+    ui.click("Shot");
+    ui.click("Lighthouse");
+    ui.harness.run_ok();
+    ui.settle();
+    let header = ui.painted_at(&format!("Render set #{render}"))[0].center();
+    ui.click_at(header);
+    ui.settle();
+
+    assert!(
+        ui.harness.query_by_label("Depth pass thumbnail").is_some(),
+        "Inspector should show thumbnail for the depth pass that ran"
+    );
+    assert!(
+        ui.harness.query_by_label("Guide pass thumbnail").is_none(),
+        "Inspector should not show guide pass before it has run"
+    );
+
+    // Mark Render Set as Output Node and run again so all four passes render.
+    film.set_output(render);
+    assert_eq!(run_accepting(film).0, RunOutcome::Succeeded);
+    ui.settle();
+    for label in [
+        "Guide pass thumbnail",
+        "Depth pass thumbnail",
+        "Normals pass thumbnail",
+        "IDs pass thumbnail",
+    ] {
+        assert!(
+            ui.harness.query_by_label(label).is_some(),
+            "Inspector should show {label} after all four passes ran"
+        );
+    }
+}
+
+/// Ticket #341: a targeted Run ending at Render Set renders all four passes even
+/// when downstream Nodes exist, and fails cleanly with an empty-Set message on
+/// an empty Set that only has an environment.
+#[test]
+fn targeted_run_ending_at_render_set_renders_all_four_passes() {
+    let root = TestRoot::new();
+    let mut studio = InProcess::new(&root.engine);
+    let film = &mut Film::new(&mut studio, root.bundles(), 24, (160, 90));
+    let harbour = Harbour::new(film);
+    film.turn_to(harbour.shots[0]);
+    let Reply::AssetKept {
+        asset: box_asset, ..
+    } = film.send(Command::AddSimpleShape {
+        project: film.project,
+        shape: SimpleShape::Box,
+    })
+    else {
+        panic!("expected AssetKept");
+    };
+    film.send(Command::PlaceSetPiece {
+        project: film.project,
+        holder: SetHolder::Shot(film.shot),
+        asset: box_asset,
+        name: Some("Box".to_owned()),
+        transform: Transform {
+            position: metres([0.0, 0.0, -4.0]),
+            ..Transform::default()
+        },
+    });
+
+    let set_src = film.add("set_source", []);
+    let render = film.add(
+        "render_set",
+        [
+            ("duration", ParamValue::Rational(Rational::whole(1))),
+            ("frame_rate", ParamValue::Rational(Rational::whole(4))),
+        ],
+    );
+    let edges = film.add("edges", []);
+    film.connect((set_src, "set"), (render, "set"));
+    film.connect((render, "guide"), (edges, "media"));
+    film.set_output(edges);
+
+    // Targeted Run ending at `render` renders all 4 passes even though only
+    // `guide` is wired downstream.
+    let Reply::RunStarted { run } = film.send(Command::Run {
+        project: film.project,
+        owner: film.shot.into(),
+        targets: Some(vec![render]),
+        acceptance: Some(RunAcceptance::default()),
+    }) else {
+        panic!("expected RunStarted");
+    };
+    let outcome = loop {
+        if let Event::RunFinished {
+            run: finished,
+            outcome,
+            ..
+        } = film.studio.next_event()
+            && finished == run
+        {
+            break outcome;
+        }
+    };
+    assert_eq!(outcome, RunOutcome::Succeeded);
+    let (_, reuse) = compile_with_reuse(film);
+    assert_eq!(
+        reuse.cached_outputs.get(&render),
+        Some(&vec![
+            "guide".to_owned(),
+            "depth".to_owned(),
+            "normals".to_owned(),
+            "ids".to_owned(),
+        ])
+    );
+
+    // Now test an empty Set with only an environment: compile passes because
+    // only `guide` is wired downstream, while targeting `render` directly asks
+    // for all 4 passes and fails cleanly with the empty-Set message.
+    film.turn_to(harbour.shots[1]);
+    film.send(Command::SetEnvironment {
+        project: film.project,
+        scene: harbour.scene,
+        environment: Some(Environment {
+            kind: EnvironmentKind::Color(Color([
+                Millionths::new(0.1).unwrap(),
+                Millionths::new(0.2).unwrap(),
+                Millionths::new(0.6).unwrap(),
+            ])),
+            brightness: Millionths::ONE,
+        }),
+    });
+    let s2 = film.add("set_source", []);
+    let r2 = film.add(
+        "render_set",
+        [
+            ("duration", ParamValue::Rational(Rational::whole(1))),
+            ("frame_rate", ParamValue::Rational(Rational::whole(4))),
+        ],
+    );
+    let e2 = film.add("edges", []);
+    film.connect((s2, "set"), (r2, "set"));
+    film.connect((r2, "guide"), (e2, "media"));
+    film.set_output(e2);
+    let Reply::RunStarted { run } = film.send(Command::Run {
+        project: film.project,
+        owner: film.shot.into(),
+        targets: Some(vec![r2]),
+        acceptance: Some(RunAcceptance::default()),
+    }) else {
+        panic!("expected RunStarted");
+    };
+    let outcome = loop {
+        if let Event::RunFinished {
+            run: finished,
+            outcome,
+            ..
+        } = film.studio.next_event()
+            && finished == run
+        {
+            break outcome;
+        }
+    };
+    match outcome {
+        RunOutcome::Failed { reason, .. } => {
+            assert!(
+                reason.contains("no Set Pieces"),
+                "expected clear empty-Set error, got: {reason}"
+            );
+        }
+        other => panic!("expected Failed on empty Set targeted Run, got {other:?}"),
+    }
 }

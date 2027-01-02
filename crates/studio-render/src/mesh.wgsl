@@ -4,6 +4,11 @@
 struct Eye {
     // To clip space from the world's axes with the eye in their middle.
     to_clip: mat4x4<f32>,
+    // Rows of the rotation from the world to the camera's own axes (right, up,
+    // towards the camera).
+    to_eye_x: vec4<f32>,
+    to_eye_y: vec4<f32>,
+    to_eye_z: vec4<f32>,
 }
 
 struct Material {
@@ -51,11 +56,13 @@ struct Corner {
     @location(4) color: vec4<f32>,
 }
 
-// Where the mesh stands, row by row, with the eye in the middle of the world.
+// Where the mesh stands, row by row, with the eye in the middle of the world,
+// and its flat colour for the ID pass.
 struct Place {
     @location(5) x: vec4<f32>,
     @location(6) y: vec4<f32>,
     @location(7) z: vec4<f32>,
+    @location(8) id_color: vec4<f32>,
 }
 
 struct Drawn {
@@ -69,6 +76,7 @@ struct Drawn {
     @location(4) color: vec4<f32>,
     @location(5) @interpolate(flat) mirrors: f32,
     @location(6) ahead: f32,
+    @location(7) @interpolate(flat) id_color: vec4<f32>,
 }
 
 @vertex
@@ -94,6 +102,7 @@ fn corner(in: Corner, place: Place) -> Drawn {
         in.color,
         mirrors,
         position.w,
+        place.id_color,
     );
 }
 
@@ -221,15 +230,48 @@ fn paint_among_splats(
     return shaded(in, is_front) * vec4<f32>(1.0, 1.0, 1.0, seen);
 }
 
+// Whether a surface covers a pixel of a hard-edge map: opaque, past its mask
+// cutoff, or more than half solid if blended.
+fn covers_map(in: Drawn) -> bool {
+    let alpha = colored(in).a;
+    return !(alpha < material.holes || (material.solid == 0u && alpha <= 0.5));
+}
+
 // How near the surface is that covers a pixel: one over how many metres ahead of the
 // eye. One that is seen through covers it if it is more than half solid there.
 @fragment
 fn nearness(in: Drawn) -> @location(0) f32 {
-    let alpha = colored(in).a;
-    if alpha < material.holes || (material.solid == 0u && alpha <= 0.5) {
+    if !covers_map(in) {
         discard;
     }
     return 1.0 / in.ahead;
+}
+
+// Surface normal as seen by the camera: red to the right (+X), green up (+Y),
+// blue towards the camera (+Z), mapped from [-1, 1] to [0, 1].
+@fragment
+fn normals(in: Drawn, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
+    let bumpy = bumped(in);
+    if !covers_map(in) {
+        discard;
+    }
+    let side = select(-1.0, 1.0, is_front == (in.mirrors > 0.0));
+    let world_n = normalize(bumpy * side);
+    let cam_n = normalize(vec3<f32>(
+        dot(eye.to_eye_x.xyz, world_n),
+        dot(eye.to_eye_y.xyz, world_n),
+        dot(eye.to_eye_z.xyz, world_n),
+    ));
+    return vec4<f32>(cam_n * 0.5 + 0.5, 1.0);
+}
+
+// Flat colour per Set Piece with hard edges.
+@fragment
+fn ids(in: Drawn) -> @location(0) vec4<f32> {
+    if !covers_map(in) {
+        discard;
+    }
+    return vec4<f32>(in.id_color.rgb, 1.0);
 }
 
 fn colored(in: Drawn) -> vec4<f32> {

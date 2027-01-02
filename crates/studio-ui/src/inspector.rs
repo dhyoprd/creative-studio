@@ -29,6 +29,7 @@ use crate::pictures::Pictures;
 use crate::rows::action;
 use crate::selection::Selection;
 use crate::terms;
+use crate::viewport::Viewport;
 use crate::words::kind;
 use crate::{Panel, set_parts, set_viewport, timeline};
 
@@ -37,6 +38,7 @@ mod camera;
 mod cast;
 mod clip;
 mod inputs;
+pub(crate) mod passes;
 mod routing;
 mod set_item;
 mod voice;
@@ -210,6 +212,8 @@ pub(crate) struct InspectorPanel {
     drafts: Drafts,
     /// The angles that were typed last of something in a Set.
     angles: Option<set_item::Angles>,
+    /// Small pictures of the rendered passes of a Render Set Node.
+    pub(crate) passes: passes::PassPictures,
 }
 
 impl InspectorPanel {
@@ -221,7 +225,7 @@ impl InspectorPanel {
         selection: Selection,
         shown: Shown<'_>,
         scores: &mut Scores,
-        pictures: &mut Pictures<'_>,
+        (pictures, viewport): (&mut Pictures<'_>, &mut Viewport),
     ) -> Outcome {
         let mut out = Outcome::default();
         let clip = selection.clip_in(project);
@@ -235,7 +239,7 @@ impl InspectorPanel {
                 let node = selection.node().and_then(|node| owned.graph.node(node));
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     if let Some(node) = node {
-                        self.node(ui, project, owned, node, shown, &mut out);
+                        self.node(ui, project, (owned, node), shown, viewport, &mut out);
                         ui.separator();
                     }
                     if let Selection::InSet { shot, part } = selection {
@@ -271,9 +275,9 @@ impl InspectorPanel {
         &mut self,
         ui: &mut Ui,
         project: &Project,
-        owned: Owned<'_>,
-        node: &Node,
+        (owned, node): (Owned<'_>, &Node),
         shown: Shown<'_>,
+        viewport: &mut Viewport,
         out: &mut Outcome,
     ) {
         let choices = shown.choices.filter(|choices| choices.node == node.id);
@@ -349,6 +353,14 @@ impl InspectorPanel {
         }
         ui.separator();
         self.output(ui, node, out);
+        if declared.renders_set()
+            && let Some(compiled) = shown.compiled
+            && let Some(dag_node) = compiled.node(node.id)
+        {
+            let cached = compiled.cached_outputs(node.id);
+            self.passes
+                .show(ui, owned.owner, node.id, dag_node.key, cached, viewport);
+        }
         if declared.capability.is_some() {
             if ui.button("Re-roll").clicked() {
                 out.edits.push(Edit::Reroll(node.id));

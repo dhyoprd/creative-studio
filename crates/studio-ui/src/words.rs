@@ -21,6 +21,9 @@ pub(crate) fn media_name(project: &Project, source: PlaybackSource) -> String {
             Err(_) => format!("Asset {asset}"),
         },
         PlaybackSource::VoiceSample { .. } => "a voice sample".to_owned(),
+        PlaybackSource::NodeOutput { output, .. } => {
+            format!("{} of Node {}", output.port, output.node)
+        }
         PlaybackSource::Timeline => "the Timeline".to_owned(),
     }
 }

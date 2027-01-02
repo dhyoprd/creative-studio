@@ -202,6 +202,7 @@ fn the_new_cost_leaves_out_what_is_cached(studio: &mut dyn Studio, bundles: &Pat
     assert_eq!(before.cost, dollars("0.02"));
     let nothing = Reuse {
         cached: Vec::new(),
+        cached_outputs: Default::default(),
         in_flight: Vec::new(),
         new_cost: dollars("0.02"),
     };

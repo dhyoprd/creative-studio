@@ -113,7 +113,9 @@ impl Keep {
         let mut compiled_to = compiled.dag.nodes.iter();
         let node =
             (compiled_to.find(|made| made.id == node)).ok_or(Error::NodeNotFound { node })?;
-        let taken = known.taken(node, &compiled.asks).map_err(Error::storage)?;
+        let taken = known
+            .taken_port(node, &output.port, &compiled.asks)
+            .map_err(Error::storage)?;
         let found = taken.and_then(|mut outputs| {
             // Made before M5, so nobody listened to it.
             let blobs = known.cache.blobs();
