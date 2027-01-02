@@ -30,7 +30,6 @@ mod secrets;
 mod server;
 
 use std::collections::{BTreeMap, VecDeque};
-use std::net::TcpListener;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -185,12 +184,11 @@ impl Loopback {
         lock(&self.state).requests.clone()
     }
 
-    /// A port on this machine that nobody listens on.
+    /// A port on this machine that nobody listens on. It is one that no system
+    /// gives to whoever asks for a free one, as another test's server may do any
+    /// time.
     pub fn nobody() -> u16 {
-        TcpListener::bind("127.0.0.1:0")
-            .and_then(|listener| listener.local_addr())
-            .expect("a free loopback port")
-            .port()
+        1
     }
 }
 
