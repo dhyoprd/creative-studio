@@ -17,7 +17,8 @@ use studio_core::api::{Command, Reply};
 use studio_core::{
     BlobHash, CameraMove, ColorMeta, ColorRange, DagNode, ExecError, ExecutionDag, Frame,
     MediaReader, MediaRef, Millionths, MoveDirection, NodeHarness, NodeId, NodeTypeId, ParamValue,
-    PixelFormat, PortRef, PreviewSink, ProjectId, Rational, Value, Values, YuvMatrix,
+    PixelFormat, PortRef, PreviewSink, ProjectId, Rational, Resolution, ResolutionChoice, Value,
+    Values, YuvMatrix,
 };
 use studio_media::{Decoding, Reader};
 use tempfile::TempDir;
@@ -402,12 +403,23 @@ fn set_source() -> Subject {
 }
 
 /// A Set-rendering Node (`render_set` or `render_set_still`) filming a
-/// simple-shape box along a moving camera, compiled in two projects.
+/// simple-shape box along a moving camera, compiled in two projects. Its pictures are
+/// small: a software adapter that is busy takes a second over one in full size, and
+/// what the contract checks is that it stops between them.
 fn render_set_like<const N: usize>(node_type: &str, params: [(&str, ParamValue); N]) -> Subject {
     let root = Arc::new(TestRoot::new());
     let compiled = |name: &str| {
         let (project, shot, asset, source) = staged_shot(&root, name);
         let rendered = root.add_node(project, shot, node_type, params.clone());
+        let small = ResolutionChoice::Named(Resolution::new(180).unwrap());
+        root.send(Command::SetParam {
+            project,
+            owner: shot.into(),
+            node: rendered,
+            name: "resolution".to_owned(),
+            value: Some(ParamValue::Resolution(small)),
+        })
+        .unwrap();
         root.connect(project, shot, (source, "set"), (rendered, "set"));
         let Reply::Compiled { dag, .. } = root
             .send(Command::Compile {
