@@ -424,6 +424,7 @@ impl Workspace {
                     .chain(open.playback.stream())
                     .chain(open.playback.ended_stream())
                     .chain(open.characters.picture.held())
+                    .chain(open.inspector.passes.held())
             })
             .collect();
         self.viewport.keep_only(showing.into_iter());
@@ -604,6 +605,7 @@ impl Workspace {
                 || suggestions.answered(ticket, &result)
                 || open.scores.answered(ticket, &result)
                 || open.set_viewport.files.answered(ticket, &result)
+                || open.inspector.passes.answered(ticket, &result)
         });
         if !is_theirs {
             self.settings.answered(ticket, result);
@@ -640,6 +642,11 @@ impl Workspace {
         let Some(open) = &mut self.open else { return };
         let (client, viewport) = (&self.client, &self.viewport);
         (open.characters.picture).sync(
+            open.projection.project_id(),
+            |stream| viewport.is_showing(stream),
+            &mut |command| client.send_aside(Request::new(command)),
+        );
+        (open.inspector.passes).sync(
             open.projection.project_id(),
             |stream| viewport.is_showing(stream),
             &mut |command| client.send_aside(Request::new(command)),
@@ -2015,8 +2022,14 @@ impl Behavior<Panel> for Panels<'_> {
                         drawn: self.pictures,
                     };
                     let scores = &mut open.scores;
-                    let outcome =
-                        (open.inspector).show(ui, project, self.selection, shown, scores, pictures);
+                    let outcome = (open.inspector).show(
+                        ui,
+                        project,
+                        self.selection,
+                        shown,
+                        scores,
+                        (pictures, self.viewport),
+                    );
                     self.intents.extend(looks(&outcome.scores));
                     let play = owner.zip(outcome.play);
                     let play = play.map(|(owner, take)| PlaybackSource::take_of(owner, Some(take)));

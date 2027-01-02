@@ -1447,7 +1447,7 @@ impl<'a> Compiler<'a> {
         let rendered = inputs.iter().any(|input| node_type.takes_set(&input.port));
         let rendered = self.set.clone().filter(|_| rendered);
         if let Some(set) = &rendered {
-            self.render(node.id, set, &mut params);
+            self.render(node, node_type, set, &mut params);
         }
         let heard = self.heard(node.id, node_type, &inputs);
         let mut characters = self.characters(node.id, &params);
@@ -1587,12 +1587,26 @@ impl<'a> Compiler<'a> {
     /// then say the frame size, and not what was chosen for it.
     fn render(
         &mut self,
-        node: NodeId,
+        node: &Node,
+        node_type: &NodeTypeDescriptor,
         set: &ResolvedSet,
         params: &mut BTreeMap<String, ParamValue>,
     ) {
-        if set.set_pieces.is_empty() {
-            self.errors.push(CompileError::NothingInSet { node });
+        let mut used: BTreeSet<&str> = self
+            .graph
+            .connections
+            .iter()
+            .filter(|wire| wire.from.node == node.id)
+            .map(|wire| wire.from.port.as_str())
+            .collect();
+        if node.output || used.is_empty() {
+            used.extend(node_type.outputs.iter().map(|port| port.name.as_str()));
+        }
+        let needs_pieces = used.iter().any(|&port| port != "guide");
+        let empty = set.set_pieces.is_empty() && (needs_pieces || set.environment.is_none());
+        if empty {
+            self.errors
+                .push(CompileError::NothingInSet { node: node.id });
         }
         let choice = match params.remove(RESOLUTION_PARAM) {
             Some(ParamValue::Resolution(choice)) => choice,
@@ -1616,9 +1630,9 @@ impl<'a> Compiler<'a> {
             frames: frames.map(u64::from),
             ..Extent::default()
         };
-        self.made.insert(node, made);
+        self.made.insert(node.id, made);
         let silent = KnownSound::Silent { note: None };
-        self.sounds.insert(node, silent);
+        self.sounds.insert(node.id, silent);
     }
 
     /// How long the sound on each of `inputs` that take audio is, as far as

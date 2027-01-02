@@ -156,17 +156,22 @@ impl InFlight {
             tell: Box::new(tell),
         };
         let mut executions = self.executions();
-        if let Some(execution) = executions.get(&key)
-            && !is_cached()
-        {
-            match execution.audience().admit(listener) {
-                Ok(()) => return (ticket, None),
-                Err(refused) => listener = refused,
+        let mut already_in_flight = false;
+        if let Some(execution) = executions.get(&key) {
+            if !is_cached() {
+                match execution.audience().admit(listener) {
+                    Ok(()) => return (ticket, None),
+                    Err(refused) => listener = refused,
+                }
+            } else {
+                already_in_flight = true;
             }
         }
         let execution = Arc::new(Execution::default());
         execution.audience().listeners.push(listener);
-        executions.insert(key, execution.clone());
+        if !already_in_flight {
+            executions.insert(key, execution.clone());
+        }
         (ticket, Some(execution))
     }
 

@@ -12,7 +12,8 @@ use crate::blobs::{BlobHash, BlobStore};
 use crate::cue::CueId;
 use crate::error::Error;
 use crate::fades::{Fade, FadeShape, FadesInEffect};
-use crate::media::{Frame, MediaKind, SoundFormat};
+use crate::graph::PortRef;
+use crate::media::{Frame, MediaKind, MediaSpec, SoundFormat};
 use crate::mixing::{Gain, TrackSound};
 use crate::model::{Format, Project};
 use crate::owner::Owner;
@@ -45,6 +46,13 @@ pub enum PlaybackSource {
     /// A Provider's ready-made voice sample, played outside the project's
     /// Assets.
     VoiceSample { voice: ProviderVoice },
+    /// One cached media output of a Node (such as a rendered pass in the
+    /// Inspector), played without creating a Take or an Asset.
+    NodeOutput {
+        #[serde(flatten)]
+        owner: Owner,
+        output: PortRef,
+    },
     /// The Timeline as it stands, Track upon Track.
     Timeline,
 }
@@ -79,9 +87,11 @@ impl<'a> SeenAndHeard<'a> {
             PlaybackSource::Shot { shot, take } => Self::of_take(project, (*shot).into(), *take),
             PlaybackSource::Cue { cue, take } => Self::of_take(project, Owner::Cue(*cue), *take),
             PlaybackSource::Asset { asset } => Self::of_asset(project, *asset),
-            PlaybackSource::VoiceSample { .. } => Err(Error::InvalidArgument {
-                reason: "a voice sample is not project media".to_owned(),
-            }),
+            PlaybackSource::VoiceSample { .. } | PlaybackSource::NodeOutput { .. } => {
+                Err(Error::InvalidArgument {
+                    reason: "this source is not project media".to_owned(),
+                })
+            }
             PlaybackSource::Timeline => return Ok(None),
         }
         .map(Some)
@@ -326,6 +336,43 @@ impl PlaybackPlan {
             project.primary_format,
             Vec::new(),
             sounds,
+            duration,
+            request,
+        )
+    }
+
+    /// Plans playback of a cached Node output (video or still image) without
+    /// requiring it to be a Take or project Asset.
+    pub(crate) fn of_node_output(
+        project: &Project,
+        file: PathBuf,
+        blob: BlobHash,
+        spec: &MediaSpec,
+        request: &PlaybackRequest,
+    ) -> Result<PlaybackPlan, Error> {
+        let rate = project.edit_rate;
+        let frame_rate = Rational::new(i64::from(rate.num()), rate.den())?;
+        let duration = match spec {
+            MediaSpec::Video(video) => video.duration,
+            MediaSpec::Image(_) => Rational::whole(1),
+            _ => {
+                return Err(Error::InvalidArgument {
+                    reason: "only an image or video output can be played back".to_owned(),
+                });
+            }
+        };
+        let clip = PlaybackClip {
+            blob,
+            file,
+            start: Rational::ZERO,
+            end: duration,
+            in_point: Rational::ZERO,
+        };
+        PlaybackPlan::validate(
+            frame_rate,
+            project.primary_format,
+            vec![clip],
+            Vec::new(),
             duration,
             request,
         )

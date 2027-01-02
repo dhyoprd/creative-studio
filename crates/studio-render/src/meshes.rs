@@ -15,16 +15,17 @@ use crate::three_d::{
 };
 use crate::uploads::{Placed, Strips, Taking, UploadError, made};
 use crate::view::{Matrix, View, after, apply, cross, dot};
-pub(crate) use maps::{MapRenderer, NEARNESS};
+pub use maps::set_piece_id_color;
+pub(crate) use maps::{FLAT_MAP, MapRenderer, NEARNESS};
 
 /// How many bytes a [`Vertex`] takes, and the place of a mesh.
 const VERTEX: u64 = 72;
-const PLACE: u64 = 48;
+const PLACE: u64 = 64;
 const CORNER_PARTS: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
     0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4
 ];
-const PLACE_PARTS: [wgpu::VertexAttribute; 3] =
-    wgpu::vertex_attr_array![5 => Float32x4, 6 => Float32x4, 7 => Float32x4];
+const PLACE_PARTS: [wgpu::VertexAttribute; 4] =
+    wgpu::vertex_attr_array![5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4];
 /// The most see-through surfaces of a mesh that are put in order, each by itself.
 /// Of more, those of one material are drawn together, as all others are.
 const MAX_SORTED: usize = 1000;
@@ -505,26 +506,36 @@ struct Standing {
 }
 
 impl Standing {
-    /// `placed` as `view` sees them. `layout` is an [`eye_layout`].
+    /// `placed` as `view` sees them. `layout` is an [`eye_layout`]. `id_colors`,
+    /// when present, supplies one linear RGBA colour per placed mesh for the ID pass.
     fn new(
         gpu: &Gpu,
         layout: &wgpu::BindGroupLayout,
         view: &View,
         placed: &[Placed<GpuMesh>],
+        id_colors: Option<&[[f32; 4]]>,
     ) -> Standing {
         // With the eye in the middle of the world, as far away from where the
         // world begins numbers are too coarse.
         let mut turned = view.to_eye();
         turned[3] = [0.0, 0.0, 0.0, 1.0];
-        let eye = after(&view.to_clip(), &turned);
-        let eye = eye.as_flattened().iter().map(|&x| x as f32);
-        let places = placed.iter().flat_map(|placed| {
+        let eye_clip = after(&view.to_clip(), &turned);
+        let row = |r: usize| [turned[0][r], turned[1][r], turned[2][r], 0.0].map(|x| x as f32);
+        let eye = eye_clip
+            .as_flattened()
+            .iter()
+            .map(|&x| x as f32)
+            .chain(row(0))
+            .chain(row(1))
+            .chain(row(2));
+        let places = placed.iter().enumerate().flat_map(|(at, placed)| {
             let mut place = placed.place;
             for (moved, from) in place[3].iter_mut().zip(view.at) {
                 *moved -= from;
             }
             let row = move |row: usize| place.map(|column| column[row] as f32);
-            (0..3).flat_map(row)
+            let color = id_colors.map_or([0.0; 4], |colors| colors[at]);
+            (0..3).flat_map(row).chain(color)
         });
         Standing {
             eye: gpu.uniform("the eye on meshes", layout, eye),
@@ -639,7 +650,7 @@ impl MeshRenderer {
             renderer: self,
             placed,
             lit,
-            standing: Standing::new(gpu, &self.eye, view, placed),
+            standing: Standing::new(gpu, &self.eye, view, placed, None),
             see_through: see_through.into_iter().map(|(_, which)| which).collect(),
         }
     }

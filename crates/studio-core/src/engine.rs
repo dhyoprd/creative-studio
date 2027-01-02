@@ -1590,6 +1590,34 @@ impl Engine {
             let writer = self.writer(project)?;
             return self.launch_playback(project, request, plan, writer);
         }
+        if let PlaybackSource::NodeOutput { owner, ref output } = request.source {
+            let writer = self.writer(project)?;
+            let compiled = self.compile(&writer, expect, owner)?;
+            let node = compiled
+                .dag
+                .nodes
+                .iter()
+                .find(|n| n.id == output.node)
+                .ok_or(Error::NodeNotFound { node: output.node })?;
+            let known = self.surroundings(&writer);
+            let taken = known
+                .taken_port(node, &output.port, &compiled.asks)
+                .map_err(Error::storage)?;
+            let media = taken
+                .and_then(|mut outputs| outputs.values.remove(&output.port)?.into_media())
+                .ok_or_else(|| Error::PlaybackFailed {
+                    reason: format!(
+                        "output {} of Node {} in {owner} has no cached result yet",
+                        output.port, output.node
+                    ),
+                })?;
+            let file = known.cache.blobs().path(&media.blob);
+            let current = writer.project(None)?;
+            let plan =
+                PlaybackPlan::of_node_output(&current, file, media.blob, &media.spec, &request)?;
+            let _session = lock(&self.inner.session);
+            return self.launch_playback(project, request, plan, writer);
+        }
         let _session = lock(&self.inner.session);
         let writer = self.writer(project)?;
         let plan = writer.plan_playback(expect, request.clone())?;

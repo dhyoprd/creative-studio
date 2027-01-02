@@ -3,7 +3,7 @@
 //! has under way at that moment, so it is told beside the Execution DAG and
 //! never in it: the DAG stays the same for the same graph (ADR-0004).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,11 @@ pub struct Reuse {
     /// of every other Node. Nodes with the same key share one result, which
     /// is counted once.
     pub new_cost: Estimate,
+    /// For multi-pass Nodes that render only the outputs a Run needs, the names
+    /// of the output ports already cached for this Node's current key, in port
+    /// declaration order.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cached_outputs: BTreeMap<NodeId, Vec<String>>,
 }
 
 /// Where the engine has a Node's result.
@@ -43,6 +48,7 @@ impl Reuse {
             cached: Vec::new(),
             in_flight: Vec::new(),
             new_cost: Estimate::default(),
+            cached_outputs: BTreeMap::new(),
         };
         let mut counted = BTreeSet::new();
         for node in &dag.nodes {

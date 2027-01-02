@@ -23,13 +23,13 @@ use crate::light::Lighting;
 use crate::meshes::{GpuMesh, MeshRenderer};
 use crate::preview::read_pixels;
 use crate::renderer::{Gpu, RenderError};
-use crate::sky::{Sky, SkyMaker};
+use crate::sky::Sky;
 use crate::splats::{AMONG_SPLATS, Layer, PlacedSplats, SplatRenderer};
 use crate::uploads::{Placed, State, Uploads, Wake};
 use crate::view::{Orbit, View, after};
 pub use asset_picture::{AssetPicture, Pictured};
 use drawing::Drawing;
-pub use film::{FilmError, SetFilm};
+pub use film::{FilmError, FilmPasses, SetFilm};
 pub use pick::{Target, light_position};
 use place::{bounds, placed, spec_bounds};
 
@@ -45,9 +45,6 @@ const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SAMPLES: u32 = 4;
 /// How far the grid is seen, in metres.
 const GRID_SEEN: f32 = 40.0;
-/// How much of the GPU's memory panoramas may take, in bytes, as long as they aren't
-/// all shown at once.
-const MAX_SKIES: u64 = 1 << 28;
 
 /// From where a Set is looked at.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -248,12 +245,12 @@ impl SetRenderer {
             &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3],
         );
         let lighting = Lighting::new(&gpu, SAMPLES, DEPTH);
-        let skies = SkyMaker::new(gpu.clone());
+        let skies = gpu.skies(media);
         Ok(SetRenderer {
             display: Display::new(device),
             meshes: MeshRenderer::new(&gpu, &lighting, &splats, SAMPLES, DEPTH),
             splats,
-            skies: Uploads::new(MAX_SKIES, move |file| skies.read(&*media, file)),
+            skies,
             lighting,
             wake: Arc::new(wake),
             lines: lines(true),

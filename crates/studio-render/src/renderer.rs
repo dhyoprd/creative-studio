@@ -3,12 +3,13 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
-use studio_core::{Device, Format, HostStager, StageError, TensorHandle};
+use studio_core::{Device, Format, HostStager, MediaReader, StageError, TensorHandle};
 
 use crate::compositor::{Compositor, Pipelines};
 use crate::meshes::{GpuMesh, MeshUploader};
+use crate::sky::{Sky, SkyMaker};
 use crate::splats::{self, GpuSplat};
 use crate::three_d::ThreeD;
 use crate::uploads::{UploadError, Uploads};
@@ -50,6 +51,11 @@ pub fn shared_device_for<'window>(
     Ok(Gpu::shared(Some(window.into()))?.handles.clone())
 }
 
+struct SkyCache {
+    uploads: Arc<Uploads<Sky>>,
+    reader: Arc<RwLock<Arc<dyn MediaReader>>>,
+}
+
 /// The device and the pipelines built on it.
 pub(crate) struct Gpu {
     handles: SharedDevice,
@@ -61,6 +67,9 @@ pub(crate) struct Gpu {
     pub(crate) meshes: Arc<Uploads<GpuMesh>>,
     /// The same of splats.
     pub(crate) splats: Arc<Uploads<GpuSplat>>,
+    /// The pictures of environments, shared across the Set Viewport and offline
+    /// renders, by their bytes (ADR-0025).
+    skies: OnceLock<SkyCache>,
 }
 
 pub(crate) const UNIFORM: wgpu::BindingType = wgpu::BindingType::Buffer {
@@ -69,10 +78,11 @@ pub(crate) const UNIFORM: wgpu::BindingType = wgpu::BindingType::Buffer {
     min_binding_size: None,
 };
 
-/// How much of the GPU's memory meshes may take, in bytes, as long as they aren't
-/// all drawn at once, and how much splats may.
+/// How much of the GPU's memory meshes, splats, and environment panoramas may
+/// take, in bytes, as long as they aren't all drawn at once.
 const MAX_MESHES: u64 = 1 << 30;
 const MAX_SPLATS: u64 = 1 << 30;
+const MAX_SKIES: u64 = 1 << 28;
 
 impl Gpu {
     /// The process's one device, opened by whatever first needs it and never
@@ -166,7 +176,28 @@ impl Gpu {
             mesh_uploader,
             meshes,
             splats,
+            skies: OnceLock::new(),
         })
+    }
+
+    /// The shared cache of GPU-ready environment panoramas, backed by `media`
+    /// whenever a panorama is decoded for the first time (ADR-0025).
+    pub(crate) fn skies(self: &Arc<Self>, media: Arc<dyn MediaReader>) -> Arc<Uploads<Sky>> {
+        let cache = self.skies.get_or_init(|| {
+            let reader = Arc::new(RwLock::new(media.clone()));
+            let reader_slot = reader.clone();
+            let maker = SkyMaker::new(self.clone());
+            let uploads = Uploads::new(MAX_SKIES, move |file| {
+                let reader = reader_slot
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                maker.read(&*reader, file)
+            });
+            SkyCache { uploads, reader }
+        });
+        *cache.reader.write().unwrap_or_else(|e| e.into_inner()) = media;
+        cache.uploads.clone()
     }
 
     /// A buffer that holds `numbers`.

@@ -323,6 +323,14 @@ impl NodeTypeDescriptor {
         self.input(port) == Some(PortType::Set)
     }
 
+    /// Whether this Node type renders a Set into one or more selectable passes:
+    /// only the passes that a Run uses (or all of them if the Run ends here) are
+    /// rendered, and newly requested passes are added to the cache entry without
+    /// changing the cache key.
+    pub fn renders_set(&self) -> bool {
+        self.inputs.iter().any(|p| p.ty == PortType::Set)
+    }
+
     /// The param naming the Asset whose media a Node of this type outputs, if
     /// it is an Asset source: a type with no inputs and one Asset param.
     pub fn source_param(&self) -> Option<&str> {

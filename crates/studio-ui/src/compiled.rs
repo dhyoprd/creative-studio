@@ -101,6 +101,17 @@ impl Compiled {
         })
     }
 
+    /// The names of the output ports already cached for a multi-pass Node,
+    /// in port declaration order.
+    pub(crate) fn cached_outputs(&self, node: NodeId) -> &[String] {
+        match &self.outcome {
+            Outcome::Routed { reuse, .. } => {
+                reuse.cached_outputs.get(&node).map_or(&[], Vec::as_slice)
+            }
+            Outcome::Invalid(_) => &[],
+        }
+    }
+
     /// What `node` compiled to, if the graph compiles.
     pub(crate) fn node(&self, node: NodeId) -> Option<&DagNode> {
         match &self.outcome {
@@ -225,6 +236,7 @@ pub(crate) mod tests {
             cached: cached.then_some(node).into_iter().collect(),
             in_flight: Vec::new(),
             new_cost: cost,
+            cached_outputs: Default::default(),
         };
         Compiled::routed(dag, reuse)
     }

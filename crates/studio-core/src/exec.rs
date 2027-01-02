@@ -3,8 +3,9 @@
 //! blocks its worker on [`ExecCtx::submit_job`] while the Job runs async in
 //! core's Job layer.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use schemars::JsonSchema;
@@ -22,7 +23,7 @@ use crate::graph::ParamValue;
 use crate::job_layer::JobOrder;
 use crate::jobs::{CharacterImages, FailureKind, JobId, JobPhase, JobRequest, VoiceSource};
 use crate::media::{
-    Frame, FrameRequest, MediaKind, MediaSpec, SampleDepth, SampleStream, SoundFormat,
+    Frame, FrameRequest, MediaKind, MediaReader, MediaSpec, SampleDepth, SampleStream, SoundFormat,
 };
 use crate::node_types::{PortDecl, PortType};
 use crate::poses::PoseTrack;
@@ -271,6 +272,9 @@ pub struct ExecCtx<'a> {
     pub node: &'a DagNode,
     /// The output ports of the Node's type.
     pub(crate) outputs: &'a [PortDecl],
+    /// When `Some`, only these output ports are needed by the current Run (for
+    /// multi-pass Set render Nodes). When `None`, every required output is needed.
+    pub(crate) wanted: Option<&'a BTreeSet<String>>,
     /// This go at running the Node, which hears how its Job ends.
     pub(crate) attempt: &'a Attempt,
     pub(crate) env: &'a NodeEnv,
@@ -450,6 +454,17 @@ impl ExecCtx<'_> {
     /// Where the bytes of `blob` are, for an executor that reads them by itself.
     pub fn file(&self, blob: &BlobHash) -> PathBuf {
         self.env.file(blob)
+    }
+
+    /// Whether the current Run needs the output `port` to be produced.
+    pub fn wants_output(&self, port: &str) -> bool {
+        self.wanted.is_none_or(|wanted| wanted.contains(port))
+    }
+
+    /// The engine's media reader, for an executor that decodes images such as
+    /// environment panoramas.
+    pub fn media_reader(&self) -> Arc<dyn MediaReader> {
+        self.env.media_reader()
     }
 
     /// Tells whoever watches the Run that the Node is `progress` of the way through,
