@@ -564,31 +564,46 @@ impl Targets {
         encoder: &'a mut wgpu::CommandEncoder,
         parts: Parts,
     ) -> wgpu::RenderPass<'a> {
-        let is_last = parts != Parts::First;
-        let store = match is_last {
-            true => wgpu::StoreOp::Discard,
-            false => wgpu::StoreOp::Store,
-        };
-        let (color, depth) = match parts {
-            Parts::Last => (wgpu::LoadOp::Load, wgpu::LoadOp::Load),
-            _ => (wgpu::LoadOp::Clear(BACKGROUND), wgpu::LoadOp::Clear(1.0)),
-        };
-        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("draw a Set"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &self.samples,
-                depth_slice: None,
-                resolve_target: is_last.then_some(&self.canvas),
-                ops: wgpu::Operations { load: color, store },
-            })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &self.depth,
-                depth_ops: Some(wgpu::Operations { load: depth, store }),
-                stencil_ops: None,
-            }),
-            ..Default::default()
-        })
+        let views = [&self.samples, &self.depth, &self.canvas];
+        samples_pass(encoder, "draw a Set", views, parts)
     }
+}
+
+/// A pass that draws `parts` of a picture into its samples and their depth. The last
+/// makes the pixels of the canvas of them.
+fn samples_pass<'a>(
+    encoder: &'a mut wgpu::CommandEncoder,
+    label: &str,
+    [samples, depth, canvas]: [&wgpu::TextureView; 3],
+    parts: Parts,
+) -> wgpu::RenderPass<'a> {
+    let is_last = parts != Parts::First;
+    let store = match is_last {
+        true => wgpu::StoreOp::Discard,
+        false => wgpu::StoreOp::Store,
+    };
+    let (load, load_depth) = match parts {
+        Parts::Last => (wgpu::LoadOp::Load, wgpu::LoadOp::Load),
+        _ => (wgpu::LoadOp::Clear(BACKGROUND), wgpu::LoadOp::Clear(1.0)),
+    };
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: samples,
+            depth_slice: None,
+            resolve_target: is_last.then_some(canvas),
+            ops: wgpu::Operations { load, store },
+        })],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: depth,
+            depth_ops: Some(wgpu::Operations {
+                load: load_depth,
+                store,
+            }),
+            stencil_ops: None,
+        }),
+        ..Default::default()
+    })
 }
 
 /// What needs a GPU with smaller limits than there may be here.

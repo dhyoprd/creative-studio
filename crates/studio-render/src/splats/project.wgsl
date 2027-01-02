@@ -42,6 +42,8 @@ const BESIDE: f32 = 1.2;
 /// The brightest that one is, far beyond what is shown. What no half holds would
 /// spoil a pixel for all that is mixed over it.
 const BRIGHTEST: f32 = 64.0;
+/// The most that one leans. What leans more comes close to the eye itself.
+const STEEPEST: f32 = 0.25;
 /// Of a key, which sorts the nearest last.
 const NOT_SEEN: u32 = 0xffffffffu;
 
@@ -157,7 +159,7 @@ fn project(@builtin(global_invocation_id) id: vec3<u32>) {
     let index = part.first + id.x;
     // Last, and nothing of it is drawn.
     order[index] = vec2(NOT_SEEN, index);
-    shown[index] = Shown(vec3(0.0), 0u, 0u, vec2(0u));
+    shown[index] = Shown(vec3(0.0, 0.0, 1.0), 0u, 0u, 0u, vec2(0u));
 
     let gaussian = gaussian(id.x);
     let at = (part.to_eye * vec4(gaussian.at, 1.0)).xyz;
@@ -188,6 +190,15 @@ fn project(@builtin(global_invocation_id) id: vec3<u32>) {
     var along = select(vec2(xy, middle + spread - xx), vec2(middle + spread - yy, xy), xx >= yy);
     along = select(vec2(1.0, 0.0), normalize(along), dot(along, along) > 1e-12);
 
+    let across = vec2(-along.y, along.x);
+    // On average, all of it that is at one place of the picture is so far ahead.
+    let farther = transpose(sides) * vec3(0.0, 0.0, -1.0);
+    var lean = vec2(
+        dot(farther, along.x * right + along.y * up) / (middle + spread) * long,
+        dot(farther, across.x * right + across.y * up) / max(middle - spread, BLUR) * short,
+    ) / ahead;
+    lean *= min(1.0, STEEPEST / max(length(lean), 1e-6));
+
     let centre = at.xy * share;
     let reach = REACH * long;
     if any(abs(centre) - reach > part.half) {
@@ -200,9 +211,10 @@ fn project(@builtin(global_invocation_id) id: vec3<u32>) {
         colour = encoded(colour);
     }
     shown[index] = Shown(
-        vec3(centre / part.half, depth),
+        vec3(centre / part.half, ahead),
         pack2x16float(along * reach),
-        pack2x16float(vec2(-along.y, along.x) * REACH * short),
+        pack2x16float(across * REACH * short),
+        pack2x16float(lean),
         vec2(pack2x16float(colour.xy), pack2x16float(vec2(colour.z, gaussian.opacity))),
     );
     // The farthest first.

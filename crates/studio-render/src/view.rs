@@ -121,6 +121,11 @@ impl View {
         self.near
     }
 
+    /// The nearest and the farthest that is shown.
+    pub(crate) fn reach(&self) -> [f64; 2] {
+        [self.near, self.far]
+    }
+
     /// Half of what is seen `distance` away, across and up, in metres.
     pub(crate) fn half_at(&self, distance: f64) -> [f64; 2] {
         self.half.map(|half| half * distance)

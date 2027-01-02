@@ -1672,3 +1672,85 @@ fn still_depth_steers_first_image_and_render_set_depth_steers_video_from_it() {
         "depth video should brighten as camera dollies in: first={f0_center}, last={flast_center}"
     );
 }
+
+/// Ticket #343: a Set that holds only splats isn't empty, and every pass of Render Set
+/// and Render Set still shows them.
+#[test]
+fn splat_only_set_is_not_empty_and_renders_all_four_passes() {
+    let splat_ply =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../studio-3d/tests/fixtures/splat.ply");
+    let root = TestRoot::new();
+    let mut studio = InProcess::new(&root.engine);
+    let film = &mut Film::new(&mut studio, root.bundles(), 24, (160, 90));
+    let harbour = Harbour::new(film);
+    film.turn_to(harbour.shots[0]);
+
+    let splat = film.import(&splat_ply);
+    film.send(Command::PlaceSetPiece {
+        project: film.project,
+        holder: SetHolder::Shot(film.shot),
+        asset: splat,
+        name: Some("Cloud".to_owned()),
+        transform: Transform {
+            position: metres([0.0, 0.0, -3.0]),
+            ..Transform::default()
+        },
+    });
+    film.send(Command::SetCamera {
+        project: film.project,
+        shot: film.shot,
+        keys: Some(vec![CameraKey {
+            time: Rational::ZERO,
+            camera: Camera {
+                position: metres([0.0, 0.0, 0.0]),
+                rotation: [
+                    Millionths::ZERO,
+                    Millionths::ZERO,
+                    Millionths::ZERO,
+                    Millionths::ONE,
+                ],
+                ..Camera::default()
+            },
+        }]),
+    });
+
+    let set_src = film.add("set_source", []);
+    let render = film.add(
+        "render_set",
+        [
+            ("duration", ParamValue::Rational(Rational::whole(1))),
+            ("frame_rate", ParamValue::Rational(Rational::whole(4))),
+        ],
+    );
+    let still = film.add("render_set_still", []);
+    film.connect((set_src, "set"), (render, "set"));
+    film.connect((set_src, "set"), (still, "set"));
+    film.set_output(render);
+    film.set_output(still);
+
+    assert!(
+        compile_shot(film).is_ok(),
+        "a splat-only Set must not fail compile as empty"
+    );
+    assert_eq!(run_accepting(film).0, RunOutcome::Succeeded);
+    let outputs = film.newest_take();
+    assert_eq!(outputs.len(), 8, "4 video passes + 4 still passes");
+    // Where there is nothing, every pass is of one colour.
+    for out in &outputs {
+        let Reply::AssetLocated { file, .. } = film.send(Command::LocateAsset {
+            project: film.project,
+            asset: out.asset,
+        }) else {
+            panic!("expected AssetLocated");
+        };
+        let (_, frames) = decode(&file, PixelFormat::Rgb8);
+        assert!(
+            frames[0]
+                .data
+                .chunks(3)
+                .any(|pixel| pixel != &frames[0].data[..3]),
+            "a pass of Node {} shows no splat",
+            out.node
+        );
+    }
+}
