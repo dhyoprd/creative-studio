@@ -49,6 +49,7 @@ fn recipe(encoding: &VideoEncoding) -> Recipe {
                 // FFV1's 8-bit RGB is packed; every target is little-endian.
                 PixelFormat::Rgb8 => AV_PIX_FMT_BGR0,
                 PixelFormat::Rgba8 => AV_PIX_FMT_BGRA,
+                PixelFormat::Gray8 => AV_PIX_FMT_GRAY8,
                 PixelFormat::P010 | PixelFormat::RgbaF32 => unreachable!("{NEVER}"),
             },
             // libav picks how many slices fit the size, but always at least
@@ -99,6 +100,7 @@ fn input_format(format: PixelFormat) -> sys::AVPixelFormat {
         PixelFormat::Nv12 => sys::AVPixelFormat::AV_PIX_FMT_NV12,
         PixelFormat::Rgb8 => sys::AVPixelFormat::AV_PIX_FMT_RGB24,
         PixelFormat::Rgba8 => sys::AVPixelFormat::AV_PIX_FMT_RGBA,
+        PixelFormat::Gray8 => sys::AVPixelFormat::AV_PIX_FMT_GRAY8,
         PixelFormat::P010 | PixelFormat::RgbaF32 => unreachable!("{NEVER}"),
     }
 }
@@ -247,6 +249,8 @@ impl Encoder {
         }
 
         let rgb = is_rgb(recipe.pixel_format);
+        // Grey keeps every step there is. Only YUV has video's limited range.
+        let is_full = rgb || recipe.pixel_format == sys::AVPixelFormat::AV_PIX_FMT_GRAY8;
         // SAFETY: `codec` is freshly allocated and not yet opened.
         unsafe {
             let ctx = &mut *encoder.codec;
@@ -263,13 +267,14 @@ impl Encoder {
             if (*(*format).oformat).flags & sys::AVFMT_GLOBALHEADER as c_int != 0 {
                 ctx.flags |= sys::AV_CODEC_FLAG_GLOBAL_HEADER as c_int;
             }
-            if rgb {
-                ctx.colorspace = sys::AVColorSpace::AVCOL_SPC_RGB;
-                ctx.color_range = sys::AVColorRange::AVCOL_RANGE_JPEG;
-            } else {
-                ctx.colorspace = color_space(encoding.color.matrix);
-                ctx.color_range = sys::AVColorRange::AVCOL_RANGE_MPEG;
-            }
+            ctx.colorspace = match rgb {
+                true => sys::AVColorSpace::AVCOL_SPC_RGB,
+                false => color_space(encoding.color.matrix),
+            };
+            ctx.color_range = match is_full {
+                true => sys::AVColorRange::AVCOL_RANGE_JPEG,
+                false => sys::AVColorRange::AVCOL_RANGE_MPEG,
+            };
             (*format).flags |= sys::AVFMT_FLAG_BITEXACT as c_int;
         }
 
@@ -366,8 +371,8 @@ impl Encoder {
         }
         // YUV output is in the encoding's matrix, limited range: RGB is
         // converted into it and YUV keeps its samples. RGB repacked into RGB
-        // needs no matrix.
-        if !rgb {
+        // needs no matrix, and grey stays as it is.
+        if !is_full {
             let full_in = c_int::from(encoding.color.range == ColorRange::Full);
             // SAFETY: a fresh context and static tables.
             unsafe {
@@ -377,7 +382,7 @@ impl Encoder {
                     table,
                     full_in,
                     table,
-                    0,
+                    c_int::from(is_full),
                     0,
                     1 << 16,
                     1 << 16,
@@ -425,6 +430,10 @@ impl Encoder {
             PixelFormat::Rgba8 => (
                 [base, ptr::null(), ptr::null(), ptr::null()],
                 [self.width * 4, 0, 0, 0],
+            ),
+            PixelFormat::Gray8 => (
+                [base, ptr::null(), ptr::null(), ptr::null()],
+                [self.width, 0, 0, 0],
             ),
             PixelFormat::P010 | PixelFormat::RgbaF32 => unreachable!("{NEVER}"),
         };

@@ -368,6 +368,10 @@ pub enum PixelFormat {
     /// light that is there all the same, such as a flame's. Pictures are read
     /// in it, and nothing is written in it.
     RgbaF32,
+    /// One sample per pixel, full range: how bright it is, from 0 for black to 255
+    /// for white. Of colours that is their luma by BT.709, whatever they were kept
+    /// in, and how transparent they are is left out.
+    Gray8,
 }
 
 /// The YUV matrix that relates a frame's luma and chroma to RGB.
@@ -393,10 +397,10 @@ pub enum ColorRange {
 /// compositor converts them correctly (ADR-0015).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ColorMeta {
-    /// For NV12 and P010, the matrix its samples are in. For RGB layouts, the matrix
-    /// the source was converted from.
+    /// For NV12 and P010, the matrix its samples are in. For the other layouts, the
+    /// matrix the source was converted from.
     pub matrix: YuvMatrix,
-    /// [`ColorRange::Limited`] for NV12 and P010, [`ColorRange::Full`] for RGB.
+    /// [`ColorRange::Limited`] for NV12 and P010, [`ColorRange::Full`] for the others.
     pub range: ColorRange,
 }
 
@@ -409,6 +413,7 @@ impl PixelFormat {
             PixelFormat::Rgb8 => w * h * 3,
             PixelFormat::Nv12 => w * h + 2 * w.div_ceil(2) * h.div_ceil(2),
             PixelFormat::RgbaF32 => w * h * 16,
+            PixelFormat::Gray8 => w * h,
             PixelFormat::P010 => 2 * (w * h + 2 * w.div_ceil(2) * h.div_ceil(2)),
         }
     }
@@ -748,12 +753,11 @@ pub trait MediaWriter: Send + Sync {
     ) -> Result<Box<dyn MediaSink>, MediaError>;
 
     /// Starts writing `file` as [`create`](MediaWriter::create) does, with sound
-    /// as the sink is given it by [`MediaSink::write_sound`]. In WebM that is
-    /// Opus at 192 kb/s, and what the encoder adds of its own is marked, so that
-    /// the sound starts with the first Frame and is as long as it was given.
-    /// Fails with [`MediaError::InvalidRequest`] for a sample rate it can't
-    /// write, and with [`MediaError::Unsupported`] for a codec whose files take
-    /// no sound.
+    /// as the sink is given it by [`MediaSink::write_sound`]. The sound starts with
+    /// the first Frame and is as long as it was given. Beside FFV1 every sample is
+    /// kept as it is, at any rate. In WebM it is Opus at 192 kb/s, and what the
+    /// encoder adds of its own is marked. Fails with [`MediaError::InvalidRequest`]
+    /// for a sample rate it can't write.
     fn create_with_sound(
         &self,
         file: &Path,
@@ -784,9 +788,24 @@ pub trait MediaWriter: Send + Sync {
         end: Rational,
     ) -> Result<Box<dyn MediaSink>, MediaError>;
 
+    /// Starts writing `file` as [`create_timed`](MediaWriter::create_timed) does,
+    /// with sound as [`create_with_sound`](MediaWriter::create_with_sound) says.
+    fn create_timed_with_sound(
+        &self,
+        file: &Path,
+        encoding: &VideoEncoding,
+        end: Rational,
+        sound: SoundFormat,
+    ) -> Result<Box<dyn MediaSink>, MediaError> {
+        let _ = (file, encoding, end, sound);
+        Err(MediaError::Unsupported {
+            reason: "this writer writes no sound".to_owned(),
+        })
+    }
+
     /// Writes `frame` to `file` as a still, replacing anything there. It is
     /// lossless: a reader gives every sample back as it was, alpha too.
-    /// Takes the RGB layouts of 8 bits and fails with
+    /// Takes [`PixelFormat::Gray8`] and the RGB layouts of 8 bits, and fails with
     /// [`MediaError::Unsupported`] for the others, which it wouldn't keep
     /// exactly. The time the Frame starts at is not kept. Leaves no file if it
     /// fails.

@@ -14,7 +14,8 @@ use crate::asset;
 use crate::blobs::BlobStore;
 use crate::exec::{ExecError, MediaRef, Supervisor, Value, Values};
 use crate::media::{
-    Frame, FrameRequest, MediaReader, MediaSink, MediaSpec, MediaWriter, VideoCodec, VideoEncoding,
+    Frame, FrameRequest, FrameStream, MediaReader, MediaSink, MediaSpec, MediaWriter, SampleStream,
+    SoundFormat, VideoCodec, VideoEncoding, VideoSound,
 };
 use crate::preview::PreviewSink;
 use crate::time::Rational;
@@ -47,13 +48,178 @@ impl FrameIo<'_> {
     }
 }
 
+/// Media whose Frames are read, and how.
+#[derive(Debug, Clone, Copy)]
+pub struct FramesOf<'a> {
+    pub media: &'a MediaRef,
+    pub request: FrameRequest,
+}
+
+/// Media that is gone through together, for
+/// [`ExecCtx::map_together`](crate::ExecCtx::map_together).
+#[derive(Debug, Clone, Copy)]
+pub struct Together<'a> {
+    /// Each of its Frames is mapped, and what comes of it has its time and lasts as
+    /// long.
+    pub lead: FramesOf<'a>,
+    /// What is read beside it: of a still always its Frame, and of a video the one
+    /// that shows at the time.
+    pub beside: &'a [FramesOf<'a>],
+    /// Whether the sound of a `lead` that has one goes along with its Frames.
+    pub keeps_sound: bool,
+}
+
+/// How far apart two containers can put Frames that start at the same time: each
+/// keeps times to the millisecond, or better.
+const ROUNDING: (i64, u32) = (1, 1000);
+
+/// The Frames of media read beside another.
+struct Beside {
+    stream: Box<dyn FrameStream>,
+    /// When a video is over. A still has no end.
+    end: Option<Rational>,
+    /// The Frame that shows, or `None` once it is over.
+    shown: Option<Frame>,
+}
+
+impl Beside {
+    fn open(io: &FrameIo<'_>, read: &FramesOf<'_>) -> Result<Beside, ExecError> {
+        let end = match &read.media.spec {
+            MediaSpec::Video(video) => Some(video.duration),
+            MediaSpec::Image(_) => None,
+            other => return Err(frameless(other)),
+        };
+        let mut stream = open(io, read)?;
+        let shown = match end {
+            Some(_) => None,
+            None => stream.next_frame().map_err(failed("decode the input"))?,
+        };
+        Ok(Beside { stream, end, shown })
+    }
+
+    fn go_to(&mut self, time: Rational) -> Result<(), ExecError> {
+        let Some(end) = self.end else {
+            return Ok(());
+        };
+        if time >= end {
+            self.shown = None;
+            return Ok(());
+        }
+        // The Frame that starts here may say that it starts a moment later.
+        let (num, den) = ROUNDING;
+        let rounding = Rational::new(num, den).expect("a non-zero denominator");
+        let time = time.checked_add(rounding).unwrap_or(time);
+        let shown = self.stream.frame_at(time);
+        self.shown = shown.map_err(failed("decode the input"))?;
+        Ok(())
+    }
+}
+
+/// The sound that goes along with Frames being written.
+struct Along {
+    stream: Box<dyn SampleStream>,
+    format: SoundFormat,
+    /// How many samples of each channel are written, and where it is cut if it is.
+    written: u64,
+    cut: Option<u64>,
+    block: Vec<f32>,
+}
+
+/// The samples of each channel that are copied at a time.
+const BLOCK: usize = 8192;
+
+impl Along {
+    /// The sound of the `media`, unless it has none. It is cut at `end`, if there is
+    /// one, and else is as long as it was, past the last Frame too.
+    fn of(
+        io: &FrameIo<'_>,
+        supervisor: &dyn Supervisor,
+        media: &MediaRef,
+        end: Option<Rational>,
+    ) -> Result<Option<Along>, ExecError> {
+        let MediaSpec::Video(video) = &media.spec else {
+            return Ok(None);
+        };
+        let file = io.blobs.path(&media.blob);
+        let sound = match &video.sound {
+            Some(sound) => Some(sound.clone()),
+            None => {
+                let cancelled = || supervisor.is_cancelled();
+                let measured = (io.reader)
+                    .measure_sound(&file, &cancelled)
+                    .map_err(failed("measure the sound"))?;
+                goes_on(supervisor)?;
+                measured
+            }
+        };
+        let Some(VideoSound::Heard(sound)) = sound else {
+            return Ok(None);
+        };
+        let format = SoundFormat::of(&sound);
+        let opened = io.reader.open_sound(&file, format);
+        Ok(Some(Along {
+            stream: opened.map_err(failed("open the sound"))?,
+            format,
+            written: 0,
+            cut: end.map(|end| format.first_sample(end)),
+            block: vec![0.0; BLOCK * format.layout.channels()],
+        }))
+    }
+
+    /// Copies the sound into `sink` past `time`, or to its end.
+    fn copy(
+        &mut self,
+        sink: &mut dyn MediaSink,
+        supervisor: &dyn Supervisor,
+        time: Option<Rational>,
+    ) -> Result<(), ExecError> {
+        let until = time.map_or(u64::MAX, |time| self.format.first_sample(time));
+        let until = until.min(self.cut.unwrap_or(u64::MAX));
+        let channels = self.format.layout.channels();
+        while self.written < until {
+            goes_on(supervisor)?;
+            let left = self.cut.map_or(u64::MAX, |cut| cut - self.written);
+            let room = usize::try_from(left).unwrap_or(BLOCK).min(BLOCK);
+            let read = self.stream.read(&mut self.block[..room * channels]);
+            let read = read.map_err(failed("decode the sound"))?;
+            if read == 0 {
+                break;
+            }
+            let samples = &self.block[..read * channels];
+            sink.write_sound(samples)
+                .map_err(failed("write the sound"))?;
+            self.written += read as u64;
+        }
+        Ok(())
+    }
+}
+
+fn open(io: &FrameIo<'_>, read: &FramesOf<'_>) -> Result<Box<dyn FrameStream>, ExecError> {
+    let opened = io
+        .reader
+        .open(&io.blobs.path(&read.media.blob), read.request);
+    opened.map_err(failed("open the input"))
+}
+
+/// What is wrong with media that was given as something with Frames. Compile refuses
+/// the connection that would bring it.
+fn frameless(spec: &MediaSpec) -> ExecError {
+    ExecError::failed(match spec {
+        MediaSpec::Audio(_) => "audio has no Frames",
+        _ => "3D media has no Frames",
+    })
+}
+
+fn goes_on(supervisor: &dyn Supervisor) -> Result<(), ExecError> {
+    match supervisor.is_cancelled() {
+        true => Err(ExecError::Cancelled),
+        false => Ok(()),
+    }
+}
+
 /// Reads `input` from `io.blobs` as `request` asks, and writes what `map`
-/// makes of each of its Frames, ingested into `io.blobs`: a video as FFV1, each
-/// Frame at the time it had, and a still as a PNG. A video is cut at `end`, if
-/// there is one, and else is as long as it was. The first mapped Frame goes to
-/// `io.previews` on a stream of its own, which the `supervisor` is told of.
-/// Stops between Frames, or before it keeps the output, once the `supervisor`
-/// is cancelled.
+/// makes of each of its Frames, as [`map_together`] does. A video is cut at `end`, if
+/// there is one, and else is as long as it was.
 pub(crate) fn map_frames(
     io: &FrameIo<'_>,
     supervisor: &dyn Supervisor,
@@ -62,32 +228,55 @@ pub(crate) fn map_frames(
     end: Option<Rational>,
     mut map: impl FnMut(Frame) -> Result<Frame, ExecError>,
 ) -> Result<MediaRef, ExecError> {
+    let alone = Together {
+        lead: FramesOf {
+            media: input,
+            request,
+        },
+        beside: &[],
+        keeps_sound: false,
+    };
+    map_together(io, supervisor, &alone, end, |frame, _| map(frame))
+}
+
+/// Writes what `map` makes of each Frame of the lead of `read` and of those that
+/// show beside it at the time, `None` of a video that is over. It is ingested into
+/// `io.blobs`: a video as FFV1, each Frame at the time it had, and a still as a PNG. A
+/// video is cut at `end`, if there is one, and else is as long as the lead. The first
+/// mapped Frame goes to `io.previews` on a stream of its own, which the `supervisor` is
+/// told of. Stops between Frames, or before it keeps the output, once the `supervisor`
+/// is cancelled.
+pub(crate) fn map_together(
+    io: &FrameIo<'_>,
+    supervisor: &dyn Supervisor,
+    read: &Together<'_>,
+    end: Option<Rational>,
+    mut map: impl FnMut(Frame, &[Option<&Frame>]) -> Result<Frame, ExecError>,
+) -> Result<MediaRef, ExecError> {
+    let input = read.lead.media;
     let video = match &input.spec {
         MediaSpec::Video(video) => Some(video),
         MediaSpec::Image(_) => None,
-        // Compile refuses the connection that would bring it here.
-        MediaSpec::Audio(_) => return Err(ExecError::failed("audio has no Frames")),
-        MediaSpec::Mesh(_) | MediaSpec::Splat(_) => {
-            return Err(ExecError::failed("3D media has no Frames"));
-        }
+        other => return Err(frameless(other)),
     };
-    let end = end.or(video.map(|video| video.duration));
     // Dropped with everything in it, however this ends.
     let workspace = io.blobs.workspace().map_err(failed("make a workspace"))?;
     let file = workspace.path().join(match video {
         Some(_) => "mapped.mkv",
         None => "mapped.png",
     });
-    let mut frames = io
-        .reader
-        .open(&io.blobs.path(&input.blob), request)
-        .map_err(failed("open the input"))?;
+    let mut frames = open(io, &read.lead)?;
+    let beside = read.beside.iter().map(|read| Beside::open(io, read));
+    let mut beside = beside.collect::<Result<Vec<_>, _>>()?;
+    let mut sound = match read.keeps_sound {
+        true => Along::of(io, supervisor, input, end)?,
+        false => None,
+    };
+    let end = end.or(video.map(|video| video.duration));
     let mut sink: Option<Box<dyn MediaSink>> = None;
     let mut has_any = false;
     loop {
-        if supervisor.is_cancelled() {
-            return Err(ExecError::Cancelled);
-        }
+        goes_on(supervisor)?;
         let Some(frame) = frames.next_frame().map_err(failed("decode the input"))? else {
             break;
         };
@@ -95,7 +284,16 @@ pub(crate) fn map_frames(
             break;
         }
         let pts = frame.pts;
-        let mapped = Frame { pts, ..map(frame)? };
+        for beside in &mut beside {
+            beside.go_to(pts)?;
+            goes_on(supervisor)?;
+        }
+        let shown: Vec<_> = beside.iter().map(|beside| beside.shown.as_ref()).collect();
+        let mapped = Frame {
+            pts,
+            ..map(frame, &shown)?
+        };
+        goes_on(supervisor)?;
         if !has_any {
             io.preview(supervisor, &mapped);
         }
@@ -105,7 +303,12 @@ pub(crate) fn map_frames(
             // The first mapped Frame says what the video holds.
             (None, Some(video), Some(end)) => {
                 let encoding = lossless(&mapped, video.frame_rate);
-                let created = io.writer.create_timed(&file, &encoding, end);
+                let created = match &sound {
+                    Some(sound) => {
+                        (io.writer).create_timed_with_sound(&file, &encoding, end, sound.format)
+                    }
+                    None => io.writer.create_timed(&file, &encoding, end),
+                };
                 sink.insert(created.map_err(failed("write the output"))?)
             }
             (None, ..) => {
@@ -116,15 +319,19 @@ pub(crate) fn map_frames(
         };
         sink.write_frame(&mapped)
             .map_err(failed("write the output"))?;
+        if let Some(sound) = &mut sound {
+            sound.copy(&mut **sink, supervisor, Some(pts))?;
+        }
     }
     if !has_any {
         return Err(ExecError::failed("the input has no frames"));
     }
     // A still is over after its Frame, with no look at this in between.
-    if supervisor.is_cancelled() {
-        return Err(ExecError::Cancelled);
-    }
-    if let Some(sink) = sink {
+    goes_on(supervisor)?;
+    if let Some(mut sink) = sink {
+        if let Some(sound) = &mut sound {
+            sound.copy(&mut *sink, supervisor, None)?;
+        }
         sink.finish().map_err(failed("write the output"))?;
     }
     io.keep(&file)
@@ -148,17 +355,13 @@ pub(crate) fn keep_outputs(
     supervisor: &dyn Supervisor,
     made: &[(&str, Unkept)],
 ) -> Result<Values, ExecError> {
-    let goes_on = || match supervisor.is_cancelled() {
-        true => Err(ExecError::Cancelled),
-        false => Ok(()),
-    };
     let prepared = made.iter().map(|(port, made)| {
-        goes_on()?;
+        goes_on(supervisor)?;
         let prepared = asset::prepare(io.blobs, io.reader, &made.file);
         Ok((port, prepared.map_err(failed("ingest the output"))?))
     });
     let prepared = prepared.collect::<Result<Vec<_>, _>>()?;
-    goes_on()?;
+    goes_on(supervisor)?;
     let kept = prepared.into_iter().map(|(port, prepared)| {
         let kept = prepared.place().map_err(failed("ingest the output"))?;
         Ok(((*port).to_owned(), Value::Media(kept.into())))
@@ -183,9 +386,7 @@ pub(crate) fn make_video(
     let file = folder.path().join("made.mkv");
     let mut sink: Option<Box<dyn MediaSink>> = None;
     for number in 0..frames {
-        if supervisor.is_cancelled() {
-            return Err(ExecError::Cancelled);
-        }
+        goes_on(supervisor)?;
         let pts = length.checked_mul(Rational::whole(number.into()));
         let pts = pts.ok_or_else(|| ExecError::failed("the video is too long"))?;
         let frame = Frame {
@@ -204,9 +405,7 @@ pub(crate) fn make_video(
         sink.write_frame(&frame)
             .map_err(failed("write the output"))?;
     }
-    if supervisor.is_cancelled() {
-        return Err(ExecError::Cancelled);
-    }
+    goes_on(supervisor)?;
     let sink = sink.ok_or_else(|| ExecError::failed("the video it makes has no Frames"))?;
     sink.finish().map_err(failed("write the output"))?;
     Ok(Unkept {
@@ -222,9 +421,7 @@ pub(crate) fn make_still(
     supervisor: &dyn Supervisor,
     frame: Frame,
 ) -> Result<Unkept, ExecError> {
-    if supervisor.is_cancelled() {
-        return Err(ExecError::Cancelled);
-    }
+    goes_on(supervisor)?;
     let frame = Frame {
         pts: Rational::ZERO,
         ..frame

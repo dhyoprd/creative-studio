@@ -215,6 +215,19 @@ fn rgb_and_rgba_frames_show_as_they_are() {
     ));
 }
 
+#[test]
+fn a_frame_of_one_channel_shows_as_grey() {
+    let registry = TextureRegistry::new();
+    let grey = shown(
+        &registry,
+        &frame(3, 1, PixelFormat::Gray8, vec![0, 90, 255]),
+    );
+    for (x, light) in [0, 90, 255].into_iter().enumerate() {
+        let here = at(&grey, x as u32, 0);
+        assert!(near(here, [light, light, light, 255], 1), "{here:?}");
+    }
+}
+
 /// One in linear light as what a screen makes of it.
 #[test]
 fn a_frame_in_linear_light_shows_what_a_screen_can_of_it() {

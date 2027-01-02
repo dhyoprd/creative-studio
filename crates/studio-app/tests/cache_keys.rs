@@ -7,6 +7,9 @@
 //!
 //! Ticket #326: nor those of M5's, with speech, sound and lip-sync. Their list
 //! was taken before there was 3D media.
+//!
+//! Ticket #374: nor those of M6's, which film a Set and make shapes. Their list was
+//! taken before there were Masks.
 
 mod common;
 
@@ -19,8 +22,9 @@ use studio_core::{
     CameraFit, CameraForm, CameraMove, Capability, CharacterLimits, CharacterReference,
     Circumstances, ControlKind, ControlLimits, Crop, Date, DrivingAudio, EndpointDescriptor,
     Machine, Millionths, MoveDirection, NodeId, NodeRegistry, ParamValue, PortDecl, PortType,
-    ProjectId, ProviderId, ProviderVoice, Rational, Resolution, ResolutionChoice, Share, ShotId,
-    Strength, StrengthRange, VoiceChoice, VoiceReference, VoiceSet, compile,
+    ProjectId, ProviderId, ProviderVoice, Rational, Resolution, ResolutionChoice, SetHolder, Share,
+    ShotId, SimpleShape, Strength, StrengthRange, ThreeDKind, ThreeDLimits, Transform, VoiceChoice,
+    VoiceReference, VoiceSet, compile,
 };
 
 /// An Endpoint for every Capability of M1 to M3, each with the id and the
@@ -602,6 +606,109 @@ const GOLDEN_OF_M5: [(&str, &str); 16] = [
     ),
 ];
 
+/// An Endpoint for every Capability that M6's graph asks for.
+fn endpoints_of_m6() -> Vec<EndpointDescriptor> {
+    let mut all = endpoints_of_m5();
+    let three_d = [Capability::ImageTo3D];
+    let mut shape = EndpointDescriptor::new("golden/shape", "golden", "shape", "1", &three_d);
+    shape.limits.three_d = ThreeDLimits {
+        kinds: vec![ThreeDKind::Mesh],
+        ..ThreeDLimits::default()
+    };
+    all.push(shape);
+    all
+}
+
+/// A project whose one Shot has a Set with a box in it, and Nodes of every type of
+/// M6, and the names they have here.
+fn graph_of_m6(root: &TestRoot) -> (ProjectId, ShotId, Vec<(&'static str, NodeId)>) {
+    let (project, _, _) = root.create("Golden M6", "");
+    let shot = root.create_shot(project, None, "Lighthouse").unwrap();
+    let still =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lighthouse.png");
+    let asset = root.import(project, still);
+    let added = root.send(Command::AddSimpleShape {
+        project,
+        shape: SimpleShape::Box,
+    });
+    let Ok(Reply::AssetKept { asset: block, .. }) = added else {
+        panic!("expected AssetKept, got {added:?}");
+    };
+    root.send(Command::PlaceSetPiece {
+        project,
+        holder: SetHolder::Shot(shot),
+        asset: block,
+        name: Some("Block".to_owned()),
+        transform: Transform::default(),
+    })
+    .unwrap();
+
+    let add = |node_type, params| add_with(root, project, shot, node_type, params);
+    let source = add("asset_source", vec![("asset", ParamValue::Asset(asset))]);
+    let set = add("set_source", vec![]);
+    let filmed = add("render_set", vec![]);
+    let still = add("render_set_still", vec![]);
+    let depth = add("depth_map", vec![]);
+    let lifted = add("depth_to_mesh", vec![]);
+    let shape = add("image_to_3d", vec![]);
+    let steered = add("image_to_video", vec![]);
+    let prompt = add("prompt", vec![]);
+    for (from, to) in [
+        ((set, "set"), (filmed, "set")),
+        ((set, "set"), (still, "set")),
+        ((still, "guide"), (depth, "media")),
+        ((still, "guide"), (lifted, "image")),
+        ((still, "depth"), (lifted, "depth")),
+        ((source, "media"), (shape, "front")),
+        ((prompt, "text"), (steered, "prompt")),
+        ((still, "guide"), (steered, "first_image")),
+        ((filmed, "depth"), (steered, "depth")),
+    ] {
+        root.connect(project, shot, from, to);
+    }
+    let nodes = vec![
+        ("set source", set),
+        ("render set", filmed),
+        ("render set still", still),
+        ("depth of a still of the Set", depth),
+        ("depth to mesh", lifted),
+        ("image to 3D", shape),
+        ("image to video by the Set's depth", steered),
+    ];
+    (project, shot, nodes)
+}
+
+const GOLDEN_OF_M6: [(&str, &str); 7] = [
+    (
+        "set source",
+        "ee7f02b8eb2699cf46c323ed30cecd39ec016101701f89a4c260bdecc6744c44",
+    ),
+    (
+        "render set",
+        "b12ab768a7424632dc123dc4b969c9c8f4a8a88954db2950bc0a26bbe1aec850",
+    ),
+    (
+        "render set still",
+        "bd978b587c7cac9a784f48a692a0a356b11fb67b08c6a5d4691aa4baf7136bd8",
+    ),
+    (
+        "depth of a still of the Set",
+        "6463a8725a0a798d96c3781c9c6310396bf4927c9fe86e63d693e0f06b6a3546",
+    ),
+    (
+        "depth to mesh",
+        "6c56c2d52432fc0687d6ad5a3b97e9d4e6e34797bdfd8309f2001dbe8e17e57d",
+    ),
+    (
+        "image to 3D",
+        "9c2c8f9a5902b02dee73a82fff14b71d3b3855b6be9a6c30fc16158627e47fde",
+    ),
+    (
+        "image to video by the Set's depth",
+        "744d06b1b067e2a481e7a5769cd3915084effd7153fb21c641786ec72c34cfde",
+    ),
+];
+
 fn golden() -> Vec<(&'static str, String)> {
     GOLDEN.map(|(name, key)| (name, key.to_owned())).into()
 }
@@ -632,6 +739,17 @@ fn every_key_of_a_graph_of_m5_is_as_it_was() {
     let keys = keys_of(&root, graph_of_m5(&root), &node_types, &endpoints_of_m5());
 
     let golden = GOLDEN_OF_M5.map(|(name, key)| (name, key.to_owned()));
+    assert_eq!(keys, golden);
+}
+
+#[test]
+fn every_key_of_a_graph_of_m6_is_as_it_was() {
+    let root = TestRoot::new();
+    let node_types = studio_app::nodes::node_types();
+
+    let keys = keys_of(&root, graph_of_m6(&root), &node_types, &endpoints_of_m6());
+
+    let golden = GOLDEN_OF_M6.map(|(name, key)| (name, key.to_owned()));
     assert_eq!(keys, golden);
 }
 
