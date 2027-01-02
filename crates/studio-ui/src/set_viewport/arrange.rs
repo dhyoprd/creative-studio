@@ -249,9 +249,9 @@ fn elsewhere(piece: Arranged, put: Put, camera: &Camera, screen: &Screen) -> Opt
         }
         Put::AtTheCamera => {
             to.position = camera.position;
-            // A camera looks along its own -z and the front of an Asset is at z, so
-            // pushed away from the camera it faces it. What was lifted out of a picture
-            // is at -z, and so is where the camera saw it.
+            // The front of an Asset is at its z and a camera looks along its own -z, so
+            // the Asset faces the camera once it is moved ahead of it. What a picture was
+            // lifted into is at -z, which is where the camera saw it.
             to.rotation = camera.rotation;
         }
     }

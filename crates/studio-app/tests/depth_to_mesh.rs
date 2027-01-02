@@ -320,7 +320,7 @@ fn the_inspector_says_what_the_camera_makes_of_them() {
     let header = ui.painted_at(&format!("Depth to mesh #{node}"))[0].center();
     ui.click_at(header);
     ui.settle();
-    assert!(ui.mentions("0 mm: the lens of the camera"));
+    assert!(ui.mentions("0 mm: as much as the camera sees"));
     assert!(ui.mentions("35 mm now"));
     assert!(ui.mentions("4 m now"));
 }

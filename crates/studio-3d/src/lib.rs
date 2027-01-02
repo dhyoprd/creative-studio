@@ -35,6 +35,11 @@ pub fn node_types() -> Vec<(NodeTypeDescriptor, Arc<dyn Executor>)> {
     ]
 }
 
+/// What a `node` without something that it needs says.
+fn missing(node: &str, what: &str) -> ExecError {
+    ExecError::failed(format!("the {node} Node has no {what}"))
+}
+
 fn set_source() -> NodeTypeDescriptor {
     NodeTypeDescriptor {
         ordered_params: Vec::new(),

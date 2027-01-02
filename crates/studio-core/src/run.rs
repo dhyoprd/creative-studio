@@ -911,10 +911,7 @@ impl NodeEnv {
         }
         let made = asset::ingest_three_d(&self.home.blobs, &*self.three_d_reader, bytes);
         let made = made.map_err(failed("ingest the output"))?;
-        Ok(MediaRef {
-            blob: made.blob,
-            spec: made.spec,
-        })
+        Ok(made.into())
     }
 
     /// Where the Node's Frames come from and go, and are previewed.

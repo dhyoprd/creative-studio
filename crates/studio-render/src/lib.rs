@@ -23,4 +23,4 @@ pub use set_view::{
     Target, light_position,
 };
 pub use three_d::{Gaussian, Mesh, PictureMesh, Splat, Surface, ThreeD, Vertex};
-pub use view::{Matrix, Orbit, View};
+pub use view::{LENS_REACH, Matrix, Orbit, View};

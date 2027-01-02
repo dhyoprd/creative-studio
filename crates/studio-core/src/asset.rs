@@ -93,6 +93,15 @@ pub(crate) struct Ingested {
     pub(crate) spec: MediaSpec,
 }
 
+impl From<Ingested> for MediaRef {
+    fn from(ingested: Ingested) -> MediaRef {
+        MediaRef {
+            blob: ingested.blob,
+            spec: ingested.spec,
+        }
+    }
+}
+
 /// What reads the media that comes from outside, which may be of any kind, and
 /// what ships with the app.
 #[derive(Clone)]

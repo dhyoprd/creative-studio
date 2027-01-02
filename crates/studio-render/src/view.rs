@@ -9,7 +9,7 @@ use crate::solid::Ray;
 pub type Matrix = [[f64; 4]; 4];
 
 /// The nearest and farthest that the lens view shows, in metres.
-const LENS_REACH: (f64, f64) = (0.05, 10_000.0);
+pub const LENS_REACH: (f64, f64) = (0.05, 10_000.0);
 /// The same for the view from outside, as shares of how far away it is.
 const OUTSIDE_REACH: (f64, f64) = (0.01, 1_000.0);
 /// How much of the world the view from outside takes in along the picture's

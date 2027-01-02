@@ -41,10 +41,7 @@ impl FrameIo<'_> {
     fn keep(&self, file: &Path) -> Result<MediaRef, ExecError> {
         let ingested = asset::ingest(self.blobs, self.reader, file);
         let ingested = ingested.map_err(failed("ingest the output"))?;
-        Ok(MediaRef {
-            blob: ingested.blob,
-            spec: ingested.spec,
-        })
+        Ok(ingested.into())
     }
 }
 

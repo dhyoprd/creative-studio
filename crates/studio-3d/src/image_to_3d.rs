@@ -9,6 +9,8 @@ use studio_core::{
     ParamValue, PortDecl, PortType, SideImage, SideView, ThreeDKind, ThreeDWish, Value, Values,
 };
 
+use crate::missing;
+
 /// A generic Job Node for `Capability::ImageTo3D`: a mesh or a splat, as its
 /// `kind` param says, of the thing on its `front` input. What it looks like from
 /// its left, its back and its right may be on the inputs of those names. Its
@@ -43,7 +45,6 @@ pub(crate) fn node_type() -> (NodeTypeDescriptor, Arc<dyn Executor>) {
 /// The Node's Job. The size of an image that wasn't known at compile is only
 /// now held against those the Endpoint takes.
 fn request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobRequest, ExecError> {
-    let missing = |what| ExecError::failed(format!("the {IMAGE_TO_3D} Node has no {what}"));
     let image = |port: &str| -> Result<Option<MediaRef>, ExecError> {
         let Some(image) = inputs.get(port).and_then(Value::as_media) else {
             return Ok(None);
@@ -53,7 +54,7 @@ fn request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobRequest, ExecError> 
         }
         Ok(Some(image.clone()))
     };
-    let front = image(FRONT_INPUT)?.ok_or_else(|| missing(FRONT_INPUT))?;
+    let front = image(FRONT_INPUT)?.ok_or_else(|| missing(IMAGE_TO_3D, FRONT_INPUT))?;
     let mut sides = Vec::new();
     for view in SideView::ALL {
         let image = image(view.input())?;

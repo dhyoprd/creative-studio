@@ -92,8 +92,8 @@ pub const INSTRUMENTAL_PARAM: &str = "instrumental";
 /// sensor, that a Node takes a picture to be made with. Compile resolves 0 to
 /// that of the Shot's camera at its first key, or of a new camera in a Cue.
 pub const FOCAL_LENGTH_PARAM: &str = "focal_length";
-/// The same for how far away, in metres, what the picture is of is. Compile
-/// resolves 0 to how far that camera is focused.
+/// The number param with how far away, in metres, the subject of a picture is.
+/// Compile resolves 0 to how far that camera is focused.
 pub const SUBJECT_DISTANCE_PARAM: &str = "subject_distance";
 /// The resolved param compile gives each generation Node that makes video:
 /// the Edit Rate.
