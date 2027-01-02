@@ -21,7 +21,7 @@ use crate::renderer::{Gpu, UNIFORM};
 use crate::three_d::{Gaussian, Splat};
 use crate::uploads::{Placed, RETRY, Strips, Taking, UploadError, made};
 use crate::view::{View, after, apply, inverse};
-pub(crate) use map::SplatMaps;
+pub(crate) use map::{MapPipelines, SplatMaps};
 use sort::{PAIR, Sort, Sorting};
 
 /// How many bytes a Gaussian takes without its harmonics, and what of it is shown in
@@ -239,6 +239,7 @@ struct Scratches {
 }
 
 /// How things are bound.
+#[derive(Clone)]
 struct Layouts {
     /// What the Gaussians of a picture came to be.
     drawn: wgpu::BindGroupLayout,
@@ -517,6 +518,23 @@ impl SplatRenderer {
             layouts,
             depth,
             most: most(device),
+            scratches: Mutex::default(),
+        }
+    }
+
+    /// Another with the same pipelines, which take long to make. It has pictures of its
+    /// own, so both can draw at once.
+    pub(crate) fn another(&self) -> SplatRenderer {
+        SplatRenderer {
+            project: self.project.clone(),
+            sort: self.sort.clone(),
+            farthest: self.farthest.clone(),
+            draw: self.draw.clone(),
+            lay: self.lay.clone(),
+            layouts: self.layouts.clone(),
+            depth: self.depth,
+            nothing: self.nothing.clone(),
+            most: self.most,
             scratches: Mutex::default(),
         }
     }

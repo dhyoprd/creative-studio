@@ -1,5 +1,7 @@
 //! Splats in maps, where every pixel is of one thing only: see `map.wgsl`.
 
+use std::sync::Arc;
+
 use wgpu::{BufferUsages, ShaderStages, TextureSampleType};
 
 use super::{
@@ -24,17 +26,21 @@ const _: () = assert!(HALVINGS.is_multiple_of(2));
 
 /// Lays splats over the maps of meshes, in pictures of one size.
 pub(crate) struct SplatMaps {
-    pipelines: Pipelines,
+    pipelines: Arc<MapPipelines>,
     sum: Target,
     found: [Target; 2],
     picked: Target,
     /// Of the Gaussians alone, to tell which one is the farthest.
     depth: wgpu::TextureView,
-    pieces: wgpu::BindGroupLayout,
 }
 
-/// Those of `map.wgsl`, by what they draw.
-struct Pipelines {
+/// Those of `map.wgsl`, by what they draw, and how their pictures are bound. They are
+/// for pictures of any size.
+pub(crate) struct MapPipelines {
+    of_sum: wgpu::BindGroupLayout,
+    of_found: wgpu::BindGroupLayout,
+    of_picked: wgpu::BindGroupLayout,
+    pieces: wgpu::BindGroupLayout,
     add: wgpu::RenderPipeline,
     begin: wgpu::RenderPipeline,
     add_nearer: wgpu::RenderPipeline,
@@ -55,22 +61,11 @@ impl SplatMaps {
     /// For pictures of `size` in which the meshes are as near as `meshes` says.
     pub(crate) fn new(
         gpu: &Gpu,
-        renderer: &SplatRenderer,
+        pipelines: &Arc<MapPipelines>,
         size: (u32, u32),
         meshes: &wgpu::TextureView,
     ) -> Result<SplatMaps, UploadError> {
         let device = &gpu.device;
-        let numbers = picture(TextureSampleType::Float { filterable: false }, false);
-        let layout = |types: &[_]| layout(device, ShaderStages::FRAGMENT, types);
-        let of_sum = layout(&[numbers]);
-        let of_found = layout(&[numbers, numbers]);
-        let of_picked = layout(&[picture(TextureSampleType::Uint, false)]);
-        let pieces = layout(&[storage()]);
-        let pipelines = Pipelines::new(
-            device,
-            &renderer.layouts.drawn,
-            [&of_sum, &of_found, &of_picked, &pieces],
-        );
         let formats = [SUM, FOUND, FOUND, PICKED, DEPTH];
         let [sum, found, other, picked, depth] = made(device, || {
             formats.map(|format| texture(device, format, size))
@@ -82,12 +77,11 @@ impl SplatMaps {
             Target { view, bound }
         };
         Ok(SplatMaps {
-            pipelines,
-            sum: target(sum, &of_sum, None),
-            found: [found, other].map(|view| target(view, &of_found, Some(meshes))),
-            picked: target(picked, &of_picked, None),
+            sum: target(sum, &pipelines.of_sum, None),
+            found: [found, other].map(|view| target(view, &pipelines.of_found, Some(meshes))),
+            picked: target(picked, &pipelines.of_picked, None),
             depth,
-            pieces,
+            pipelines: pipelines.clone(),
         })
     }
 
@@ -179,7 +173,11 @@ impl SplatMaps {
             [*r, *g, *b, f32::from_bits(end)]
         });
         let pieces = gpu.buffer("the splats of a map", pieces, BufferUsages::STORAGE);
-        let pieces = bound(&gpu.device, &self.pieces, &[pieces.as_entire_binding()]);
+        let pieces = bound(
+            &gpu.device,
+            &self.pipelines.pieces,
+            &[pieces.as_entire_binding()],
+        );
         self.lay(encoder, &self.pipelines.ids, seen, Some(&pieces), map);
     }
 
@@ -205,12 +203,16 @@ impl SplatMaps {
 /// Its numbers go from 0 to 1, and a 24-bit one is too coarse for them.
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
-impl Pipelines {
-    fn new(
-        device: &wgpu::Device,
-        drawn: &wgpu::BindGroupLayout,
-        [of_sum, of_found, of_picked, pieces]: [&wgpu::BindGroupLayout; 4],
-    ) -> Pipelines {
+impl MapPipelines {
+    /// For what `renderer` finds to be seen.
+    pub(crate) fn new(gpu: &Gpu, renderer: &SplatRenderer) -> MapPipelines {
+        let (device, drawn) = (&gpu.device, &renderer.layouts.drawn);
+        let numbers = picture(TextureSampleType::Float { filterable: false }, false);
+        let layout = |types: &[_]| layout(device, ShaderStages::FRAGMENT, types);
+        let of_sum = layout(&[numbers]);
+        let of_found = layout(&[numbers, numbers]);
+        let of_picked = layout(&[picture(TextureSampleType::Uint, false)]);
+        let pieces = layout(&[storage()]);
         let shader = shader(device, &[SEEN, include_str!("map.wgsl")]);
         // Of every pixel, or of each Gaussian.
         let of_pixels = |fragment, format: wgpu::TextureFormat, groups: &[_]| {
@@ -226,7 +228,7 @@ impl Pipelines {
         let of_gaussians = |fragment, target, depth| {
             let kind = Kind {
                 entries: ["corner", fragment],
-                groups: &[drawn, of_found],
+                groups: &[drawn, &of_found],
                 targets: &[Some(target)],
                 depth,
                 samples: 1,
@@ -253,9 +255,9 @@ impl Pipelines {
             stencil: Default::default(),
             bias: Default::default(),
         };
-        let deciding = [drawn, of_found, of_sum];
-        let laying = [drawn, of_picked];
-        Pipelines {
+        let deciding = [drawn, &of_found, &of_sum];
+        let laying = [drawn, &of_picked];
+        MapPipelines {
             add: of_gaussians("add", sum.clone(), None),
             begin: of_pixels("begin", FOUND, &deciding),
             add_nearer: of_gaussians("add_nearer", sum, None),
@@ -263,7 +265,11 @@ impl Pipelines {
             pick: of_gaussians("pick", PICKED.into(), Some(farthest)),
             nearness: of_pixels("nearness", NEARNESS, &laying),
             normals: of_pixels("normals", FLAT_MAP, &laying),
-            ids: of_pixels("ids", FLAT_MAP, &[drawn, of_picked, pieces]),
+            ids: of_pixels("ids", FLAT_MAP, &[drawn, &of_picked, &pieces]),
+            of_sum,
+            of_found,
+            of_picked,
+            pieces,
         }
     }
 }

@@ -22,6 +22,7 @@ use crate::fitting::{LimitUnmet, Limits, seconds};
 use crate::graph::ParamValue;
 use crate::job_layer::JobOrder;
 use crate::jobs::{CharacterImages, FailureKind, JobId, JobPhase, JobRequest, VoiceSource};
+use crate::map_frames::Unkept;
 use crate::media::{
     Frame, FrameRequest, MediaKind, MediaReader, MediaSpec, SampleDepth, SampleStream, SoundFormat,
 };
@@ -440,20 +441,20 @@ impl ExecCtx<'_> {
     }
 
     /// Makes a video of `frames` Frames at `rate` per second: `draw` draws each, by its
-    /// number from 0 on and its time, one at a time. It is lossless, and is ingested
-    /// into the project's bundle. Stops between Frames once cancelled.
+    /// number from 0 on and its time, one at a time. It is lossless. Stops between
+    /// Frames once cancelled. What is made goes to [`ExecCtx::keep_outputs`].
     pub fn make_video(
         &self,
         rate: Rational,
         frames: u32,
         draw: impl FnMut(u32, Rational) -> Result<Frame, ExecError>,
-    ) -> Result<MediaRef, ExecError> {
+    ) -> Result<Unkept, ExecError> {
         self.env.make_video(rate, frames, draw, self.supervisor)
     }
 
-    /// Makes a lossless PNG still from `frame`, ingested into the project's
-    /// bundle. Stops once cancelled.
-    pub fn make_still(&self, frame: Frame) -> Result<MediaRef, ExecError> {
+    /// Makes a lossless PNG still from `frame`, unless cancelled. What is made goes to
+    /// [`ExecCtx::keep_outputs`].
+    pub fn make_still(&self, frame: Frame) -> Result<Unkept, ExecError> {
         self.env.make_still(frame, self.supervisor)
     }
 
@@ -461,6 +462,13 @@ impl ExecCtx<'_> {
     /// cancelled.
     pub fn make_three_d(&self, bytes: &[u8]) -> Result<MediaRef, ExecError> {
         self.env.make_three_d(bytes, self.supervisor)
+    }
+
+    /// Ingests what was `made` for each output port into the project's bundle, as the
+    /// Node's outputs. None of it stays if the Node is cancelled before all of it is
+    /// ready to, or if any of it is refused.
+    pub fn keep_outputs(&self, made: &[(&str, Unkept)]) -> Result<Values, ExecError> {
+        self.env.keep_outputs(made, self.supervisor)
     }
 
     /// Where the bytes of `blob` are, for an executor that reads them by itself.

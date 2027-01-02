@@ -9,16 +9,16 @@ mod common;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use common::{TestRoot, files_under};
 use studio_core::api::{Command, Reply};
 use studio_core::{
     BlobHash, CameraMove, ColorMeta, ColorRange, DagNode, ExecError, ExecutionDag, Frame,
-    MediaReader, MediaRef, Millionths, MoveDirection, NodeHarness, NodeId, NodeTypeId, ParamValue,
-    PixelFormat, PortRef, PreviewSink, ProjectId, Rational, Resolution, ResolutionChoice, Value,
-    Values, YuvMatrix,
+    FrameStreamId, MediaReader, MediaRef, Millionths, MoveDirection, NodeHarness, NodeId,
+    NodeTypeId, ParamValue, PixelFormat, PortRef, PreviewSink, ProjectId, Rational, Resolution,
+    ResolutionChoice, Services, Value, Values, YuvMatrix,
 };
 use studio_media::{Decoding, Reader};
 use tempfile::TempDir;
@@ -413,8 +413,8 @@ fn set_source() -> Subject {
 
 /// A Set-rendering Node (`render_set` or `render_set_still`) filming a
 /// simple-shape box along a moving camera, compiled in two projects. Its pictures are
-/// small: a software adapter that is busy takes a second over one in full size, and
-/// what the contract checks is that it stops between them.
+/// small, as the contract checks that it stops between them, and not how fast a
+/// software adapter draws one.
 fn render_set_like<const N: usize>(node_type: &str, params: [(&str, ParamValue); N]) -> Subject {
     let root = Arc::new(TestRoot::new());
     let compiled = |name: &str| {
@@ -482,6 +482,45 @@ fn render_set_still() -> Subject {
         "render_set_still",
         [("time", ParamValue::Rational(Rational::new(1, 4).unwrap()))],
     )
+}
+
+/// Previews nothing, and cancels at the second picture that it is shown.
+#[derive(Default)]
+struct CancelsAtTheSecond {
+    shown: AtomicU64,
+    cancel: AtomicBool,
+}
+
+impl PreviewSink for CancelsAtTheSecond {
+    fn open_stream(&self) -> FrameStreamId {
+        FrameStreamId(0)
+    }
+
+    fn push(&self, _: FrameStreamId, _: &Frame) {
+        if self.shown.fetch_add(1, Ordering::SeqCst) == 1 {
+            self.cancel.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Each pass shows its first picture, so the second is that of the second pass.
+#[test]
+fn a_set_that_is_cancelled_between_passes_leaves_none_of_them_behind() {
+    for subject in [render_set(), render_set_still()] {
+        let (_, blobs) = subject.harness();
+        let before = files_under(blobs.path());
+        let previews = Arc::new(CancelsAtTheSecond::default());
+        let services = Services {
+            previews: previews.clone(),
+            ..subject.root.engine.services().clone()
+        };
+        let harness = NodeHarness::new(&services, blobs.path()).unwrap();
+
+        let result = harness.execute(&subject.node, &subject.inputs, &previews.cancel);
+
+        assert_eq!(result, Err(ExecError::Cancelled));
+        assert_eq!(files_under(blobs.path()), before);
+    }
 }
 
 contract_suite! {

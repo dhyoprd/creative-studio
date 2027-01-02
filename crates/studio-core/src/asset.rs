@@ -161,7 +161,33 @@ pub(crate) fn ingest(
     reader: &dyn MediaReader,
     path: &Path,
 ) -> Result<Ingested, Error> {
-    probe(stage(blobs, path)?, reader, path)
+    prepare(blobs, reader, path)?.place()
+}
+
+/// What [`ingest`] does, up to the blob: nothing stays of it unless it is
+/// [placed](Prepared::place).
+pub(crate) fn prepare<'a>(
+    blobs: &'a BlobStore,
+    reader: &dyn MediaReader,
+    path: &'a Path,
+) -> Result<Prepared<'a>, Error> {
+    let staged = stage(blobs, path)?;
+    let spec = reader.probe(staged.path());
+    let spec = spec.map_err(|error| refused(path, error))?;
+    Ok(Prepared { staged, path, spec })
+}
+
+/// The copy of a file, and what it holds.
+pub(crate) struct Prepared<'a> {
+    staged: Staged<'a>,
+    path: &'a Path,
+    spec: MediaSpec,
+}
+
+impl Prepared<'_> {
+    pub(crate) fn place(self) -> Result<Ingested, Error> {
+        keep(self.staged, self.path, self.spec)
+    }
 }
 
 fn stage<'a>(blobs: &'a BlobStore, path: &Path) -> Result<Staged<'a>, Error> {
