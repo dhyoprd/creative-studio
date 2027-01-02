@@ -7,7 +7,7 @@ use std::sync::Arc;
 use studio_core::{
     CharacterImages, ColorMeta, ColorRange, ControlKind, ControlMap, EditRate, Format, Frame,
     JobRequest, KeyReader, MediaWriter, Millionths, PixelFormat, Provider, ProviderId, ProviderKey,
-    Rational, Resolution, SecretError, VideoCodec, VideoEncoding, YuvMatrix,
+    Rational, Resolution, SecretError, ThreeDKind, VideoCodec, VideoEncoding, YuvMatrix,
 };
 use studio_media::Writer;
 use studio_ml::ProvidersConfig;
@@ -61,6 +61,16 @@ pub const TALKING_ENDPOINT: &str = "bytedance/omnihuman/v2";
 pub const SHORT_TALKING_ENDPOINT: &str = "fal-ai/bytedance/omnihuman/v1.5";
 /// Its Endpoint that makes video by a sound.
 pub const DRIVEN_ENDPOINT: &str = "fal-ai/ltx-2.3-22b/distilled/audio-to-video";
+/// Its Endpoint for meshes of a front that costs the least.
+pub const MESH_ENDPOINT: &str = "fal-ai/trellis-2";
+/// Its Endpoint for meshes of a front as large as the thing is.
+pub const SIZED_MESH_ENDPOINT: &str = "tripo3d/h3.5/image-to-3d";
+/// Its Endpoint for meshes that takes a list of views.
+pub const LISTED_VIEWS_ENDPOINT: &str = "fal-ai/hyper3d/rodin/v2.5";
+/// Its Endpoint for meshes that has a field for each view.
+pub const NAMED_VIEWS_ENDPOINT: &str = "bytedance/seed3d/v3";
+/// Its Endpoint for splats.
+pub const SPLAT_ENDPOINT: &str = "speridlabs/idol";
 /// The prompt of `fal/still_made`, `fal/video_made` and
 /// `fal/picture_animated`.
 pub const PROMPT: &str = "A lighthouse at dusk";
@@ -665,4 +675,87 @@ pub fn copies(server: &Loopback) -> Vec<Vec<u8>> {
     let videos =
         requests.filter(|r| r.method == "PUT" && r.header("content-type") == Some("video/webm"));
     videos.map(|upload| upload.body).collect()
+}
+
+/// The recordings about stills, as the answers of `endpoint`, which makes
+/// something in 3D. What it answers is that of `made`, with a file of its own for
+/// each Job. The other files that it names are nowhere, so nobody may ask for
+/// them. `input` is what it should be sent for a prompt and a seed.
+pub fn stills_in_3d<const N: usize>(
+    stills: [&str; N],
+    endpoint: &str,
+    made: &str,
+    input: impl Fn(&str, u64) -> serde_json::Value,
+) -> Vec<Recording> {
+    let mut recordings = recordings(stills).to_vec();
+    submit_to(&mut recordings, endpoint, input);
+    let made = Recording::load(made);
+    let taken = fetched_from(&made);
+    let answers = made
+        .exchanges
+        .iter()
+        .filter_map(|e| e.response.body.as_ref());
+    let (mut answer, mut file) = (None, None);
+    for body in answers {
+        match body {
+            Body::Json(json) if json.to_string().contains(&taken) => {
+                answer = Some(json.to_string())
+            }
+            Body::Bytes(_) => file = Some(body.bytes()),
+            _ => {}
+        }
+    }
+    let (answer, file) = (answer.expect("an answer"), file.expect("a file"));
+    for Exchange { request, response } in recordings.iter_mut().flat_map(|r| &mut r.exchanges) {
+        match &mut response.body {
+            Some(Body::Json(json)) => {
+                if let Some(url) = json["images"][0]["url"].as_str() {
+                    *json = serde_json::from_str(&answer.replace(&taken, url)).unwrap();
+                }
+            }
+            Some(Body::Bytes(_)) if request.method == "GET" => {
+                // What is behind the end of a `.glb` is no part of it.
+                let own = [&file[..], request.url.as_bytes()].concat();
+                response.body = Body::of(&own);
+            }
+            _ => {}
+        }
+    }
+    recordings
+}
+
+/// Has fal have `pictures` already, by links that `config` remembers. Returns the
+/// links, and a server that has what is there.
+pub fn have_uploaded(
+    config: &impl Fn(u16) -> ProvidersConfig,
+    pictures: &[PathBuf],
+) -> (Vec<String>, Recording) {
+    let (mut there, links) = uploads(&read_all(pictures));
+    for ((picture, link), upload) in pictures.iter().zip(&links).zip(there.exchanges.chunks(3)) {
+        let mut submission = Recording::load("fal/seed3d_mesh_made").exchanges.remove(0);
+        if let Some(Body::Json(input)) = &mut submission.request.body {
+            input["image_url"] = link.as_str().into();
+        }
+        // All that is wanted is the upload before it.
+        submission.response.status = 422;
+        submission.response.body = None;
+        let exchanges = upload.iter().cloned().chain([submission]).collect();
+        let upload = Recording {
+            source: there.source.clone(),
+            exchanges,
+        };
+        let request = JobRequest::ImageTo3D {
+            front: media(picture),
+            sides: Vec::new(),
+            kind: ThreeDKind::Mesh,
+            pbr_materials: false,
+            seed: 0,
+        };
+        let files = std::slice::from_ref(picture);
+        upload_only(config, vec![upload], NAMED_VIEWS_ENDPOINT, &request, files);
+    }
+    there
+        .exchanges
+        .retain(|exchange| exchange.request.method == "GET");
+    (links, there)
 }

@@ -15,6 +15,7 @@ use studio_core::{
 
 use super::steady::Steady;
 use super::storage::{MAP_TERMS, MEDIA_TERMS, SOUND_TERMS, SPOKEN_TERMS, VIDEO_TERMS};
+use super::{OUTPUTS, Output, three_d};
 use crate::{FAL, camera, characters};
 
 /// One Model on fal.
@@ -32,6 +33,8 @@ pub(super) struct Model {
     pub bills_by_price: bool,
     /// What fal lists as its base price, by which a later one is read.
     pub listed: Listed,
+    /// Where it says what it made.
+    pub outputs: &'static [Output],
 }
 
 impl Model {
@@ -107,6 +110,7 @@ pub(super) const MODELS: &[Model] = &[
         // <https://fal.ai/pricing.md>: "$0.005 per megapixels".
         bills_by_price: true,
         listed: listed(5_000_000, "megapixels"),
+        outputs: &OUTPUTS,
     },
     Model {
         endpoint: seedream,
@@ -115,6 +119,7 @@ pub(super) const MODELS: &[Model] = &[
         // One picture is one unit.
         bills_by_price: true,
         listed: listed(40_000_000, "images"),
+        outputs: &OUTPUTS,
     },
     Model {
         endpoint: veo_lite_from_text,
@@ -122,6 +127,7 @@ pub(super) const MODELS: &[Model] = &[
         takes: Takes::Words,
         bills_by_price: false,
         listed: listed(50_000_000, "seconds"),
+        outputs: &OUTPUTS,
     },
     Model {
         endpoint: veo_lite_from_image,
@@ -133,6 +139,7 @@ pub(super) const MODELS: &[Model] = &[
         },
         bills_by_price: false,
         listed: listed(50_000_000, "seconds"),
+        outputs: &OUTPUTS,
     },
     Model {
         endpoint: grok_lite,
@@ -140,6 +147,7 @@ pub(super) const MODELS: &[Model] = &[
         takes: Takes::Words,
         bills_by_price: false,
         listed: listed(10_000_000, "units"),
+        outputs: &OUTPUTS,
     },
     Model {
         endpoint: wan_from_text,
@@ -147,6 +155,7 @@ pub(super) const MODELS: &[Model] = &[
         takes: Takes::Words,
         bills_by_price: false,
         listed: listed(50_000_000, "seconds"),
+        outputs: &OUTPUTS,
     },
     Model {
         endpoint: wan_from_image,
@@ -157,6 +166,7 @@ pub(super) const MODELS: &[Model] = &[
         },
         bills_by_price: false,
         listed: listed(50_000_000, "seconds"),
+        outputs: &OUTPUTS,
     },
     Model {
         endpoint: seedream_edit,
@@ -167,6 +177,7 @@ pub(super) const MODELS: &[Model] = &[
         },
         bills_by_price: true,
         listed: listed(40_000_000, "images"),
+        outputs: &OUTPUTS,
     },
     Model {
         endpoint: kling,
@@ -180,6 +191,7 @@ pub(super) const MODELS: &[Model] = &[
         },
         bills_by_price: false,
         listed: listed(157_000_000, "seconds"),
+        outputs: &OUTPUTS,
     },
     Model {
         endpoint: kling_flash,
@@ -193,6 +205,7 @@ pub(super) const MODELS: &[Model] = &[
         },
         bills_by_price: false,
         listed: listed(94_000_000, "seconds"),
+        outputs: &OUTPUTS,
     },
     Model {
         endpoint: wan_from_references,
@@ -203,6 +216,7 @@ pub(super) const MODELS: &[Model] = &[
         },
         bills_by_price: false,
         listed: listed(50_000_000, "seconds"),
+        outputs: &OUTPUTS,
     },
     Model {
         endpoint: h3_camera,
@@ -213,6 +227,7 @@ pub(super) const MODELS: &[Model] = &[
         },
         bills_by_price: false,
         listed: listed(50_000_000, "seconds"),
+        outputs: &OUTPUTS,
     },
     Model {
         endpoint: z_image_controlled,
@@ -223,6 +238,7 @@ pub(super) const MODELS: &[Model] = &[
         },
         bills_by_price: true,
         listed: listed(6_500_000, "megapixels"),
+        outputs: &OUTPUTS,
     },
     Model {
         endpoint: ltx,
@@ -239,6 +255,7 @@ pub(super) const MODELS: &[Model] = &[
         },
         bills_by_price: true,
         listed: listed(1_205_000, "megapixels"),
+        outputs: &OUTPUTS,
     },
     Model {
         endpoint: video_depth,
@@ -250,6 +267,7 @@ pub(super) const MODELS: &[Model] = &[
         // Nobody says what fal makes of a part of a second.
         bills_by_price: false,
         listed: listed(40_000_000, "seconds"),
+        outputs: &OUTPUTS,
     },
     Model {
         endpoint: chatterbox,
@@ -257,6 +275,7 @@ pub(super) const MODELS: &[Model] = &[
         takes: BY_ONE_SOUND,
         bills_by_price: true,
         listed: listed(25_000_000, "1000 characters"),
+        outputs: &OUTPUTS,
     },
     Model {
         endpoint: chatterbox_turbo,
@@ -264,6 +283,7 @@ pub(super) const MODELS: &[Model] = &[
         takes: BY_ONE_SOUND,
         bills_by_price: true,
         listed: listed(20_000_000, "1000 characters"),
+        outputs: &OUTPUTS,
     },
     Model {
         endpoint: stable_audio,
@@ -271,6 +291,7 @@ pub(super) const MODELS: &[Model] = &[
         takes: Takes::Words,
         bills_by_price: true,
         listed: listed(200_000_000, "audios"),
+        outputs: &OUTPUTS,
     },
     Model {
         endpoint: mirelo,
@@ -282,6 +303,7 @@ pub(super) const MODELS: &[Model] = &[
         // Nobody says what fal makes of a part of a second.
         bills_by_price: false,
         listed: listed(20_000_000, "seconds"),
+        outputs: &OUTPUTS,
     },
     Model {
         endpoint: sync_3,
@@ -290,6 +312,7 @@ pub(super) const MODELS: &[Model] = &[
         // Nobody says what fal makes of a part of a minute.
         bills_by_price: false,
         listed: listed(8_000_000_000, "minutes"),
+        outputs: &OUTPUTS,
     },
     Model {
         endpoint: lipsync_2,
@@ -297,6 +320,7 @@ pub(super) const MODELS: &[Model] = &[
         takes: VIDEO_AND_SOUND,
         bills_by_price: false,
         listed: listed(3_000_000_000, "minutes"),
+        outputs: &OUTPUTS,
     },
     Model {
         endpoint: omnihuman_2,
@@ -311,6 +335,7 @@ pub(super) const MODELS: &[Model] = &[
         },
         bills_by_price: true,
         listed: listed(105_000_000, "seconds"),
+        outputs: &OUTPUTS,
     },
     Model {
         endpoint: omnihuman_1_5,
@@ -321,6 +346,7 @@ pub(super) const MODELS: &[Model] = &[
         },
         bills_by_price: true,
         listed: listed(160_000_000, "seconds"),
+        outputs: &OUTPUTS,
     },
     Model {
         endpoint: ltx_driven,
@@ -331,8 +357,65 @@ pub(super) const MODELS: &[Model] = &[
         },
         bills_by_price: true,
         listed: listed(1_205_000, "megapixels"),
+        outputs: &OUTPUTS,
+    },
+    Model {
+        endpoint: three_d::trellis_2,
+        input: three_d::trellis_2_input,
+        takes: OF_ONE_VIEW,
+        // Six units of these are one of its meshes.
+        bills_by_price: false,
+        listed: listed(50_000_000, "units"),
+        outputs: &three_d::TRELLIS_MESH,
+    },
+    Model {
+        endpoint: three_d::tripo,
+        input: three_d::tripo_input,
+        takes: OF_ONE_VIEW,
+        bills_by_price: false,
+        listed: listed(10_000_000, "credits"),
+        outputs: &three_d::TRIPO_MESH,
+    },
+    Model {
+        endpoint: three_d::rodin,
+        input: three_d::rodin_input,
+        takes: Takes::Several {
+            place: three_d::place_all,
+            largest: Largest::NONE,
+        },
+        bills_by_price: true,
+        listed: listed(400_000_000, "generations"),
+        outputs: &three_d::MESH,
+    },
+    Model {
+        endpoint: three_d::seed3d,
+        input: three_d::seed3d_input,
+        takes: Takes::Several {
+            place: three_d::place_by_name,
+            largest: Largest {
+                picture: Some(three_d::SEED3D_PICTURE),
+                sound: None,
+            },
+        },
+        bills_by_price: false,
+        listed: listed(12_000_000, "1000 tokens"),
+        outputs: &three_d::MESH,
+    },
+    Model {
+        endpoint: three_d::idol,
+        input: three_d::idol_input,
+        takes: OF_ONE_VIEW,
+        bills_by_price: true,
+        listed: listed(100_000_000, "generations"),
+        outputs: &three_d::IDOL_SPLAT,
     },
 ];
+
+/// Of a thing that is made in 3D from its front alone.
+const OF_ONE_VIEW: Takes = Takes::Several {
+    place: three_d::place_front,
+    largest: Largest::NONE,
+};
 
 /// Of somebody whose lips are to move, and what to.
 const VIDEO_AND_SOUND: Takes = Takes::Several {
@@ -2108,7 +2191,7 @@ impl Videos {
     }
 }
 
-fn not_offered(request: &JobRequest) -> ProviderError {
+pub(super) fn not_offered(request: &JobRequest) -> ProviderError {
     ProviderError::Unsupported {
         reason: format!("it does not offer {}", request.capability()),
     }

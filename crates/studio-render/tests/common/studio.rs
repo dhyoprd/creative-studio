@@ -109,9 +109,15 @@ pub fn a_box_along(
     ];
     accessors[0]["min"] = json!([-0.5, -0.5, -0.5]);
     accessors[0]["max"] = json!([0.5, 0.5, 0.5]);
-    let images =
-        (0..pictures.len()).map(|at| json!({"bufferView": 5 + at, "mimeType": "image/png"}));
-    let textures = (0..pictures.len()).map(|at| json!({"source": at, "sampler": 0}));
+    let is_webp = |at: usize| pictures[at].starts_with(b"RIFF");
+    let images = (0..pictures.len()).map(|at| {
+        let kind = if is_webp(at) { "webp" } else { "png" };
+        json!({"bufferView": 5 + at, "mimeType": format!("image/{kind}")})
+    });
+    let textures = (0..pictures.len()).map(|at| match is_webp(at) {
+        true => json!({"extensions": {"EXT_texture_webp": {"source": at}}, "sampler": 0}),
+        false => json!({"source": at, "sampler": 0}),
+    });
     let mut gltf = json!({
         "asset": {"version": "2.0"},
         "scene": 0,

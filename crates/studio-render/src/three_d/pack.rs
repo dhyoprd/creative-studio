@@ -60,11 +60,12 @@ pub(crate) fn packed(file: &Path) -> Result<Option<Vec<u8>>, MediaError> {
     container::write(json, packing.bin).map(Some)
 }
 
-/// What kind of picture `bytes` are, of the two that are read.
+/// What kind of picture `bytes` are, of those that are read.
 pub(super) fn picture_type(bytes: &[u8]) -> Option<&'static str> {
     match bytes {
         [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
         [0xFF, 0xD8, 0xFF, ..] => Some("image/jpeg"),
+        [b'R', b'I', b'F', b'F', ..] if bytes.get(8..12) == Some(b"WEBP") => Some("image/webp"),
         _ => None,
     }
 }
@@ -72,21 +73,6 @@ pub(super) fn picture_type(bytes: &[u8]) -> Option<&'static str> {
 /// What kind of picture `bytes` are, of those that an extension adds.
 fn other_picture_type(bytes: &[u8]) -> Option<&'static str> {
     match bytes {
-        [
-            b'R',
-            b'I',
-            b'F',
-            b'F',
-            _,
-            _,
-            _,
-            _,
-            b'W',
-            b'E',
-            b'B',
-            b'P',
-            ..,
-        ] => Some("image/webp"),
         [0xAB, b'K', b'T', b'X', b' ', b'2', b'0', 0xBB, ..] => Some("image/ktx2"),
         _ => None,
     }
@@ -181,7 +167,7 @@ impl Packing {
                 None if image.contains_key("mimeType") => {}
                 None => {
                     let name = shortened(&uri);
-                    return Err(unsupported(format!("{name} is neither PNG nor JPEG")));
+                    return Err(unsupported(format!("{name} is neither PNG, JPEG nor WebP")));
                 }
             }
             let (offset, length) = (self.add(&bytes)?, bytes.len() as u64);

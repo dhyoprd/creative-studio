@@ -172,11 +172,15 @@ fn holes_and_backs_are_seen_as_the_material_says() {
 
 #[test]
 fn a_picture_covers_a_side_upright() {
-    let picture = four_by([RED, GREEN, BLUE, YELLOW]);
-    let covered = |info: Value| {
+    let png = four_by([RED, GREEN, BLUE, YELLOW]);
+    let mut webp = std::io::Cursor::new(Vec::new());
+    let same = image::load_from_memory(&png).unwrap();
+    same.write_to(&mut webp, image::ImageFormat::WebP).unwrap();
+    let webp = webp.into_inner();
+    let covered = |info: Value, picture: &Vec<u8>| {
         let mut material = unlit(json!({}));
         material["pbrMetallicRoughness"] = json!({ "baseColorTexture": info });
-        a_box(&material, WHITE, std::slice::from_ref(&picture))
+        a_box(&material, WHITE, std::slice::from_ref(picture))
     };
     let quarters = |studio: &mut Studio| {
         let shown = studio.filmed(ASIDE, (2, 1.0), 3.0);
@@ -184,15 +188,17 @@ fn a_picture_covers_a_side_upright() {
         [(-0.25, 0.25), (0.25, 0.25), (-0.25, -0.25), (0.25, -0.25)]
             .map(|(right, up)| shown.at([x + right, y + up, z + 0.5]))
     };
-    let mut studio = Studio::new();
-    studio.place(&covered(json!({ "index": 0 })), ASIDE);
-    assert_eq!(quarters(&mut studio), [RED, GREEN, BLUE, YELLOW]);
+    for picture in [&png, &webp] {
+        let mut studio = Studio::new();
+        studio.place(&covered(json!({ "index": 0 }), picture), ASIDE);
+        assert_eq!(quarters(&mut studio), [RED, GREEN, BLUE, YELLOW]);
+    }
 
     // Moved by half a picture, which repeats.
     let moved = json!({ "offset": [0.5, 0.0] });
     let moved = json!({ "index": 0, "extensions": { "KHR_texture_transform": moved } });
     let mut studio = Studio::new();
-    studio.place(&covered(moved), ASIDE);
+    studio.place(&covered(moved, &png), ASIDE);
     assert_eq!(quarters(&mut studio), [GREEN, RED, YELLOW, BLUE]);
 }
 

@@ -575,7 +575,7 @@ fn read(answer: Result<JobStatus, ProviderError>) -> Polled {
 pub(crate) struct Asked {
     /// What is put out before the Job's ([`JobRequest::passed_on`]), if anything.
     pub(crate) passed_on: Option<MediaRef>,
-    /// Which 3D media any of it has to be ([`JobRequest::three_d_kind`]).
+    /// Which 3D media any of it has to be ([`JobRequest::three_d`]).
     three_d_kind: Option<ThreeDKind>,
 }
 
@@ -583,7 +583,7 @@ impl Asked {
     pub(crate) fn of(request: &JobRequest) -> Asked {
         Asked {
             passed_on: request.passed_on().cloned(),
-            three_d_kind: request.three_d_kind(),
+            three_d_kind: request.three_d().map(|wish| wish.kind),
         }
     }
 }

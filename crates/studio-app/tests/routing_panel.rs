@@ -715,6 +715,8 @@ fn image_to_3d_shows_who_makes_the_kind_chosen_and_why_the_others_do_not() {
     assert!(ui.has("Image to 3D (Node 2)"));
     assert!(ui.has("Goes to test/views-to-mesh"));
     assert!(ui.has("Its Job costs $0.20"));
+    let others = ruled_out(&ui);
+    click(&mut ui, &others);
     assert!(shows(&ui, "It makes no mesh, only a splat."));
 
     click(&mut ui, "Param kind");
@@ -906,17 +908,24 @@ fn twenty() -> Vec<EndpointDescriptor> {
         .collect()
 }
 
+/// What the Inspector writes over those that can't be chosen for the Node.
+fn ruled_out(ui: &UiHarness) -> String {
+    let choices = choices(ui);
+    let ruled_out = choices
+        .iter()
+        .filter(|choice| !(choice.against.is_empty() && choice.ruled_out.is_empty()));
+    let (ruled_out, all) = (ruled_out.count(), choices.len());
+    format!("Ruled out: {ruled_out} of {all} Endpoints")
+}
+
 #[test]
 fn twenty_endpoints_are_ruled_out_reason_by_reason() {
     let mut ui = video_selected(with_catalogue(twenty()));
     set_policy(&mut ui, |policy| {
         policy.allowed_providers = Some([ProviderId("studio".to_owned())].into());
     });
-    let ruled_out = choices(&ui)
-        .iter()
-        .filter(|choice| !(choice.against.is_empty() && choice.ruled_out.is_empty()))
-        .count();
-    let heading = format!("Ruled out: {ruled_out} of 20 Endpoints");
+    let heading = ruled_out(&ui);
+    assert!(heading.ends_with(" of 20 Endpoints"));
     assert!(ui.has(&heading));
     assert!(!ui.has("cloud/film-00"), "so many are folded away");
 

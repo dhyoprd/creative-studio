@@ -255,11 +255,11 @@ fn what_it_cannot_do_without_is_named(reader: &dyn ThreeDReader) {
         json["images"][0]["bufferView"] = json!(1);
     });
     for (glb, expected) in [
-        (basis, "PNG or JPEG, not Basis"),
+        (basis, "PNG, JPEG or WebP"),
         (instances, "EXT_mesh_gpu_instancing"),
         (first, "glTF 1.0"),
         (lines, "no triangle"),
-        (picture, "neither PNG nor JPEG"),
+        (picture, "neither PNG, JPEG nor WebP"),
     ] {
         let refusal = refused(reader, &glb);
 
@@ -267,6 +267,22 @@ fn what_it_cannot_do_without_is_named(reader: &dyn ThreeDReader) {
         let reason = reason(&refusal);
         assert!(reason.contains(expected), "{expected}: {reason}");
     }
+}
+
+/// Trellis 2 makes such meshes, with no other picture beside the WebP.
+fn pictures_that_only_an_extension_names_are_read(reader: &dyn ThreeDReader) {
+    let picture = "data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAUAAAAdQvCIXpf+BiOh/AAA=";
+    let webp = changed("chair.glb", |json| {
+        json["extensionsUsed"] = json!(["EXT_texture_webp"]);
+        json["extensionsRequired"] = json!(["EXT_texture_webp"]);
+        json["images"] = json!([{"uri": picture}]);
+        json["textures"] = json!([{"extensions": {"EXT_texture_webp": {"source": 0}}}]);
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("chair.glb");
+    std::fs::write(&file, webp).unwrap();
+
+    assert_eq!(mesh(reader, &file), chair());
 }
 
 /// A file that ends early is never taken for a smaller one.
@@ -585,6 +601,7 @@ contract_suite!(
         what_is_not_three_d_is_left_to_others,
         other_formats_are_refused_with_what_works,
         what_it_cannot_do_without_is_named,
+        pictures_that_only_an_extension_names_are_read,
         what_is_cut_short_is_damaged,
         a_text_that_is_cut_short_is_damaged,
         a_changed_byte_does_no_harm,

@@ -63,8 +63,8 @@ use studio_core::{
     PixelFormat, Price, PriceUnit, Provider, ProviderError, ProviderFuture, ProviderId,
     ProviderVoice, Rational, ReadyMadeVoice, RequestPart, Resolution, ResolutionPrice, SamePerson,
     ShapeRange, SideRange, SideView, Similarity, SoundFormat, SpeechLimits, StrengthRange,
-    ThreeDKind, ThreeDLimits, ThreeDWish, UsageTerms, Usd, Value, VideoCodec, VideoEncoding,
-    VoiceCloner, VoiceDirectory, VoiceSet, VoiceSource,
+    ThreeDKind, ThreeDLimits, UsageTerms, Usd, Value, VideoCodec, VideoEncoding, VoiceCloner,
+    VoiceDirectory, VoiceSet, VoiceSource,
 };
 
 pub use clones::{ACCOUNT_PERMISSION, BLIND_KEY, UNREACHABLE_KEY, UNVERIFIED_KEY, account_of_key};
@@ -820,21 +820,8 @@ fn can_clone(endpoint: &EndpointDescriptor, request: &JobRequest) -> Result<(), 
 
 /// Whether `endpoint` makes what `request` asks for in 3D, out of what it has.
 fn can_make(endpoint: &EndpointDescriptor, request: &JobRequest) -> Result<(), ProviderError> {
-    let JobRequest::ImageTo3D {
-        sides,
-        kind,
-        pbr_materials,
-        ..
-    } = request
-    else {
-        return Ok(());
-    };
-    let wish = ThreeDWish {
-        kind: *kind,
-        views: sides.iter().map(|side| side.view).collect(),
-        pbr_materials: *pbr_materials,
-    };
-    let taken = endpoint.limits.three_d.take(&wish);
+    let wish = request.three_d();
+    let taken = endpoint.limits.take_three_d(wish.as_ref());
     taken.map_err(|unmet| ProviderError::Unsupported {
         reason: format!("{}: {unmet}", endpoint.id),
     })

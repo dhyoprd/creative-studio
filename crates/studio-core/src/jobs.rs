@@ -17,7 +17,7 @@ use crate::cloning::MadeClone;
 use crate::control::ControlMap;
 use crate::exec::{MediaRef, Value};
 use crate::faces::FaceLandmarks;
-use crate::image_to_3d::{SideView, ThreeDKind};
+use crate::image_to_3d::{SideView, ThreeDKind, ThreeDWish};
 use crate::media::{MediaReader, MediaWriter};
 use crate::model::{EditRate, Format, Resolution};
 use crate::preview::PreviewSink;
@@ -390,12 +390,22 @@ impl JobRequest {
         }
     }
 
-    /// The kind of 3D media the Job is to make, if it makes any.
-    pub fn three_d_kind(&self) -> Option<ThreeDKind> {
-        match self {
-            JobRequest::ImageTo3D { kind, .. } => Some(*kind),
-            _ => None,
-        }
+    /// What it asks of an Endpoint in 3D, if anything.
+    pub fn three_d(&self) -> Option<ThreeDWish> {
+        let JobRequest::ImageTo3D {
+            sides,
+            kind,
+            pbr_materials,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        Some(ThreeDWish {
+            kind: *kind,
+            views: sides.iter().map(|side| side.view).collect(),
+            pbr_materials: *pbr_materials,
+        })
     }
 
     /// Whether the Job makes a clone, which belongs to the account of whoever

@@ -1,0 +1,153 @@
+{
+  "source": {
+    "kind": "documentation",
+    "pages": [
+      "https://fal.ai/docs/documentation/model-apis/inference/queue",
+      "https://fal.ai/docs/api-reference/inference-api/queue/submit-path",
+      "https://fal.ai/docs/api-reference/inference-api/queue/result",
+      "https://fal.ai/models/fal-ai/hyper3d/rodin/v2.5/api"
+    ],
+    "read_on": "2027-01-02"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://queue.fal.run/fal-ai/hyper3d/rodin/v2.5",
+        "key_header": "authorization",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "tier": "Gen-2.5-High",
+            "quality_mesh_option": "500K Triangle",
+            "material": "PBR",
+            "geometry_file_format": "glb",
+            "seed": 0,
+            "image_urls": [
+              "https://v3b.fal.media/files/b/scrubbed0001/scrubbed0002.png"
+            ]
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "x-fal-request-id": "00000000-0000-4000-8000-000000000001"
+        },
+        "body": {
+          "json": {
+            "status": "IN_QUEUE",
+            "request_id": "00000000-0000-4000-8000-000000000001",
+            "response_url": "https://queue.fal.run/fal-ai/hyper3d/requests/00000000-0000-4000-8000-000000000001",
+            "status_url": "https://queue.fal.run/fal-ai/hyper3d/requests/00000000-0000-4000-8000-000000000001/status",
+            "cancel_url": "https://queue.fal.run/fal-ai/hyper3d/requests/00000000-0000-4000-8000-000000000001/cancel",
+            "queue_position": 0,
+            "logs": null,
+            "metrics": {}
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://queue.fal.run/fal-ai/hyper3d/requests/00000000-0000-4000-8000-000000000001/status",
+        "key_header": "authorization"
+      },
+      "response": {
+        "status": 202,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "status": "IN_PROGRESS",
+            "request_id": "00000000-0000-4000-8000-000000000001",
+            "response_url": "https://queue.fal.run/fal-ai/hyper3d/requests/00000000-0000-4000-8000-000000000001",
+            "status_url": "https://queue.fal.run/fal-ai/hyper3d/requests/00000000-0000-4000-8000-000000000001/status",
+            "cancel_url": "https://queue.fal.run/fal-ai/hyper3d/requests/00000000-0000-4000-8000-000000000001/cancel",
+            "logs": null,
+            "metrics": {}
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://queue.fal.run/fal-ai/hyper3d/requests/00000000-0000-4000-8000-000000000001/status",
+        "key_header": "authorization"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "status": "COMPLETED",
+            "request_id": "00000000-0000-4000-8000-000000000001",
+            "response_url": "https://queue.fal.run/fal-ai/hyper3d/requests/00000000-0000-4000-8000-000000000001",
+            "status_url": "https://queue.fal.run/fal-ai/hyper3d/requests/00000000-0000-4000-8000-000000000001/status",
+            "cancel_url": "https://queue.fal.run/fal-ai/hyper3d/requests/00000000-0000-4000-8000-000000000001/cancel",
+            "logs": null,
+            "metrics": {}
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://queue.fal.run/fal-ai/hyper3d/requests/00000000-0000-4000-8000-000000000001",
+        "key_header": "authorization"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "x-fal-request-id": "00000000-0000-4000-8000-000000000001",
+          "x-fal-billable-units": "1"
+        },
+        "body": {
+          "json": {
+            "model_mesh": {
+              "url": "https://v3b.fal.media/files/b/scrubbed0003/scrubbed0004.glb",
+              "content_type": "model/gltf-binary",
+              "file_name": "scrubbed0004.glb",
+              "file_size": 1408
+            },
+            "model_meshes": [],
+            "seed": 0,
+            "textures": [
+              {
+                "url": "https://v3b.fal.media/files/b/scrubbed0005/scrubbed0006.webp",
+                "content_type": "application/octet-stream",
+                "file_name": "scrubbed0006.webp",
+                "file_size": 9774
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://v3b.fal.media/files/b/scrubbed0003/scrubbed0004.glb"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "model/gltf-binary"
+        },
+        "body": {
+          "bytes": "Z2xURgIAAACABQAA3AIAAEpTT057ImFzc2V0Ijp7InZlcnNpb24iOiIyLjAifSwic2NlbmUiOjAsInNjZW5lcyI6W3sibm9kZXMiOlswXX1dLCJub2RlcyI6W3sibWVzaCI6MH1dLCJtZXNoZXMiOlt7InByaW1pdGl2ZXMiOlt7ImF0dHJpYnV0ZXMiOnsiUE9TSVRJT04iOjAsIk5PUk1BTCI6MX0sImluZGljZXMiOjIsIm1hdGVyaWFsIjowfV19XSwibWF0ZXJpYWxzIjpbeyJwYnJNZXRhbGxpY1JvdWdobmVzcyI6eyJiYXNlQ29sb3JGYWN0b3IiOlswLjYsMC40LDAuMywxXSwibWV0YWxsaWNGYWN0b3IiOjAsInJvdWdobmVzc0ZhY3RvciI6MC43fX1dLCJhY2Nlc3NvcnMiOlt7ImJ1ZmZlclZpZXciOjAsImNvbXBvbmVudFR5cGUiOjUxMjYsImNvdW50IjoyNCwidHlwZSI6IlZFQzMiLCJtaW4iOlstMC4yNSwwLjAsLTAuMTI1XSwibWF4IjpbMC4yNSwxLjAsMC4xMjVdfSx7ImJ1ZmZlclZpZXciOjEsImNvbXBvbmVudFR5cGUiOjUxMjYsImNvdW50IjoyNCwidHlwZSI6IlZFQzMifSx7ImJ1ZmZlclZpZXciOjIsImNvbXBvbmVudFR5cGUiOjUxMjMsImNvdW50IjozNiwidHlwZSI6IlNDQUxBUiJ9XSwiYnVmZmVyVmlld3MiOlt7ImJ1ZmZlciI6MCwiYnl0ZU9mZnNldCI6MCwiYnl0ZUxlbmd0aCI6Mjg4fSx7ImJ1ZmZlciI6MCwiYnl0ZU9mZnNldCI6Mjg4LCJieXRlTGVuZ3RoIjoyODh9LHsiYnVmZmVyIjowLCJieXRlT2Zmc2V0Ijo1NzYsImJ5dGVMZW5ndGgiOjcyfV0sImJ1ZmZlcnMiOlt7ImJ5dGVMZW5ndGgiOjY0OH1dfSCIAgAAQklOAAAAgL4AAAAAAAAAvgAAgL4AAIA/AAAAvgAAgL4AAIA/AAAAPgAAgL4AAAAAAAAAPgAAgD4AAAAAAAAAvgAAgD4AAIA/AAAAvgAAgD4AAIA/AAAAPgAAgD4AAAAAAAAAPgAAgL4AAAAAAAAAvgAAgL4AAAAAAAAAPgAAgD4AAAAAAAAAPgAAgD4AAAAAAAAAvgAAgL4AAIA/AAAAvgAAgL4AAIA/AAAAPgAAgD4AAIA/AAAAPgAAgD4AAIA/AAAAvgAAgL4AAAAAAAAAvgAAgD4AAAAAAAAAvgAAgD4AAIA/AAAAvgAAgL4AAIA/AAAAvgAAgL4AAAAAAAAAPgAAgD4AAAAAAAAAPgAAgD4AAIA/AAAAPgAAgL4AAIA/AAAAPgAAgL8AAAAAAAAAAAAAgL8AAAAAAAAAAAAAgL8AAAAAAAAAAAAAgL8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAIC/AAAAAAAAAAAAAIC/AAAAAAAAAAAAAIC/AAAAAAAAAAAAAIC/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAACAvwAAAAAAAAAAAACAvwAAAAAAAAAAAACAvwAAAAAAAAAAAACAvwAAAAAAAAAAAACAPwAAAAAAAAAAAACAPwAAAAAAAAAAAACAPwAAAAAAAAAAAACAPwAAAgABAAAAAwACAAQABQAGAAQABgAHAAgACgAJAAgACwAKAAwADQAOAAwADgAPABAAEgARABAAEwASABQAFQAWABQAFgAXAA=="
+        }
+      }
+    }
+  ]
+}

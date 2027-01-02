@@ -785,9 +785,7 @@ impl Limits {
         {
             return Err(LimitUnmet::SourceFrames { given, most });
         }
-        if let Some(wished) = &wishes.three_d {
-            self.three_d.take(wished)?;
-        }
+        self.take_three_d(wishes.three_d.as_ref())?;
         for &given in &wishes.pictures {
             self.picture.take(given)?;
         }
@@ -929,6 +927,11 @@ impl Limits {
             (false, DrivingAudio::Needed) => Err(LimitUnmet::DrivingAudioNeeded),
             _ => Ok(()),
         }
+    }
+
+    /// Whether it makes what is `wished` for in 3D, if anything is.
+    pub fn take_three_d(&self, wished: Option<&ThreeDWish>) -> Result<(), LimitUnmet> {
+        wished.map_or(Ok(()), |wished| self.three_d.take(wished))
     }
 
     /// Whether it takes `given` seconds of sound along with a picture, give or
