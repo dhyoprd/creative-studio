@@ -2,12 +2,12 @@
 //! the Command/Event API, in process or over JSON-RPC.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use studio_core::api::{Command, Event, Mutation, Reply, Request, RunOutcome, Snapshot};
 use studio_core::{
-    AssetId, BlobHash, CacheKey, Character, CharacterId, CueId, EditRate, EndpointId, Error,
+    Asset, AssetId, BlobHash, CacheKey, Character, CharacterId, CueId, EditRate, EndpointId, Error,
     Format, JobPhase, JobRecord, MediaKind, MediaSpec, NodeId, NodeTypeId, Owner, ParamValue,
     PortRef, ProjectId, ProviderId, ProviderVoice, RunAcceptance, RunId, ShotId, TakeOutput,
     VoiceId,
@@ -180,6 +180,29 @@ impl<'a> Film<'a> {
         match added {
             Reply::NodeAdded { node, .. } => node,
             other => panic!("expected NodeAdded, got {other:?}"),
+        }
+    }
+
+    /// Keeps what came out of `port` of `node` as an Asset.
+    pub fn keep(&mut self, node: NodeId, port: &str, name: &str) -> Asset {
+        let kept = self.send(Command::KeepAsAsset {
+            project: self.project,
+            owner: self.owner,
+            output: PortRef::new(node, port),
+            name: Some(name.to_owned()),
+        });
+        let Reply::AssetKept { asset, .. } = kept else {
+            panic!("expected AssetKept, got {kept:?}");
+        };
+        self.snapshot().project.asset(asset).unwrap().clone()
+    }
+
+    /// Where the file of `asset` is.
+    pub fn file_of(&mut self, asset: AssetId) -> PathBuf {
+        let project = self.project;
+        match self.send(Command::LocateAsset { project, asset }) {
+            Reply::AssetLocated { file, .. } => file,
+            other => panic!("expected AssetLocated, got {other:?}"),
         }
     }
 

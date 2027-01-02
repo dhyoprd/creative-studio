@@ -120,8 +120,8 @@ fn the_acceptance_scenario_passes_in_process() {
     heard += &m4_scenario::run(&mut stage, &fal);
     let server = m5_scenario::server();
     heard += &m5_scenario::run(&mut stage, &server);
-    let fal_again = m6_scenario::vendor();
-    heard += &m6_scenario::run(&mut stage, &fal_again);
+    let stand_in = m6_scenario::stand_in();
+    heard += &m6_scenario::run(&mut stage, &stand_in);
 
     let folders = stage.root.unwrap().stop();
     let logged = log.bytes();
@@ -134,7 +134,7 @@ fn the_acceptance_scenario_passes_in_process() {
         vendor.port(),
         fal.server.port(),
         server.port(),
-        fal_again.server.port(),
+        stand_in.server.port(),
     ];
     let to_servers = servers.map(|port| format!("connecting to 127.0.0.1:{port}"));
     for connection in connections {
@@ -184,7 +184,7 @@ fn the_acceptance_scenario_passes_over_json_rpc_against_the_headless_binary() {
     let mut heard = m3_scenario::run(&mut stage, &vendor);
     heard += &m4_scenario::run(&mut stage, &m4_scenario::vendor());
     heard += &m5_scenario::run(&mut stage, &m5_scenario::server());
-    heard += &m6_scenario::run(&mut stage, &m6_scenario::vendor());
+    heard += &m6_scenario::run(&mut stage, &m6_scenario::stand_in());
 
     let engine = stage.engine.unwrap();
     // The one place where the key belongs.

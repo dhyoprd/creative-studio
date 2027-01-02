@@ -27,6 +27,8 @@ pub struct Reuse {
     pub new_cost: Estimate,
     /// The Nodes that render only the outputs a Run needs, and which of those are
     /// cached, in the DAG's order.
+    // A list and not a map: within a tagged enum, as a reply is, serde can't read the
+    // keys of a map as numbers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cached_outputs: Vec<CachedOutputs>,
 }
@@ -183,8 +185,6 @@ mod tests {
         assert_eq!(reuse(twins, &[], &[]).new_cost, cents(9).unwrap());
     }
 
-    /// A reply's tag has it read by way of text, where the key of a map can't be a
-    /// number.
     #[test]
     fn a_reply_says_which_outputs_are_cached_and_can_be_read_again() {
         let nodes = vec![node(1, "render", None)];

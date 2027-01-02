@@ -203,7 +203,7 @@ fn lost(node: &DagNode) -> Vec<CameraLoss> {
 }
 
 /// Why `node` doesn't run on `endpoint`.
-pub fn why_not(node: &DagNode, endpoint: &str) -> RejectionReason {
+fn why_not(node: &DagNode, endpoint: &str) -> RejectionReason {
     let mut rejected = node.rejected.iter();
     let found = rejected.find(|rejected| rejected.endpoint == id(endpoint));
     found.expect("it is ruled out").reason.clone()
@@ -237,6 +237,14 @@ pub fn agree_and_run(film: &mut Film<'_>) -> (Vec<RunNeed>, Vec<Event>, Take) {
         }
         Err(other) => panic!("{other:?}"),
     };
+    let events = succeeded(film);
+    let take = yielded(&events);
+    let kept = takes(film).into_iter().find(|kept| kept.id == take);
+    (needs, events, kept.unwrap())
+}
+
+/// Every event until the Run is over, which has to succeed.
+pub fn succeeded(film: &mut Film<'_>) -> Vec<Event> {
     let events = finish(film);
     let ended = events.last();
     assert!(
@@ -249,9 +257,7 @@ pub fn agree_and_run(film: &mut Film<'_>) -> (Vec<RunNeed>, Vec<Event>, Take) {
         ),
         "{ended:?}"
     );
-    let take = yielded(&events);
-    let kept = takes(film).into_iter().find(|kept| kept.id == take);
-    (needs, events, kept.unwrap())
+    events
 }
 
 /// Every Shot has a camera that stands still and nobody is in the cast, and
