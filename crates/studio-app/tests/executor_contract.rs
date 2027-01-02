@@ -420,7 +420,7 @@ fn render_set_like<const N: usize>(node_type: &str, params: [(&str, ParamValue);
     let compiled = |name: &str| {
         let (project, shot, asset, source) = staged_shot(&root, name);
         let rendered = root.add_node(project, shot, node_type, params.clone());
-        let small = ResolutionChoice::Named(Resolution::new(180));
+        let small = ResolutionChoice::Named(Resolution::new(180).unwrap());
         root.send(Command::SetParam {
             project,
             owner: shot.into(),
