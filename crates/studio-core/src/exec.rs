@@ -458,6 +458,12 @@ impl ExecCtx<'_> {
         self.env.make_still(frame, self.supervisor)
     }
 
+    /// Keeps the `.glb` in `bytes`, ingested into the project's bundle. Not once
+    /// cancelled.
+    pub fn make_three_d(&self, bytes: &[u8]) -> Result<MediaRef, ExecError> {
+        self.env.make_three_d(bytes, self.supervisor)
+    }
+
     /// Ingests what was `made` for each output port into the project's bundle, as the
     /// Node's outputs. None of it stays if the Node is cancelled before all of it is
     /// ready to, or if any of it is refused.

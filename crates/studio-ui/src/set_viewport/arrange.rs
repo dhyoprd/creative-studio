@@ -249,9 +249,10 @@ fn elsewhere(piece: Arranged, put: Put, camera: &Camera, screen: &Screen) -> Opt
         }
         Put::AtTheCamera => {
             to.position = camera.position;
-            // A camera looks along its own -z, and the front of an Asset is at z.
-            let [x, y, z, w] = camera.rotation.map(Millionths::value);
-            to.rotation = set_parts::kept([-z, w, x, -y]);
+            // The front of an Asset is at its z and a camera looks along its own -z, so
+            // the Asset faces the camera once it is moved ahead of it. What a picture was
+            // lifted into is at -z, which is where the camera saw it.
+            to.rotation = camera.rotation;
         }
     }
     let to = Movable::SetPiece(to);

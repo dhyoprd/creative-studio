@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::acceptance::{Clearance, Refusal};
 use crate::analysis::{Analyses, Analysis, AnalysisId, Experts, Inquiry, JobAnalysis};
 use crate::api::{Event, NodeOutcome, RunOutcome};
+use crate::asset;
 use crate::blobs::{BlobHash, BlobStore};
 use crate::cache::{NodeCache, Tier};
 use crate::character::Crop;
@@ -48,8 +49,10 @@ use crate::keep::Made;
 use crate::ledger::{JobRecord, Unfinished};
 use crate::live_jobs::LiveJob;
 use crate::made_with::{Behind, MadeWith};
-use crate::map_frames::{FrameIo, Unkept, keep_outputs, make_still, make_video, map_frames};
-use crate::media::{Frame, FrameRequest, MediaReader, MediaWriter};
+use crate::map_frames::{
+    FrameIo, Unkept, failed, keep_outputs, make_still, make_video, map_frames,
+};
+use crate::media::{Frame, FrameRequest, MediaReader, MediaWriter, ThreeDReader};
 use crate::model::{Format, ProjectId, Revision};
 use crate::models::WeightNews;
 use crate::node_types::{CostClass, NodeRegistry, NodeTypeDescriptor, PortDecl, PortType};
@@ -281,6 +284,7 @@ impl Runner {
                 project: Some(home),
             },
             reader: self.services.media_reader.clone(),
+            three_d_reader: self.services.three_d_reader.clone(),
             writer: self.services.media_writer.clone(),
             previews: self.services.previews.clone(),
             clearance: None,
@@ -633,6 +637,7 @@ pub(crate) struct NodeEnv {
     jobs: Arc<JobLayer>,
     home: JobHome,
     reader: Arc<dyn MediaReader>,
+    three_d_reader: Arc<dyn ThreeDReader>,
     writer: Arc<dyn MediaWriter>,
     previews: Arc<dyn PreviewSink>,
     /// What the Run was let start on, and the ledger to hold it against. The
@@ -895,6 +900,20 @@ impl NodeEnv {
         supervisor: &dyn Supervisor,
     ) -> Result<Unkept, ExecError> {
         make_still(&self.frame_io(), supervisor, frame)
+    }
+
+    /// Keeps the `.glb` in `bytes`, unless the `supervisor` is cancelled.
+    pub(crate) fn make_three_d(
+        &self,
+        bytes: &[u8],
+        supervisor: &dyn Supervisor,
+    ) -> Result<MediaRef, ExecError> {
+        if supervisor.is_cancelled() {
+            return Err(ExecError::Cancelled);
+        }
+        let made = asset::ingest_three_d(&self.home.blobs, &*self.three_d_reader, bytes);
+        let made = made.map_err(failed("ingest the output"))?;
+        Ok(made.into())
     }
 
     /// Keeps what was `made` for each output port, unless the `supervisor` is
@@ -1702,6 +1721,7 @@ impl NodeHarness {
                     project: None,
                 },
                 reader: services.media_reader.clone(),
+                three_d_reader: services.three_d_reader.clone(),
                 writer: services.media_writer.clone(),
                 previews: services.previews.clone(),
                 clearance: None,

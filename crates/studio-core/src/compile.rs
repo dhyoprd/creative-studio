@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::asset::{Asset, AssetId};
 use crate::blobs::BlobHash;
-use crate::camera::CameraPath;
+use crate::camera::{Camera, CameraPath, Millionths, Sensor};
 use crate::camera_fit::{CameraFit, CameraForm, CameraLoss, CameraWish};
 use crate::character::{Character, CharacterId, Crop};
 use crate::character_lock::{self, DagCharacter, DagReference};
@@ -88,6 +88,13 @@ pub const WORDS_PARAM: &str = "word_timings";
 /// The param of a Node that makes music that says whether nobody may sing in
 /// it: a [`ParamValue::Bool`].
 pub const INSTRUMENTAL_PARAM: &str = "instrumental";
+/// The number param with the focal length, in millimetres before a 36×24 mm
+/// sensor, that a Node takes a picture to be made with. Compile resolves 0 to
+/// that of the Shot's camera at its first key, or of a new camera in a Cue.
+pub const FOCAL_LENGTH_PARAM: &str = "focal_length";
+/// The number param with how far away, in metres, the subject of a picture is.
+/// Compile resolves 0 to how far that camera is focused.
+pub const SUBJECT_DISTANCE_PARAM: &str = "subject_distance";
 /// The resolved param compile gives each generation Node that makes video:
 /// the Edit Rate.
 pub const EDIT_RATE_PARAM: &str = "edit_rate";
@@ -1444,6 +1451,7 @@ impl<'a> Compiler<'a> {
             let silent = KnownSound::Silent { note: None };
             self.sounds.insert(node.id, silent);
         }
+        self.look_through_the_camera(&mut params);
         // The Set that it renders, whose media it then works from.
         let rendered = inputs.iter().any(|input| node_type.takes_set(&input.port));
         let rendered = self.set.clone().filter(|_| rendered);
@@ -1582,6 +1590,32 @@ impl<'a> Compiler<'a> {
             // Set once every upstream key is known.
             key: CacheKey(BlobHash::of(&[])),
         })
+    }
+
+    /// Puts the lens and the focus of the camera in those of `params` that leave them
+    /// to it. Of another sensor than a 36×24 mm one it is the focal length that sees as
+    /// much of the world in the primary Format.
+    fn look_through_the_camera(&self, params: &mut BTreeMap<String, ParamValue>) {
+        let first = self.camera.and_then(|path| path.keys().first());
+        let camera = first.map(|key| key.camera).unwrap_or_default();
+        let usual = Camera {
+            sensor: Sensor::FULL_FRAME,
+            ..camera
+        };
+        let framed = |camera: Camera| camera.framed(self.project.primary_format)[0];
+        let larger = framed(usual) / framed(camera);
+        let focal_length = Millionths::new(camera.focal_length.value() * larger);
+        let automatic = [
+            (FOCAL_LENGTH_PARAM, focal_length.unwrap_or(Millionths::MAX)),
+            (SUBJECT_DISTANCE_PARAM, camera.focus_distance),
+        ];
+        for (name, value) in automatic {
+            if let Some(ParamValue::Number(number)) = params.get_mut(name)
+                && *number == Millionths::ZERO
+            {
+                *number = value;
+            }
+        }
     }
 
     /// Settles how large and long what `node` makes of `set` is, by its `params`. They

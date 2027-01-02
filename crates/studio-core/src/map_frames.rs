@@ -43,10 +43,7 @@ impl FrameIo<'_> {
     fn keep(&self, file: &Path) -> Result<MediaRef, ExecError> {
         let ingested = asset::ingest(self.blobs, self.reader, file);
         let ingested = ingested.map_err(failed("ingest the output"))?;
-        Ok(MediaRef {
-            blob: ingested.blob,
-            spec: ingested.spec,
-        })
+        Ok(ingested.into())
     }
 }
 
@@ -164,11 +161,7 @@ pub(crate) fn keep_outputs(
     goes_on()?;
     let kept = prepared.into_iter().map(|(port, prepared)| {
         let kept = prepared.place().map_err(failed("ingest the output"))?;
-        let media = MediaRef {
-            blob: kept.blob,
-            spec: kept.spec,
-        };
-        Ok(((*port).to_owned(), Value::Media(media)))
+        Ok(((*port).to_owned(), Value::Media(kept.into())))
     });
     kept.collect()
 }

@@ -10417,13 +10417,20 @@
           "enum": [
             "decibels",
             "seconds",
-            "frames_per_second"
+            "frames_per_second",
+            "millimetres",
+            "metres"
           ],
           "type": "string"
         },
         {
           "const": "lufs",
           "description": "Loudness by EBU R128.",
+          "type": "string"
+        },
+        {
+          "const": "times",
+          "description": "How many times one thing is another.",
           "type": "string"
         }
       ]

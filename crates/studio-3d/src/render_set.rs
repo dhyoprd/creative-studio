@@ -15,6 +15,8 @@ use studio_core::{
 };
 use studio_render::{FilmError, FilmPasses, RenderError, SetFilm};
 
+use crate::missing;
+
 /// The Set on its `set` input, filmed along its Camera Path for `duration` seconds at
 /// `frame_rate`, as large as the primary Format unless a smaller `resolution` is
 /// chosen. Outputs `guide`, `depth`, `normals`, and `ids`, rendering only the passes
@@ -374,10 +376,6 @@ impl Shooting<'_> {
             self.ctx.progress(f32::from(hundredths) / 100.0);
         }
     }
-}
-
-fn missing(node: &str, what: &str) -> ExecError {
-    ExecError::failed(format!("the {node} Node has no {what}"))
 }
 
 fn not_filmed(error: FilmError) -> ExecError {

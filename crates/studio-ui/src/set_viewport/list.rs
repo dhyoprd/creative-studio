@@ -328,7 +328,7 @@ pub(super) fn put_buttons(ui: &mut Ui, is_seen: bool, out: &mut Asked) {
         (
             Put::AtTheCamera,
             "Place at the camera",
-            "Where the camera is at the playhead, facing where it looks",
+            "Where the camera is at the playhead, and turned as it is",
         ),
     ] {
         let button = ui.add_enabled(is_seen, Button::new(text).small());

@@ -481,6 +481,7 @@ impl InspectorPanel {
         }
         if let Some(note) = range.and_then(|range| range.zero_note(value)) {
             aside(ui, note);
+            worked_out(ui, (node.id, name), value, range, shown.compiled);
         }
         if let Some(value) = change {
             out.edits.push(Edit::SetParam {
@@ -497,6 +498,23 @@ fn made_at(ui: &mut Ui, node: NodeId, compiled: Option<&Compiled>) {
     let routed = compiled.and_then(|compiled| compiled.node(node));
     if let Some(size) = routed.and_then(|routed| routed.params.get(FRAME_SIZE_PARAM)) {
         aside(ui, format!("Made at {} now", format_param(size)));
+    }
+}
+
+/// What the param `name` of `node` is now, if its `value` leaves that to compile.
+fn worked_out(
+    ui: &mut Ui,
+    (node, name): (NodeId, &str),
+    value: &ParamValue,
+    range: Option<&ParamRange>,
+    compiled: Option<&Compiled>,
+) {
+    let compiled = compiled.and_then(|compiled| compiled.node(node));
+    let now = compiled.and_then(|compiled| compiled.params.get(name));
+    if let Some((now, range)) = now.zip(range)
+        && now != value
+    {
+        aside(ui, format!("{} {} now", format_param(now), range.unit));
     }
 }
 

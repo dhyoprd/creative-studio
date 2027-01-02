@@ -229,11 +229,11 @@ fn clicks() -> PathBuf {
     fixture("clicks.mp4")
 }
 
-/// An Asset source of the imported `file` feeding the input `port` of a
+/// An Asset source of the imported `file` feeding the inputs `ports` of a
 /// `node_type`, compiled in two projects, taking the Node `node_of` picks.
 fn media_subject(
     file: &Path,
-    (node_type, port): (&str, &str),
+    (node_type, ports): (&str, &[&str]),
     node_of: fn(NodeId, NodeId) -> NodeId,
 ) -> Subject {
     let root = Arc::new(TestRoot::new());
@@ -244,7 +244,9 @@ fn media_subject(
         let asset = [("asset", asset)];
         let source = root.add_node(project, shot, "asset_source", asset);
         let mapped = root.add_node(project, shot, node_type, []);
-        root.connect(project, shot, (source, "media"), (mapped, port));
+        for port in ports {
+            root.connect(project, shot, (source, "media"), (mapped, port));
+        }
         let Reply::Compiled { dag, .. } = root
             .send(Command::Compile {
                 project,
@@ -268,32 +270,39 @@ fn media_subject(
 }
 
 fn asset_source() -> Subject {
-    media_subject(&counter(), ("test_tint", "frames"), |source, _| source)
+    media_subject(&counter(), ("test_tint", &["frames"]), |source, _| source)
 }
 
-/// A `node_type`, given `file` on its input `port`.
-fn given(file: PathBuf, node_type: &str, port: &str) -> Subject {
-    let mut subject = media_subject(&file, (node_type, port), |_, mapped| mapped);
+/// A `node_type`, given `file` on each of its inputs `ports`.
+fn given(file: PathBuf, node_type: &str, ports: &[&str]) -> Subject {
+    let mut subject = media_subject(&file, (node_type, ports), |_, mapped| mapped);
     let bytes = std::fs::read(&file).unwrap();
     let media = MediaRef {
         blob: BlobHash::of(&bytes),
         spec: Reader::new(Decoding::Software).probe(&file).unwrap(),
     };
     subject.blobs = vec![(media.blob, file)];
-    subject.inputs = Values::from([(port.to_owned(), Value::Media(media))]);
+    let given = |port: &&str| ((*port).to_owned(), Value::Media(media.clone()));
+    subject.inputs = ports.iter().map(given).collect();
     subject
+}
+
+/// Depth to mesh, which lifts a picture by itself: where it is light is near.
+fn depth_to_mesh() -> Subject {
+    let lighthouse = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lighthouse.png");
+    given(lighthouse, "depth_to_mesh", &["image", "depth"])
 }
 
 /// A per-frame `node_type`, given the [`counter`] on its input `port`.
 fn per_frame(node_type: &str, port: &str) -> Subject {
-    let subject = given(counter(), node_type, port);
+    let subject = given(counter(), node_type, &[port]);
     warm_up_previews(&subject.root);
     subject
 }
 
 /// A `node_type` for sound, given the [`clicks`].
 fn sound(node_type: &str) -> Subject {
-    given(clicks(), node_type, "audio")
+    given(clicks(), node_type, &["audio"])
 }
 
 /// Shows one Frame, so that the GPU the first Preview opens is open. A cold
@@ -519,6 +528,7 @@ contract_suite! {
     set_source_node => set_source();
     render_set_node => render_set();
     render_set_still_node => render_set_still();
+    depth_to_mesh_node => depth_to_mesh();
     asset_source_node => asset_source();
     test_tint_node => per_frame("test_tint", "frames");
     edges_node => per_frame("edges", "media");
@@ -527,6 +537,6 @@ contract_suite! {
     trim_pad_offset_node => sound("trim_pad_offset");
     loudness_normalize_node => sound("loudness_normalize");
     silence_trim_node => sound("silence_trim");
-    mix_node => given(clicks(), "mix", "audio_2");
+    mix_node => given(clicks(), "mix", &["audio_2"]);
     text_to_video_node => text_to_video();
 }

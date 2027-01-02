@@ -343,7 +343,8 @@ fn a_set_piece_is_dropped_to_the_floor_and_placed_at_the_camera() {
         millionths([0.2, 3.0, 0.2])
     );
 
-    // It looks along x from there, and so does the front of the ball, its z.
+    // It looks along x from there, so the front of the ball, its z, faces the other way:
+    // moved on, it faces the camera.
     let half = std::f64::consts::FRAC_1_SQRT_2;
     let camera = Camera {
         position: millionths([-3.0, 1.5, 2.0]),
@@ -364,12 +365,9 @@ fn a_set_piece_is_dropped_to_the_floor_and_placed_at_the_camera() {
     pier.ui.click("Place at the camera");
     let placed = pier.own()[0].transform;
     assert_eq!(placed.position, camera.position);
-    let turned = Camera {
-        rotation: placed.rotation,
-        ..Camera::default()
-    };
-    let [_, _, front] = turned.axes();
-    assert_near(millionths(front), [1.0, 0.0, 0.0], 1e-5);
+    assert_eq!(placed.rotation, camera.rotation);
+    let [_, _, front] = camera.axes();
+    assert_near(millionths(front), [-1.0, 0.0, 0.0], 1e-5);
 
     // What is hidden here isn't there to be put anywhere.
     pier.ui.click(LOCATION);
