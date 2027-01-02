@@ -37,8 +37,9 @@ const MAX_UNPACKED: u64 = 2 << 30;
 
 /// What it may insist on. What only changes how a surface looks is accepted
 /// too: whatever isn't drawn of that leaves the surface as it is without.
-const READ: [&str; 6] = [
+const READ: [&str; 7] = [
     splat::NAME,
+    WEBP,
     "KHR_draco_mesh_compression",
     "EXT_meshopt_compression",
     "KHR_meshopt_compression",
@@ -47,6 +48,7 @@ const READ: [&str; 6] = [
 ];
 const PASSED_OVER: [&str; 2] = ["KHR_materials_", "KHR_lights_punctual"];
 const BASIS: &str = "KHR_texture_basisu";
+const WEBP: &str = "EXT_texture_webp";
 
 type Splattings = BTreeMap<(usize, usize), Splatting>;
 
@@ -113,6 +115,18 @@ struct OutlineTexture {
     extensions: BTreeMap<String, IgnoredAny>,
 }
 
+/// What the extensions of a texture say of its pictures.
+#[derive(Deserialize)]
+struct OtherPictures {
+    #[serde(rename = "EXT_texture_webp")]
+    webp: Option<OtherPicture>,
+}
+
+#[derive(Deserialize)]
+struct OtherPicture {
+    source: Option<Box<RawValue>>,
+}
+
 #[derive(Deserialize)]
 struct OutlineMesh {
     #[serde(default)]
@@ -123,6 +137,13 @@ struct OutlineMesh {
 struct OutlinePart {
     #[serde(default)]
     extensions: BTreeMap<String, IgnoredAny>,
+}
+
+impl OutlineTexture {
+    /// Whether it has no picture but those that extensions name.
+    fn is_bare(&self) -> bool {
+        self.source.is_none() && !self.extensions.is_empty()
+    }
 }
 
 impl Outline {
@@ -148,6 +169,11 @@ impl Outline {
         parts.any(|part| part.extensions.contains_key(splat::NAME))
     }
 
+    /// Whether a texture has a WebP and no other picture that is read.
+    fn has_webp_alone(&self) -> bool {
+        self.textures.iter().any(OutlineTexture::is_bare)
+    }
+
     /// Refuses what isn't read, and what is too much.
     pub(super) fn check(&self) -> Result<(), MediaError> {
         let version = self.asset.version.as_deref().unwrap_or_default();
@@ -157,14 +183,12 @@ impl Outline {
         let is_read = |name: &&String| {
             READ.contains(&name.as_str()) || PASSED_OVER.iter().any(|known| name.starts_with(known))
         };
-        // Either needs a transcoder, and has no other picture to fall back on.
+        // Basis and its like need a transcoder.
         let is_foreign =
-            |texture: &OutlineTexture| texture.source.is_none() && !texture.extensions.is_empty();
+            |texture: &OutlineTexture| texture.is_bare() && !texture.extensions.contains_key(WEBP);
         let basis = self.required.iter().any(|name| name == BASIS);
         if basis || self.textures.iter().any(is_foreign) {
-            return Err(unsupported(
-                "its textures have to be PNG or JPEG, not Basis or WebP",
-            ));
+            return Err(unsupported("its textures have to be PNG, JPEG or WebP"));
         }
         if let Some(name) = self.required.iter().find(|name| !is_read(name)) {
             return Err(unsupported(format!(
@@ -218,9 +242,10 @@ pub(super) fn unparsed(why: serde_json::Error) -> MediaError {
     damaged(format!("its description can't be read: {why}"))
 }
 
-/// `json` without what the crate that reads it can't name: its animations, as an
-/// extension may animate what nothing here knows of, and what makes splats of the
-/// parts of its meshes, which is returned beside it.
+/// `json` as the crate that reads it knows all of it: without its animations, as
+/// an extension may animate what nothing here knows of; without what makes splats
+/// of the parts of its meshes, which is returned beside it; and with a WebP that is
+/// a texture's only picture where any other picture would be.
 fn readable(json: &[u8], outline: &Outline) -> Result<(Vec<u8>, Splattings), MediaError> {
     let mut fields: BTreeMap<String, &RawValue> = serde_json::from_slice(json).map_err(unparsed)?;
     let mut splattings = BTreeMap::new();
@@ -244,6 +269,24 @@ fn readable(json: &[u8], outline: &Outline) -> Result<(Vec<u8>, Splattings), Med
         meshes = serde_json::value::to_raw_value(&read).map_err(unparsed)?;
         fields.insert("meshes".to_owned(), &meshes);
     }
+    let textures;
+    if outline.has_webp_alone()
+        && let Some(raw) = fields.get("textures")
+    {
+        let mut read: Vec<BTreeMap<String, Box<RawValue>>> =
+            serde_json::from_str(raw.get()).map_err(unparsed)?;
+        for texture in &mut read {
+            let Some(raw) = texture.get("extensions") else {
+                continue;
+            };
+            let others: OtherPictures = serde_json::from_str(raw.get()).map_err(unparsed)?;
+            if let Some(source) = others.webp.and_then(|webp| webp.source) {
+                texture.entry("source".to_owned()).or_insert(source);
+            }
+        }
+        textures = serde_json::value::to_raw_value(&read).map_err(unparsed)?;
+        fields.insert("textures".to_owned(), &textures);
+    }
     let json = serde_json::to_vec(&fields).map_err(unparsed)?;
     Ok((json, splattings))
 }
@@ -256,7 +299,8 @@ impl<'a> Document<'a> {
             .ok_or_else(|| damaged("its description is of no glTF, or is cut short"))?;
         outline.check()?;
         let animated = !outline.animations.is_empty();
-        let (json, splattings) = match animated || outline.has_splats() {
+        let (json, splattings) = match animated || outline.has_splats() || outline.has_webp_alone()
+        {
             true => {
                 let (json, splattings) = readable(container.json, &outline)?;
                 (Cow::Owned(json), splattings)
@@ -308,7 +352,7 @@ impl<'a> Document<'a> {
         for index in shown.range(..root.images.len()).copied() {
             if picture_type(&self.picture(index)?).is_none() {
                 return Err(unsupported(format!(
-                    "picture {index} is neither PNG nor JPEG"
+                    "picture {index} is neither PNG, JPEG nor WebP"
                 )));
             }
         }
