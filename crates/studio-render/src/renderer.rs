@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use studio_core::{Device, Format, HostStager, MediaReader, StageError, TensorHandle};
 
 use crate::compositor::{Compositor, Pipelines};
+use crate::made_once::MadeOnce;
 use crate::meshes::{GpuMesh, MeshUploader};
+use crate::set_view::FilmTools;
 use crate::sky::{Sky, SkyMaker};
 use crate::splats::{self, GpuSplat};
 use crate::three_d::ThreeD;
@@ -70,6 +72,8 @@ pub(crate) struct Gpu {
     /// The pictures of environments, shared across the Set Viewport and offline
     /// renders, by their bytes (ADR-0025).
     skies: OnceLock<SkyCache>,
+    /// What every [`SetFilm`](crate::SetFilm) is drawn with.
+    pub(crate) film_tools: Arc<MadeOnce<FilmTools>>,
 }
 
 pub(crate) const UNIFORM: wgpu::BindingType = wgpu::BindingType::Buffer {
@@ -177,6 +181,7 @@ impl Gpu {
             meshes,
             splats,
             skies: OnceLock::new(),
+            film_tools: MadeOnce::new("GPU pipelines"),
         })
     }
 
@@ -186,12 +191,14 @@ impl Gpu {
         let cache = self.skies.get_or_init(|| {
             let reader = Arc::new(RwLock::new(media.clone()));
             let reader_slot = reader.clone();
-            let maker = SkyMaker::new(self.clone());
+            // Made by the thread that reads the first one, as nobody can stop waiting here.
+            let (gpu, maker) = (self.clone(), OnceLock::new());
             let uploads = Uploads::new(MAX_SKIES, move |file| {
                 let reader = reader_slot
                     .read()
                     .unwrap_or_else(|e| e.into_inner())
                     .clone();
+                let maker = maker.get_or_init(|| SkyMaker::new(gpu.clone()));
                 maker.read(&*reader, file)
             });
             SkyCache { uploads, reader }

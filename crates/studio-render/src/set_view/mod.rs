@@ -29,6 +29,7 @@ use crate::uploads::{Placed, State, Uploads, Wake};
 use crate::view::{Orbit, View, after};
 pub use asset_picture::{AssetPicture, Pictured};
 use drawing::Drawing;
+pub(crate) use film::FilmTools;
 pub use film::{FilmError, FilmPasses, SetFilm};
 pub use pick::{Target, light_position};
 use place::{bounds, placed, spec_bounds};
