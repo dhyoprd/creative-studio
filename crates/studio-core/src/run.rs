@@ -59,7 +59,7 @@ use crate::pool::WorkerPool;
 use crate::preview::PreviewSink;
 use crate::pricing::Estimate;
 use crate::providers::{EndpointId, ProviderId, ProviderRegistry};
-use crate::reuse::{Reuse, Standing};
+use crate::reuse::{CachedOutputs, Reuse, Standing};
 use crate::routing::{Circumstances, RejectionReason};
 use crate::services::Services;
 use crate::sound_fill;
@@ -552,7 +552,10 @@ pub(crate) fn reuse(
             .map(|port| port.name.clone())
             .collect();
         if !present.is_empty() {
-            result.cached_outputs.insert(node.id, present);
+            result.cached_outputs.push(CachedOutputs {
+                node: node.id,
+                outputs: present,
+            });
         }
     }
     result

@@ -105,7 +105,7 @@ pub fn server() -> Loopback {
 
 /// ElevenLabs as it clones a Voice called Mara, and has the clone from then on,
 /// for an account on a plan with WAV.
-fn a_clone_is_made() -> Recording {
+pub fn a_clone_is_made() -> Recording {
     let recorded = Recording::load("elevenlabs/voice_cloned");
     let json = serde_json::to_string(&recorded).unwrap();
     let json = json.replace("Ada", "Mara").replace("starter", "pro");
@@ -228,7 +228,7 @@ fn step(name: &str) {
 
 /// The best of fal's and ElevenLabs' Endpoints. What this machine has would do
 /// for less.
-fn in_the_cloud() -> RoutingPolicy {
+pub fn in_the_cloud() -> RoutingPolicy {
     let providers = [FAL, ELEVENLABS].map(|provider| ProviderId(provider.to_owned()));
     RoutingPolicy {
         preset: RoutingPreset::Quality,
@@ -272,13 +272,13 @@ fn what_m4_left(film: &mut Film<'_>, server: &Loopback, files: &Path) -> AssetId
     takes(film).last().unwrap().outputs[0].asset
 }
 
-fn span(start: i64, end: i64) -> TimeRange {
+pub fn span(start: i64, end: i64) -> TimeRange {
     let [start, end] = [start, end].map(Rational::whole);
     TimeRange { start, end }
 }
 
 /// Places a `stretch` of `source`, to be heard or seen from `start` on.
-fn place(
+pub fn place(
     film: &mut Film<'_>,
     track: TrackId,
     source: ClipSource,

@@ -203,16 +203,16 @@ fn lost(node: &DagNode) -> Vec<CameraLoss> {
 }
 
 /// Why `node` doesn't run on `endpoint`.
-fn why_not(node: &DagNode, endpoint: &str) -> RejectionReason {
+pub fn why_not(node: &DagNode, endpoint: &str) -> RejectionReason {
     let mut rejected = node.rejected.iter();
     let found = rejected.find(|rejected| rejected.endpoint == id(endpoint));
     found.expect("it is ruled out").reason.clone()
 }
 
 /// What the only submission to `endpoint` asked for.
-fn asked_of(vendor: &Vendor, endpoint: &str) -> Value {
+pub fn asked_of(server: &Loopback, endpoint: &str) -> Value {
     let url = format!("queue.fal.run/{endpoint}");
-    let submissions = received(&vendor.server, "POST", &url);
+    let submissions = received(server, "POST", &url);
     let to_it = submissions
         .iter()
         .filter(|r| r.url.as_str().ends_with(&url));
@@ -284,7 +284,8 @@ fn what_m3_left(film: &mut Film<'_>, vendor: &Vendor) {
 }
 
 /// Runs the Shot on an engine that has just started, which has only what a Job
-/// made: a prompt or an Asset is as quickly read again, and sounds mixed.
+/// made. A prompt or an Asset is as quickly read again, sounds mixed, and a Set
+/// rendered.
 pub fn nothing_is_made_again(film: &mut Film<'_>) {
     let before = takes(film);
     film.start(None).expect("there is nothing to agree to");
@@ -293,7 +294,15 @@ pub fn nothing_is_made_again(film: &mut Film<'_>) {
     assert_eq!(takes(film), before);
     let project = film.snapshot().project;
     let graph = &project.storyboard.shot(film.shot).unwrap().graph;
-    let quick = ["prompt", "asset_source", "set_source", "mix"];
+    let quick = [
+        "prompt",
+        "asset_source",
+        "mix",
+        "set_source",
+        "render_set",
+        "render_set_still",
+        "edges",
+    ];
     for (node, outcome) in outcomes(&events) {
         let node_type = &graph.node(node).unwrap().node_type.0;
         if !quick.contains(&node_type.as_str()) {
@@ -403,7 +412,7 @@ fn a_directed_camera(film: &mut Film<'_>, vendor: &Vendor) -> Graph {
 
     assert_eq!(outcomes(&events)[&video], NodeOutcome::Executed);
     assert_eq!(take.characters, []);
-    let asked = asked_of(vendor, CAMERA_ENDPOINT);
+    let asked = asked_of(&vendor.server, CAMERA_ENDPOINT);
     assert_eq!(asked["image_url"], vendor.stills[0]);
     let poses: Vec<[[f64; 4]; 4]> =
         serde_json::from_value(asked["camera_poses"]["c2w"].clone()).unwrap();
@@ -550,10 +559,10 @@ fn a_take_of_her(
     assert!(sent == expected, "once each, in order and cropped");
     let links = &vendor.images[..2];
     assert_eq!(
-        asked_of(vendor, CHARACTERS_ENDPOINT)["image_urls"],
+        asked_of(&vendor.server, CHARACTERS_ENDPOINT)["image_urls"],
         json!(links)
     );
-    let asked = asked_of(vendor, CHEAPER_ELEMENTS_ENDPOINT);
+    let asked = asked_of(&vendor.server, CHEAPER_ELEMENTS_ENDPOINT);
     assert_eq!(asked["start_image_url"], vendor.stills[1]);
     let element = json!([{
         "frontal_image_url": links[0],
@@ -679,11 +688,11 @@ fn maps(film: &mut Film<'_>, vendor: &Vendor) -> [NodeId; 2] {
     for node in [of_a_picture, of_a_video, still, video] {
         assert_eq!(outcomes[&node], NodeOutcome::Executed);
     }
-    let asked = asked_of(vendor, CONTROLLED_ENDPOINT);
+    let asked = asked_of(&vendor.server, CONTROLLED_ENDPOINT);
     assert_eq!(asked["image_url"], vendor.images[2]);
     assert_eq!(asked["control_scale"], 0.6);
     assert_eq!(asked["preprocess"], "none", "it is a map already");
-    let asked = asked_of(vendor, RESTYLE_ENDPOINT);
+    let asked = asked_of(&vendor.server, RESTYLE_ENDPOINT);
     assert_eq!(asked["video_url"], vendor.map);
     assert_eq!(asked["image_url"], vendor.stills[2]);
     assert_eq!(asked["video_strength"], 0.8);

@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use memchr::memmem;
 use studio_core::api::{Command, Event, Reply, Request};
 use studio_core::{
     AnalysisId, AnalysisOutcome, CharacterId, CharacterReference, ColorMeta, ColorRange, Drift,
@@ -80,8 +81,9 @@ pub fn traces(people: &[u8]) -> Vec<Vec<u8>> {
 
 /// Whether any of `traces` is in `bytes`.
 pub fn holds_any(bytes: &[u8], traces: &[Vec<u8>]) -> bool {
-    let is_in = |trace: &Vec<u8>| bytes.windows(trace.len()).any(|window| window == trace);
-    traces.iter().any(is_in)
+    traces
+        .iter()
+        .any(|trace| memmem::find(bytes, trace).is_some())
 }
 
 /// That no file in `dir` holds any of `traces`.

@@ -1,6 +1,6 @@
-//! Tickets #55, #86, #137, #212 and #283: the acceptance scenario of M1 to M5,
+//! Tickets #55, #86, #137, #212, #283 and #347: the acceptance scenario of M1 to M6,
 //! written once in `common::scenario` and, for each later milestone, in a
-//! module such as `common::m5_scenario`, against a transport-agnostic client.
+//! module such as `common::m6_scenario`, against a transport-agnostic client.
 //! It is run twice: in process through the test composition root, and over
 //! JSON-RPC 2.0 on WebSocket against the real `studio-app --headless` binary. It
 //! needs no Provider Key, no internet, no sound device and no hardware GPU.
@@ -22,7 +22,7 @@ use common::m3_scenario::Setup;
 use common::scenario::{self, JOB_LATENCY};
 use common::secrecy::{Log, assert_no_file_leaks, leaks};
 use common::studio::{InProcess, Studio};
-use common::{TestRoot, files_under, m3_scenario, m4_scenario, m5_scenario};
+use common::{TestRoot, files_under, m3_scenario, m4_scenario, m5_scenario, m6_scenario};
 use studio_app::AppConfig;
 
 /// An engine in this process.
@@ -120,6 +120,8 @@ fn the_acceptance_scenario_passes_in_process() {
     heard += &m4_scenario::run(&mut stage, &fal);
     let server = m5_scenario::server();
     heard += &m5_scenario::run(&mut stage, &server);
+    let fal_again = m6_scenario::vendor();
+    heard += &m6_scenario::run(&mut stage, &fal_again);
 
     let folders = stage.root.unwrap().stop();
     let logged = log.bytes();
@@ -128,7 +130,12 @@ fn the_acceptance_scenario_passes_in_process() {
         .filter(|line| line.contains("connecting to "))
         .collect();
     assert!(!connections.is_empty(), "the HTTP client's log is here too");
-    let servers = [vendor.port(), fal.server.port(), server.port()];
+    let servers = [
+        vendor.port(),
+        fal.server.port(),
+        server.port(),
+        fal_again.server.port(),
+    ];
     let to_servers = servers.map(|port| format!("connecting to 127.0.0.1:{port}"));
     for connection in connections {
         let is_known = to_servers.iter().any(|to| connection.contains(to));
@@ -177,6 +184,7 @@ fn the_acceptance_scenario_passes_over_json_rpc_against_the_headless_binary() {
     let mut heard = m3_scenario::run(&mut stage, &vendor);
     heard += &m4_scenario::run(&mut stage, &m4_scenario::vendor());
     heard += &m5_scenario::run(&mut stage, &m5_scenario::server());
+    heard += &m6_scenario::run(&mut stage, &m6_scenario::vendor());
 
     let engine = stage.engine.unwrap();
     // The one place where the key belongs.

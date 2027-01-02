@@ -105,9 +105,7 @@ impl Compiled {
     /// in port declaration order.
     pub(crate) fn cached_outputs(&self, node: NodeId) -> &[String] {
         match &self.outcome {
-            Outcome::Routed { reuse, .. } => {
-                reuse.cached_outputs.get(&node).map_or(&[], Vec::as_slice)
-            }
+            Outcome::Routed { reuse, .. } => reuse.cached_outputs_of(node),
             Outcome::Invalid(_) => &[],
         }
     }
