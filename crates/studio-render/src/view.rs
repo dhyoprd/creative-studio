@@ -195,6 +195,40 @@ impl Orbit {
         }
     }
 
+    /// As near to the box with these opposite corners as it can be seen whole from, in
+    /// the middle of a picture `aspect` times as wide as high. It is looked at `around`
+    /// and from `above` as an [`Orbit`] has them.
+    pub(crate) fn about(
+        [from, to]: [[f64; 3]; 2],
+        [around, above]: [f64; 2],
+        aspect: f64,
+    ) -> Orbit {
+        let orbit = Orbit {
+            target: [0, 1, 2].map(|i| (from[i] + to[i]) / 2.0),
+            distance: 1.0,
+            around,
+            above,
+        };
+        let half = View::outside(&orbit, aspect).half;
+        let half_sides = [0, 1, 2].map(|i| (to[i] - from[i]) / 2.0);
+        // What sticks out farthest to either side is a corner.
+        let [right, up, back] =
+            (orbit.axes()).map(|axis| -> [f64; 3] { [0, 1, 2].map(|i| axis[i] * half_sides[i]) });
+        let away = (0..4).flat_map(|corner| {
+            let sides = [1.0, side_of(corner, 0), side_of(corner, 1)];
+            let along = |axis: [f64; 3]| dot(axis, sides);
+            let near = along(back);
+            [
+                along(right).abs() / half[0] + near.abs(),
+                along(up).abs() / half[1] + near.abs(),
+            ]
+        });
+        Orbit {
+            distance: away.fold(0.0, f64::max),
+            ..orbit
+        }
+    }
+
     /// Its own right, up and backward directions.
     fn axes(&self) -> [[f64; 3]; 3] {
         let (sin, cos) = self.around.sin_cos();
@@ -205,6 +239,10 @@ impl Orbit {
             [flat * sin, high, flat * cos],
         ]
     }
+}
+
+fn side_of(bits: usize, which: usize) -> f64 {
+    if bits >> which & 1 == 0 { 1.0 } else { -1.0 }
 }
 
 /// `matrix` times `point`.

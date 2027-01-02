@@ -2,7 +2,8 @@
 //! data: it never goes through the API and undo never reverts it.
 
 use studio_core::{
-    Clip, ClipId, CueId, NodeId, Owned, Owner, Project, SceneId, SetItemId, ShotId, Track, TrackId,
+    Asset, AssetId, Clip, ClipId, CueId, NodeId, Owned, Owner, Project, SceneId, SetItemId, ShotId,
+    Track, TrackId,
 };
 
 use crate::set_parts;
@@ -37,6 +38,12 @@ pub enum Selection {
     },
     Clip(ClipId),
     Track(TrackId),
+    /// A mesh or a splat in the Assets panel. The Shot or the Cue that was selected
+    /// stays selected with it, so that its Set shows what becomes of it.
+    Asset {
+        asset: AssetId,
+        of: Option<Owner>,
+    },
 }
 
 impl From<Owner> for Selection {
@@ -60,6 +67,7 @@ impl Selection {
             Selection::Nothing | Selection::Scene(_) | Selection::Clip(_) | Selection::Track(_) => {
                 None
             }
+            Selection::Asset { of, .. } => of,
         }
     }
 
@@ -85,6 +93,14 @@ impl Selection {
     pub(crate) fn track_in(self, project: &Project) -> Option<&Track> {
         match self {
             Selection::Track(track) => project.timeline.track(track).ok(),
+            _ => None,
+        }
+    }
+
+    /// The selected Asset as `project` holds it, if one is.
+    pub(crate) fn asset_in(self, project: &Project) -> Option<&Asset> {
+        match self {
+            Selection::Asset { asset, .. } => project.asset(asset).ok(),
             _ => None,
         }
     }
@@ -125,10 +141,19 @@ impl Selection {
             Selection::InSet { shot, part } => set_parts::find(project, shot, part).is_some(),
             Selection::Clip(clip) => project.timeline.clip(clip).is_some(),
             Selection::Track(track) => project.timeline.track(track).is_ok(),
+            Selection::Asset { asset, of } => {
+                let is_known = project.asset(asset).is_ok();
+                if is_known && of.is_some_and(|of| project.owned(of).is_err()) {
+                    return Selection::Asset { asset, of: None };
+                }
+                is_known
+            }
         };
         if exists {
             self
-        } else if let Selection::Node { .. } | Selection::InSet { .. } = self {
+        } else if let Selection::Node { .. } | Selection::InSet { .. } | Selection::Asset { .. } =
+            self
+        {
             // What is in it is gone; the Shot or the Cue may well not be.
             (self.owner())
                 .map_or(Selection::Nothing, Selection::from)

@@ -34,6 +34,25 @@ impl Screen {
         }
     }
 
+    /// Egui's renderer, and ours for another picture than the one shown. `ctx` is woken
+    /// when there is more to be seen.
+    pub(crate) fn lend(
+        &mut self,
+        ctx: &egui::Context,
+    ) -> Result<(&RenderState, &SetRenderer), RenderError> {
+        let state = known_to_egui(&self.render_state)?;
+        let renderer = renderer_for(&mut self.renderer, &self.media, ctx)?;
+        Ok((state, renderer))
+    }
+
+    /// Has egui forget `textures`, which it was told of.
+    pub(crate) fn forget(&self, textures: impl Iterator<Item = TextureId>) {
+        if let Some(state) = &self.render_state {
+            let mut egui = state.renderer.write();
+            textures.for_each(|texture| egui.free_texture(&texture));
+        }
+    }
+
     /// A texture `size` pixels large with `view` in it. `file` says where the bytes
     /// of an Asset are, once that is known, and `ctx` is woken when there is
     /// more to be seen.
@@ -45,18 +64,8 @@ impl Screen {
         ctx: &egui::Context,
     ) -> Result<TextureId, RenderError> {
         self.is_shown = true;
-        let Some(state) = &self.render_state else {
-            let reason = "the window isn't drawn by it".to_owned();
-            return Err(RenderError::NoDevice { reason });
-        };
-        let renderer = match &mut self.renderer {
-            Some(renderer) => renderer,
-            none => {
-                let ctx = ctx.clone();
-                let media = self.media.clone();
-                none.insert(SetRenderer::new(media, move || ctx.request_repaint())?)
-            }
-        };
+        let state = known_to_egui(&self.render_state)?;
+        let renderer = renderer_for(&mut self.renderer, &self.media, ctx)?;
         let texture = renderer.draw(view, size, file)?;
         if let Some((id, known)) = &self.registered
             && known == texture
@@ -99,6 +108,30 @@ impl Screen {
             && let Some(renderer) = &mut self.renderer
         {
             renderer.clear();
+        }
+    }
+}
+
+/// What egui draws with, if that is a GPU.
+fn known_to_egui(state: &Option<RenderState>) -> Result<&RenderState, RenderError> {
+    state.as_ref().ok_or_else(|| RenderError::NoDevice {
+        reason: "the window isn't drawn by it".to_owned(),
+    })
+}
+
+/// The renderer, which is made when it is first needed.
+fn renderer_for<'a>(
+    renderer: &'a mut Option<SetRenderer>,
+    media: &Arc<dyn MediaReader>,
+    ctx: &egui::Context,
+) -> Result<&'a mut SetRenderer, RenderError> {
+    match renderer {
+        Some(renderer) => Ok(renderer),
+        none => {
+            let ctx = ctx.clone();
+            Ok(none.insert(SetRenderer::new(media.clone(), move || {
+                ctx.request_repaint()
+            })?))
         }
     }
 }

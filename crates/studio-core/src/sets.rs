@@ -77,6 +77,9 @@ pub enum TransformProblem {
     /// One of its scales is 0.
     #[error("it is scaled to nothing")]
     NoScale,
+    /// The one scale of a 3D Asset's correction isn't above 0.
+    #[error("its scale has to be above 0")]
+    ScaleNotPositive,
 }
 
 impl Transform {
@@ -579,6 +582,13 @@ impl Project {
                 reason: format!("{what} isn't written as it is kept"),
             }),
         };
+        for asset in &self.assets {
+            let kept = asset.correction.checked()?;
+            as_kept(
+                kept == asset.correction,
+                format!("the correction of Asset {}", asset.id),
+            )?;
+        }
         let mut ids = BTreeSet::new();
         for (_, items) in self.storyboard.all_set_items() {
             if let Some(item) = items.ids().find(|item| !ids.insert(*item)) {
@@ -605,7 +615,7 @@ impl Project {
     }
 
     /// The Asset `asset`, if it is one that can stand in a Set.
-    fn three_d_asset(&self, asset: AssetId) -> Result<&Asset, Error> {
+    pub(crate) fn three_d_asset(&self, asset: AssetId) -> Result<&Asset, Error> {
         let found = self.asset(asset)?;
         match found.kind().is_three_d() {
             true => Ok(found),

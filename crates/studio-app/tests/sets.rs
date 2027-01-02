@@ -6,14 +6,14 @@ mod common;
 use std::path::Path;
 
 use common::film::Film;
-use common::harbour::{Harbour, metres, move_to, placed, placing, resolved, scene};
+use common::harbour::{Harbour, metres, move_to, placed, placing, resolved, scene, shape};
 use common::sounds::{in_process, over_json_rpc};
 use common::studio::{InProcess, Studio};
 use common::{TestRoot, copy_folder};
 use studio_core::api::{Command, Request, RunOutcome};
 use studio_core::{
-    AssetId, CameraMove, Error, Millionths, MoveDirection, ParamValue, Rational, SceneId,
-    SetHolder, SetItemId, SetPieceChange, ShotId, TransformProblem,
+    AssetId, CameraMove, Correction, Error, Millionths, MoveDirection, ParamValue, Rational,
+    SceneId, SetHolder, SetItemId, SetPieceChange, ShotId, SimpleShape, TransformProblem,
 };
 
 fn moved(x: f64) -> SetPieceChange {
@@ -405,6 +405,99 @@ fn only_what_is_seen_counts_in_a_key(studio: &mut dyn Studio, bundles: &Path) {
 #[test]
 fn only_what_is_seen_counts_in_a_key_in_process() {
     in_process(only_what_is_seen_counts_in_a_key);
+}
+
+/// One Asset stands in two Shots, and another in a third.
+fn a_correction_counts_wherever_the_asset_stands(studio: &mut dyn Studio, bundles: &Path) {
+    let film = &mut Film::new(studio, bundles, 24, (128, 96));
+    let Harbour {
+        scene,
+        shots: [quay, boat],
+        unplaced,
+        cube,
+    } = Harbour::new(film);
+    let project = film.project;
+    let ball = shape(film, SimpleShape::Ball);
+    film.send(placing(film, SetHolder::Scene(scene), cube, "Crate", 1.0));
+    film.send(placing(film, SetHolder::Shot(unplaced), ball, "Buoy", 0.0));
+    let shots = [quay, boat, unplaced];
+    let sources = shots.map(|shot| {
+        film.turn_to(shot);
+        film.add("set_source", [])
+    });
+    let keys = |film: &mut Film| {
+        [0, 1, 2].map(|i| {
+            film.turn_to(shots[i]);
+            film.keys()[&sources[i]]
+        })
+    };
+    let before = film.snapshot().project;
+    let keys_before = keys(film);
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let correct = |asset, rotation: [f64; 4], scale| Command::SetCorrection {
+        project,
+        asset,
+        correction: Correction {
+            rotation: rotation.map(|number| Millionths::new(number).unwrap()),
+            scale: Millionths::new(scale).unwrap(),
+        },
+    };
+
+    film.in_one_step(correct(cube, [0.0, 5.0, 0.0, 5.0], 2.5));
+
+    let found = film.snapshot().project;
+    let asset = found.asset(cube).unwrap();
+    let old = before.asset(cube).unwrap();
+    let kept = [0.0, half, 0.0, half].map(|number| Millionths::new(number).unwrap());
+    assert_eq!(asset.correction.rotation, kept, "a rotation of length 1");
+    assert_eq!(asset.correction.scale.value(), 2.5);
+    assert_eq!((asset.blob, &asset.spec), (old.blob, &old.spec));
+    assert_eq!(found.asset(ball), before.asset(ball));
+    for shot in [quay, boat] {
+        let set = resolved(film, shot);
+        assert_eq!(set.set_pieces[0].correction, asset.correction);
+    }
+    let after = keys(film);
+    assert_ne!(after[0], keys_before[0]);
+    assert_ne!(after[1], keys_before[1]);
+    assert_eq!(after[2], keys_before[2], "the ball is as it was");
+    let now = film.snapshot();
+    film.send(correct(cube, [0.0, half, 0.0, half], 2.5));
+    assert_eq!(film.snapshot(), now, "it is so already");
+    film.send(Command::Undo { project });
+    assert_eq!(film.snapshot().project, before);
+    assert_eq!(keys(film), keys_before);
+
+    let refused = |problem| Error::TransformRefused { problem };
+    let upright = [0.0, 0.0, 0.0, 1.0];
+    let no_size = refused(TransformProblem::ScaleNotPositive);
+    assert_eq!(film.refusal(correct(cube, upright, 0.0)), no_size);
+    assert_eq!(film.refusal(correct(cube, upright, -1.0)), no_size);
+    assert_eq!(
+        film.refusal(correct(cube, [0.0; 4], 1.0)),
+        refused(TransformProblem::NoRotation)
+    );
+    let picture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lighthouse.png");
+    let picture = film.import(&picture);
+    assert_eq!(
+        film.refusal(correct(picture, upright, 2.0)),
+        Error::AssetIsNotThreeD { asset: picture }
+    );
+    let asset = AssetId(99);
+    assert_eq!(
+        film.refusal(correct(asset, upright, 2.0)),
+        Error::AssetNotFound { asset }
+    );
+}
+
+#[test]
+fn a_correction_counts_wherever_the_asset_stands_in_process() {
+    in_process(a_correction_counts_wherever_the_asset_stands);
+}
+
+#[test]
+fn a_correction_counts_wherever_the_asset_stands_over_json_rpc() {
+    over_json_rpc(a_correction_counts_wherever_the_asset_stands);
 }
 
 #[test]

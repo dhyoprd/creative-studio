@@ -24,6 +24,7 @@ mod new_project;
 mod node_graph;
 mod outside;
 mod panel;
+mod pictures;
 mod playback;
 mod preview_panel;
 mod project_settings;

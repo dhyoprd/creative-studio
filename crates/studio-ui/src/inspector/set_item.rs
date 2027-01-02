@@ -19,9 +19,9 @@ const SIDES: [&str; 3] = ["X", "Y", "Z"];
 /// The boxes of one thing: what it is called in their names for a screen reader,
 /// and what tells them from those of another.
 #[derive(Clone, Copy)]
-struct Boxes {
-    of: &'static str,
-    id: Id,
+pub(super) struct Boxes {
+    pub(super) of: &'static str,
+    pub(super) id: Id,
 }
 
 /// Angles that were typed. Others may say the same, as 270° and −90° do, and the
@@ -228,7 +228,7 @@ impl InspectorPanel {
     }
 
     /// A box with the number `now`. Returns another that was typed.
-    fn number(
+    pub(super) fn number(
         &mut self,
         ui: &mut Ui,
         boxes: Boxes,
@@ -321,7 +321,7 @@ impl InspectorPanel {
         to
     }
 
-    fn turned(
+    pub(super) fn turned(
         &mut self,
         ui: &mut Ui,
         boxes: Boxes,

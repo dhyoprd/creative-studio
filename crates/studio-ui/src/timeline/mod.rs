@@ -274,6 +274,13 @@ impl TimelinePanel {
     ) -> Outcome {
         let mut out = Outcome::default();
         let panel = ui.max_rect();
+        // Before a lane takes it, and where there is none too.
+        if let Some(asset) = assets::misplaced(ui, panel, project) {
+            out.refused = Some(format!(
+                "“{}” can't go on the Timeline: a mesh or a splat is seen in a Set.",
+                asset.name
+            ));
+        }
         self.waveforms.begin();
         // A drag ends on the frame its button is released.
         self.pressed_at = ui

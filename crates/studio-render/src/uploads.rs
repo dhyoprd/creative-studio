@@ -193,8 +193,8 @@ impl<T: Send + Sync + 'static> Uploads<T> {
                 (upload.is_read, upload.tried) = (false, Instant::now());
                 wakes = std::mem::take(&mut upload.wakes);
             }
-            shelf.make_room(self.limit, |upload| upload.is_seen);
             drop(shelf);
+            self.make_room_beside_what_is_awaited();
             for wake in wakes {
                 wake();
             }
@@ -204,6 +204,11 @@ impl<T: Send + Sync + 'static> Uploads<T> {
     /// Lets go of what is too much, now that something may not be held any more.
     pub(crate) fn make_room(&self) {
         self.shelf().make_room(self.limit, |_| true);
+    }
+
+    /// The same, but for what somebody still waits for.
+    pub(crate) fn make_room_beside_what_is_awaited(&self) {
+        self.shelf().make_room(self.limit, |upload| upload.is_seen);
     }
 
     fn shelf(&self) -> MutexGuard<'_, Shelf<T>> {

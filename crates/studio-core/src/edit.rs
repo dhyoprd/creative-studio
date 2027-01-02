@@ -18,6 +18,7 @@ use crate::graph::{Connection, Detached, Node, NodeEditor, NodeId, NodePin, Para
 use crate::keep::Kept;
 use crate::lights::Environment;
 use crate::links::{self, HasSound, WithSound};
+use crate::media::Correction;
 use crate::mixing::{ClipSound, ClipSoundChange, Gain, Pan, TrackSound};
 use crate::model::{NextIds, Project, State};
 use crate::node_types::NodeTypeId;
@@ -299,6 +300,10 @@ pub(crate) enum Change {
     KeepAsAsset(Kept),
     /// The same with a shape that ships with the app.
     AddSimpleShape(Kept),
+    SetCorrection {
+        asset: AssetId,
+        correction: Correction,
+    },
     SelectTake {
         owner: Owner,
         take: TakeId,
@@ -432,6 +437,7 @@ impl Change {
             Change::ImportMedia(_) => Mutation::ImportMedia,
             Change::KeepAsAsset(_) => Mutation::KeepAsAsset,
             Change::AddSimpleShape(_) => Mutation::AddSimpleShape,
+            Change::SetCorrection { .. } => Mutation::SetCorrection,
             Change::SelectTake { .. } => Mutation::SelectTake,
             Change::AddTake { .. } => Mutation::AddTake,
         }
@@ -1124,6 +1130,15 @@ impl Change {
                 };
                 (Edit::InsertAsset { asset }, Some(report))
             }
+            Change::SetCorrection { asset, correction } => {
+                let old = state.project.three_d_asset(asset)?.correction;
+                let correction = correction.checked()?;
+                let edit = match old == correction {
+                    true => Edit::All(Vec::new()),
+                    false => Edit::SetCorrection { asset, correction },
+                };
+                (edit, None)
+            }
             Change::SelectTake { owner, take } => (
                 Edit::SelectTake {
                     owner,
@@ -1514,6 +1529,10 @@ pub(crate) enum Edit {
     RemoveAsset {
         asset: AssetId,
     },
+    SetCorrection {
+        asset: AssetId,
+        correction: Correction,
+    },
     SelectTake {
         owner: Owner,
         take: Option<TakeId>,
@@ -1866,6 +1885,12 @@ impl Edit {
             Edit::RemoveAsset { asset } => Edit::InsertAsset {
                 asset: remove_asset(&mut project.assets, asset)?,
             },
+            Edit::SetCorrection { asset, correction } => {
+                let found = project.assets.iter_mut().find(|found| found.id == asset);
+                let found = found.ok_or(Error::AssetNotFound { asset })?;
+                let correction = std::mem::replace(&mut found.correction, correction);
+                Edit::SetCorrection { asset, correction }
+            }
             Edit::SelectTake { owner, take } => {
                 let target = project.owned_mut(owner)?;
                 if let Some(take) = take

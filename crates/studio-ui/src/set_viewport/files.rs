@@ -1,11 +1,11 @@
-//! Where the bytes of the Assets in a Set are. The engine is asked once for each,
-//! as the picture is drawn by this window and not by the engine.
+//! Where the bytes are of the Assets that are drawn here. The engine is asked once for
+//! each, as it draws none of them itself.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 
 use studio_core::api::{Command, Reply};
-use studio_core::{AssetId, BlobHash, Error, ProjectId, ResolvedSet};
+use studio_core::{Asset, AssetId, BlobHash, Error, ProjectId, ResolvedSet};
 
 use crate::client::Ticket;
 
@@ -38,8 +38,14 @@ impl Files {
         }
     }
 
+    /// The same for the bytes of `asset`.
+    pub(crate) fn want_asset(&mut self, asset: &Asset) {
+        let answer = self.answers.entry(asset.blob);
+        answer.or_insert(Answer::Due(asset.id));
+    }
+
     /// Where the bytes `blob` names are, once the engine has told, or why it can't.
-    pub(super) fn at(&self, blob: &BlobHash) -> Option<Result<PathBuf, String>> {
+    pub(crate) fn at(&self, blob: &BlobHash) -> Option<Result<PathBuf, String>> {
         match self.answers.get(blob)? {
             Answer::Due(_) | Answer::Asked(_) => None,
             Answer::Told(told) => Some(told.clone()),

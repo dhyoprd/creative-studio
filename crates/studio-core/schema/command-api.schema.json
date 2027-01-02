@@ -9775,6 +9775,7 @@
             "set_node_editor",
             "import_media",
             "add_simple_shape",
+            "set_correction",
             "keep_as_asset",
             "add_track",
             "place_clip",
@@ -15538,6 +15539,51 @@
           "type": "object"
         },
         {
+          "description": "Sets which way up a 3D Asset is and how large, for every Set that has it. The\nAsset's bytes stay as they are. The scale has to be above 0.",
+          "properties": {
+            "method": {
+              "const": "set_correction",
+              "type": "string"
+            },
+            "params": {
+              "description": "What makes a 3D Asset upright and as large as it is, in glTF's axes and in\nmetres: everything in it is turned by `rotation` and then scaled by `scale`,\nabout its origin. So every Set Piece of it agrees.",
+              "properties": {
+                "asset": {
+                  "$ref": "#/$defs/AssetId"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "rotation": {
+                  "description": "The unit quaternion x, y, z, w.",
+                  "items": {
+                    "$ref": "#/$defs/Millionths"
+                  },
+                  "maxItems": 4,
+                  "minItems": 4,
+                  "type": "array"
+                },
+                "scale": {
+                  "$ref": "#/$defs/Millionths",
+                  "description": "Above 0."
+                }
+              },
+              "required": [
+                "project",
+                "asset",
+                "rotation",
+                "scale"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Keeps what `output` of a Shot's or a Cue's Node Graph gives as an Asset,\nwhich stays whatever becomes of the graph and the cache (ADR-0006). It\nis the result that a Run would find cached now. Without one the Node has\nto run first, and the command is refused with `no_result_to_keep`. Only\nmedia can be kept, and as for a Run, the whole graph has to compile.\n\nThe Asset is called `name`, or after its Node without one. If the\nproject has an Asset of the very result already, such as from its Take,\nnothing is added and that one is the reply.",
           "properties": {
             "method": {
@@ -19440,6 +19486,19 @@
           "properties": {
             "problem": {
               "const": "no_scale",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The one scale of a 3D Asset's correction isn't above 0.",
+          "properties": {
+            "problem": {
+              "const": "scale_not_positive",
               "type": "string"
             }
           },

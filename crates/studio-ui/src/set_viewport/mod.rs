@@ -30,7 +30,7 @@ pub(crate) use clip::longest_fed;
 use controls::MoveForm;
 use edit::Change;
 pub(crate) use edit::Edit;
-use files::Files;
+pub(crate) use files::Files;
 use gizmo::{Grip, Handled, Handles, Movable, Move};
 use list::{Asked, ItemList, Put, Shown};
 pub(crate) use screen::Screen;
@@ -157,9 +157,10 @@ impl SetViewport {
         selection: Selection,
     ) -> Option<Selection> {
         let (item, _) = self.placed.take_if(|(_, since)| at >= *since)?;
-        let (Selection::Shot(shot) | Selection::InSet { shot, .. }) = selection else {
+        if let Selection::Node { .. } = selection {
             return None;
-        };
+        }
+        let shot = selection.shot()?;
         let part = SetPart::Item(item);
         set_parts::find(project, shot, part)?;
         self.list.focus_on(Some(part));

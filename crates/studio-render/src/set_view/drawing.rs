@@ -73,7 +73,7 @@ impl Drawing {
             ..Drawing::default()
         };
         drawing.ground();
-        drawing.person();
+        drawing.person([0.0; 3]);
         drawing
     }
 
@@ -139,8 +139,9 @@ impl Drawing {
         }
     }
 
-    /// 1.75 metres high.
-    fn person(&mut self) {
+    /// One with their feet `at` somewhere, 1.75 metres high.
+    pub fn person(&mut self, at: [f64; 3]) {
+        let first = self.corners.len();
         let limbs = [
             // The head, the neck and the body.
             ([0.0, 1.61, 0.0], [0.0, 1.65, 0.01], 0.10),
@@ -162,6 +163,9 @@ impl Drawing {
             for (from, to, radius) in limbs {
                 self.limb(from, to, radius);
             }
+        }
+        for corner in &mut self.corners[first..] {
+            corner.at = along(at, corner.at, 1.0);
         }
     }
 

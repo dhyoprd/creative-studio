@@ -6,16 +6,22 @@
 //! this module: a panel that takes Assets asks [`drop_target`] for the one
 //! let go over it.
 
-use egui::{Align, Layout, RichText, Sense, Ui, UiBuilder, vec2};
+use egui::{
+    Align, CursorIcon, DragAndDrop, Layout, RichText, Role, Sense, TextStyle, Ui, UiBuilder,
+    WidgetInfo, vec2,
+};
 use studio_core::{
     Asset, AssetId, BoundingBox, DriftSource, MediaKind, MediaSpec, NodeTypeDescriptor, NodeTypeId,
     Project, Rational, SimpleShape, SplatSpec, VideoSound,
 };
+use studio_render::AssetPicture;
 
 use crate::Panel;
 use crate::drift::{self, Scores};
 use crate::legible;
+use crate::pictures::Pictures;
 use crate::rows::{self, action};
+use crate::selection::Selection;
 
 /// What one frame of the panel asks for.
 #[derive(Debug, Default)]
@@ -26,6 +32,7 @@ pub(crate) struct Outcome {
     pub(crate) shape: Option<SimpleShape>,
     /// The Asset to play.
     pub(crate) play: Option<AssetId>,
+    pub(crate) select: Option<Selection>,
     /// What the user wants after looking at the scores.
     pub(crate) scores: drift::Outcome,
 }
@@ -35,7 +42,13 @@ pub(crate) struct Outcome {
 struct DraggedAsset(AssetId);
 
 /// Draws the project's Assets.
-pub(crate) fn show(ui: &mut Ui, project: &Project, scores: &mut Scores) -> Outcome {
+pub(crate) fn show(
+    ui: &mut Ui,
+    project: &Project,
+    selection: Selection,
+    scores: &mut Scores,
+    pictures: &mut Pictures<'_>,
+) -> Outcome {
     let mut out = Outcome::default();
     ui.horizontal(|ui| {
         if ui.button("Import…").clicked() {
@@ -62,6 +75,18 @@ pub(crate) fn show(ui: &mut Ui, project: &Project, scores: &mut Scores) -> Outco
         .show(ui, |ui| {
             for asset in &project.assets {
                 let source = DriftSource::Asset { asset: asset.id };
+                if asset.kind().is_three_d() {
+                    let is_selected =
+                        matches!(selection, Selection::Asset { asset: it, .. } if it == asset.id);
+                    if three_d_row(ui, asset, is_selected, pictures) {
+                        let of = selection.owner();
+                        out.select = Some(Selection::Asset {
+                            asset: asset.id,
+                            of,
+                        });
+                    }
+                    continue;
+                }
                 row(ui, asset, |ui| {
                     let name = &asset.name;
                     let plays = matches!(asset.kind(), MediaKind::Video | MediaKind::Audio);
@@ -103,22 +128,54 @@ fn row(ui: &mut Ui, asset: &Asset, buttons: impl FnOnce(&mut Ui)) {
     buttons(&mut inner);
     inner.with_layout(Layout::left_to_right(Align::Center), |ui| {
         ui.shrink_clip_rect(ui.max_rect());
-        what(ui, asset);
+        // A label that can be selected takes the press that would drag the row.
+        ui.style_mut().interaction.selectable_labels = false;
+        ui.label(RichText::new(&asset.name).strong());
+        facts(ui, asset);
     });
-    response.on_hover_text(match asset.kind() {
+    response.on_hover_text(where_to(asset.kind()));
+}
+
+/// A mesh or a splat, with its picture. Dragging it carries the Asset. Returns whether
+/// it was clicked.
+fn three_d_row(ui: &mut Ui, asset: &Asset, is_selected: bool, pictures: &mut Pictures<'_>) -> bool {
+    let id = ui.make_persistent_id(("asset", asset.id));
+    let payload = Some(DraggedAsset(asset.id));
+    let drawn = rows::row(ui, id, 2, is_selected, payload, |ui| {
+        let side = ui.available_height();
+        let (_, area) = ui.allocate_space(vec2(side, side));
+        pictures.show(ui, area, asset, &AssetPicture::alone(asset));
+        ui.vertical(|ui| {
+            ui.style_mut().interaction.selectable_labels = false;
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.label(RichText::new(&asset.name).strong());
+            ui.style_mut().override_text_style = Some(TextStyle::Small);
+            ui.spacing_mut().interact_size.y = 0.0;
+            ui.horizontal(|ui| facts(ui, asset));
+        });
+    });
+    let name = format!("{}, {}", asset.name, kind_text(asset.kind()));
+    drawn
+        .response
+        .widget_info(|| WidgetInfo::selected(Role::Button, true, is_selected, name.clone()));
+    let is_clicked = drawn.response.clicked();
+    drawn.response.on_hover_text(where_to(asset.kind()));
+    is_clicked
+}
+
+/// Where an Asset of a kind can be dragged.
+fn where_to(kind: MediaKind) -> &'static str {
+    match kind {
         MediaKind::Video | MediaKind::Image => "Drag into the Node Graph or onto a Track",
         MediaKind::Audio => "Drag into the Node Graph or onto an audio Track",
         MediaKind::Mesh | MediaKind::Splat => {
-            "Drag into the Node Graph. It is seen in a Set, and not on the Timeline"
+            "Drag into a Set or the Node Graph. It is seen in a Set, and not on the Timeline"
         }
-    });
+    }
 }
 
-/// The name and kind of `asset`, and what its kind has of the rest.
-fn what(ui: &mut Ui, asset: &Asset) {
-    // A label that can be selected takes the press that would drag the row.
-    ui.style_mut().interaction.selectable_labels = false;
-    ui.label(RichText::new(&asset.name).strong());
+/// The kind of `asset`, and what the probe found of it that its kind has.
+pub(crate) fn facts(ui: &mut Ui, asset: &Asset) {
     ui.weak(kind_text(asset.kind()));
     if let Some((width, height)) = asset.spec.size() {
         ui.label(size_text(width, height));
@@ -179,6 +236,24 @@ fn what(ui: &mut Ui, asset: &Asset) {
 /// The Asset let go over `area` this frame, if one was, for another panel to take.
 pub(crate) fn drop_target(ui: &Ui, area: egui::Rect) -> Option<AssetId> {
     rows::dropped(ui, area, |DraggedAsset(asset)| Some(asset))
+}
+
+/// The 3D Asset let go over `area` this frame, if one was, where only others can go.
+/// While it is dragged there, the pointer says so.
+pub(crate) fn misplaced<'a>(ui: &Ui, area: egui::Rect, project: &'a Project) -> Option<&'a Asset> {
+    let ctx = ui.ctx();
+    let DraggedAsset(dragged) = *DragAndDrop::payload::<DraggedAsset>(ctx)?;
+    let asset = project.asset(dragged).ok()?;
+    let (released, at) = ctx.input(|i| (i.pointer.any_released(), i.pointer.latest_pos()));
+    if !asset.kind().is_three_d() || !at.is_some_and(|at| area.contains(at)) {
+        return None;
+    }
+    if !released {
+        ctx.set_cursor_icon(CursorIcon::NotAllowed);
+        return None;
+    }
+    DragAndDrop::clear_payload(ctx);
+    Some(asset)
 }
 
 /// How an Asset is added to a Node Graph: a Node type with no inputs and one

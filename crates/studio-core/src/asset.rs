@@ -77,7 +77,7 @@ impl Asset {
     }
 
     /// Its media, by reference.
-    pub(crate) fn media(&self) -> MediaRef {
+    pub fn media(&self) -> MediaRef {
         MediaRef {
             blob: self.blob,
             spec: self.spec.clone(),
