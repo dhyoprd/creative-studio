@@ -61,6 +61,10 @@ _Avoid_: import settings, normalisation, offset
 What surrounds a Location and lights it from all sides: one flat colour, or an image Asset of all directions. It is no Set Item, and a Shot can hide it.
 _Avoid_: HDRI, skybox, backdrop; panorama (right for the image itself, not for what surrounds the Location)
 
+**View**:
+An image of one thing from one side, that a 3D Asset is made from: its front, left, back or right. Left is the thing's own left, as a person's is, and not the left of the image.
+_Avoid_: angle, reference image
+
 **Set Item**:
 Anything that a Location or a Set holds and that a Shot can hide if it inherits it: a Set Piece or a light.
 _Avoid_: element, object, entity

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use studio_core::{
     Capability, CostClass, ExecCtx, ExecError, Executor, Extent, FRONT_INPUT, JobNode, JobRequest,
     KIND_PARAM, MediaRef, NodeTypeDescriptor, NodeTypeId, NodeVersion, PBR_MATERIALS_PARAM,
-    ParamValue, PortDecl, PortType, SideImage, SideView, ThreeDKind, Value, Values,
+    ParamValue, PortDecl, PortType, SideImage, SideView, ThreeDKind, ThreeDWish, Value, Values,
 };
 
 /// A generic Job Node for `Capability::ImageTo3D`: a mesh or a splat, as its
@@ -59,14 +59,13 @@ fn request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobRequest, ExecError> 
         let image = image(view.input())?;
         sides.extend(image.map(|image| SideImage { view, image }));
     }
-    let Some(&ParamValue::ThreeDKind(kind)) = ctx.param(KIND_PARAM) else {
-        return Err(missing(KIND_PARAM));
-    };
+    let views = sides.iter().map(|side| side.view).collect();
+    let wish = ThreeDWish::of(&ctx.node.params, views);
     Ok(JobRequest::ImageTo3D {
         front,
         sides,
-        kind,
-        pbr_materials: ctx.param(PBR_MATERIALS_PARAM) == Some(&ParamValue::Bool(true)),
+        kind: wish.kind,
+        pbr_materials: wish.pbr_materials,
         seed: ctx.node.seed,
     })
 }

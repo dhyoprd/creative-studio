@@ -338,8 +338,9 @@ impl JobRequest {
     /// The media this request works from, by reference. The Job layer puts
     /// each in the Job's [`JobWorkspace`] as a [`JobInput`], in this order: a
     /// first image, then the images of each Character, then the Control Maps,
-    /// and then any driving sound. The front of a thing comes before its sides. A picture comes before its sound. Speech and
-    /// cloning work from the sounds of their Voice.
+    /// and then any driving sound. A picture comes before its sound, and the front
+    /// of a thing before its sides. Speech and cloning work from the sounds of
+    /// their Voice.
     pub fn inputs(&self) -> Vec<&MediaRef> {
         let first = match self {
             JobRequest::ImageToVideo { first_image, .. } => Some(first_image),

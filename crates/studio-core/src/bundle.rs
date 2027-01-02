@@ -20,6 +20,7 @@ use crate::error::Error;
 use crate::export::{ExportId, ExportRecord};
 use crate::fallback::Fallbacks;
 use crate::graph::{NodeGraph, NodeId};
+use crate::job_watch::Asked;
 use crate::jobs::{JobHandle, JobRequest};
 use crate::ledger::{
     JobChange, JobRecord, JobRecordId, JobState, LastResult, NewJob, Timestamp, Unfinished,
@@ -482,7 +483,7 @@ impl Bundle {
         // What a Job that is still going passes on is part of its result, and
         // may be in no Asset: a sound that was trimmed is not.
         let passed_on = bundle.unfinished_jobs()?.into_iter();
-        referenced.extend(passed_on.filter_map(|job| Some(job.passed_on?.blob)));
+        referenced.extend(passed_on.filter_map(|job| Some(job.asked.passed_on?.blob)));
         bundle.blobs.sweep(&referenced).map_err(Error::storage)?;
         Ok((bundle, state, revision))
     }
@@ -1255,8 +1256,7 @@ impl Bundle {
             });
             let request = request.ok();
             Ok(Unfinished {
-                three_d_kind: request.as_ref().and_then(JobRequest::three_d_kind),
-                passed_on: request.and_then(|request| request.passed_on().cloned()),
+                asked: request.as_ref().map(Asked::of).unwrap_or_default(),
                 fallbacks: self.job_json(row, 17)?,
                 provider: ProviderId(self.job_column(row, 21)?),
                 local: self.job_column(row, 22)?,

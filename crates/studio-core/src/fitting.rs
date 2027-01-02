@@ -1036,7 +1036,7 @@ pub(crate) fn kind_name(kind: MediaKind) -> &'static str {
     }
 }
 
-fn list(items: &[impl fmt::Display]) -> String {
+pub(crate) fn list(items: &[impl fmt::Display]) -> String {
     let items: Vec<String> = items.iter().map(ToString::to_string).collect();
     items.join(", ")
 }

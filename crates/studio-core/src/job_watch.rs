@@ -22,8 +22,8 @@ use crate::image_to_3d::ThreeDKind;
 use crate::job_cancel::{CLOSING_PATIENCE, Cancelling};
 use crate::job_slots::{LONGEST_PAUSE, Slot};
 use crate::jobs::{
-    FailureKind, JobFailure, JobHandle, JobInput, JobOutput, JobPhase, JobStatus, JobWorkspace,
-    PhaseSink,
+    FailureKind, JobFailure, JobHandle, JobInput, JobOutput, JobPhase, JobRequest, JobStatus,
+    JobWorkspace, PhaseSink,
 };
 use crate::ledger::{JobChange, JobEnd, JobRecordId};
 use crate::live_jobs::{LiveJob, LiveJobs};
@@ -232,10 +232,7 @@ pub(crate) struct Watch {
     pub(crate) handle: JobHandle,
     /// Where its Node puts its outputs, in order.
     pub(crate) ports: Vec<PortDecl>,
-    /// What its Node puts out before them ([`JobRequest::passed_on`]).
-    pub(crate) passed_on: Option<MediaRef>,
-    /// The 3D media it is to make ([`JobRequest::three_d_kind`]).
-    pub(crate) three_d_kind: Option<ThreeDKind>,
+    pub(crate) asked: Asked,
     /// Whether it makes a clone ([`JobRequest::makes_clone`]).
     pub(crate) makes_clone: bool,
     pub(crate) live: Arc<LiveJob>,
@@ -454,10 +451,7 @@ impl Watch {
         let (home, ports, key) = (self.home.clone(), self.ports.clone(), self.live.key);
         let order = self.live.order.clone();
         let readers = self.desk.readers.clone();
-        let asked = Asked {
-            passed_on: self.passed_on.clone(),
-            three_d_kind: self.three_d_kind,
-        };
+        let asked = self.asked.clone();
         let workspace = self.workspace.as_ref().expect("it was polled with one");
         let dir = workspace.given.dir.clone();
         let kept = blocking(move || {
@@ -577,11 +571,21 @@ fn read(answer: Result<JobStatus, ProviderError>) -> Polled {
 }
 
 /// What a Job's request says of its Node's outputs.
-struct Asked {
-    /// What is put out before the Job's, if anything.
-    passed_on: Option<MediaRef>,
-    /// Which 3D media any of it has to be.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Asked {
+    /// What is put out before the Job's ([`JobRequest::passed_on`]), if anything.
+    pub(crate) passed_on: Option<MediaRef>,
+    /// Which 3D media any of it has to be ([`JobRequest::three_d_kind`]).
     three_d_kind: Option<ThreeDKind>,
+}
+
+impl Asked {
+    pub(crate) fn of(request: &JobRequest) -> Asked {
+        Asked {
+            passed_on: request.passed_on().cloned(),
+            three_d_kind: request.three_d_kind(),
+        }
+    }
 }
 
 /// The Node's outputs: what is passed on to it, if anything, and then each of

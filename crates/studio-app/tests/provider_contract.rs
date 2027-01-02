@@ -583,8 +583,9 @@ async fn a_cancelled_workspace_stops_the_submission(subject: Subject) {
     );
 }
 
-/// The content of each frame of `file`, or of the whole of it if it holds
-/// only sound or is 3D media. A vendor's video is too large to keep several of decoded.
+/// The content of each frame of `file`, or of the whole of it if it holds only
+/// sound or is 3D media. A cloud Provider's video is too large to keep several of
+/// decoded.
 fn frames(file: &Path) -> Vec<BlobHash> {
     if let Ok(Some(_)) = studio_3d::Reader.inspect(file) {
         return vec![BlobHash::of(&std::fs::read(file).unwrap())];

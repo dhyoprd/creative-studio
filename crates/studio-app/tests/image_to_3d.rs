@@ -18,7 +18,7 @@ use common::spoken::{agreeing_to, needs};
 use common::studio::{InProcess, Studio};
 use studio_core::api::{Command, Reply, RunOutcome};
 use studio_core::{
-    Asset, AssetId, BlobHash, CompileError, Correction, EndpointId, FailureKind, JobState,
+    Asset, AssetId, BlobHash, CompileError, Correction, EndpointId, Error, FailureKind, JobState,
     KIND_PARAM, LimitUnmet, MadeWith, MediaKind, NodeId, PBR_MATERIALS_PARAM, ParamValue, PortRef,
     Reach, Rejection, RejectionReason, RoutingPolicy, RunNeed, SetHolder, SideView, ThreeDKind,
     Usd,
@@ -395,4 +395,39 @@ fn a_job_is_picked_up_again_and_still_held_to_its_kind() {
     let kept: AssetId = keep(film, good, "Chair").id;
     assert_eq!(film.snapshot().project.assets.last().unwrap().id, kept);
     assert_eq!(film.jobs().len(), 2, "nothing was made again");
+}
+
+/// Nothing is made above the budget, and a Run that is cancelled leaves nothing.
+#[test]
+fn a_budget_and_a_cancelled_run_hold_for_what_is_made_in_3d() {
+    let root = TestRoot::with_config(|config| {
+        config.providers.test_provider.three_d = true;
+        config.providers.test_provider.progress_steps = 2;
+        config.providers.test_provider.latency = Duration::from_secs(600);
+    });
+    let studio = &mut InProcess::new(&root.engine);
+    let film = &mut film(studio, root.bundles());
+    let front = picture(root.bundles(), 64);
+    let node = made_of(film, &front, &[]);
+    let project = film.project;
+    let policy = |budget| Command::SetRoutingPolicy {
+        project,
+        policy: RoutingPolicy {
+            budget,
+            ..RoutingPolicy::default()
+        },
+    };
+
+    film.send(policy(Some(Usd::from_cents(19))));
+    let over = film.start(None).unwrap_err();
+    assert!(matches!(over, Error::OverBudget { .. }), "{over:?}");
+    assert_eq!(film.jobs(), []);
+
+    film.send(policy(None));
+    let run = film.start(None).unwrap();
+    film.job_once(|job| job.state == JobState::Submitted);
+    film.send(Command::CancelRun { project, run });
+    assert_eq!(film.finish().0, RunOutcome::Cancelled);
+    let job = film.job_once(|job| job.node == Some(node) && !job.state.is_going());
+    assert_eq!(job.state, JobState::Cancelled);
 }

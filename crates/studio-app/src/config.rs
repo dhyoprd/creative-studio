@@ -119,10 +119,11 @@ impl Launch {
     /// [--test-provider-cloud] [--test-provider-metered]
     /// [--test-provider-other-model] [--test-provider-steered]
     /// [--test-provider-faces] [--test-provider-sounds]
-    /// [--test-provider-3d] [--test-provider-accounts] [--test-z-image]`, `--test-loopback-port` to
-    /// send what is for a cloud Provider to this machine, and `--test-z-image`
-    /// to make pictures with fixture weights too. A headless engine downloads weights for a Job only
-    /// with `--allow-model-downloads`. With `--no-price-refresh`, cloud
+    /// [--test-provider-3d] [--test-provider-accounts] [--test-z-image]`,
+    /// `--test-loopback-port` to send what is for a cloud Provider to this
+    /// machine, and `--test-z-image` to make pictures with fixture weights too. A
+    /// headless engine downloads weights for a Job only with
+    /// `--allow-model-downloads`. With `--no-price-refresh`, cloud
     /// Providers aren't asked what they charge now, and the prices last known
     /// are gone by. `--cpu-only` rules out the local Models that need a GPU.
     /// Without `--headless` it is the desktop workspace, which takes no server

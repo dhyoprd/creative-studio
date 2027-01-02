@@ -24,7 +24,7 @@ use crate::fitting::{
     Aspect, Fitted, LimitUnmet, ResolutionChoice, SoundWish, Wishes, scaled_down, seconds,
 };
 use crate::graph::{Node, NodeGraph, NodeId, NodePin, ParamKind, ParamValue, PortRef};
-use crate::image_to_3d::{KIND_PARAM, PBR_MATERIALS_PARAM, SideView, ThreeDKind, ThreeDWish};
+use crate::image_to_3d::{SideView, ThreeDWish};
 use crate::ledger::LastResult;
 use crate::made_with::{self, MadeWith};
 use crate::media::{MediaKind, MediaSpec, VideoSound, VideoSpec};
@@ -1831,7 +1831,9 @@ impl<'a> Compiler<'a> {
             wish.settle(chosen);
         }
         let source = wishes.source;
+        // What is made in 3D has no size in pixels to take from its pictures.
         let is_as_large = wishes.frame_size.is_none()
+            && wishes.three_d.is_none()
             && (source.frame_size.is_some() || !wishes.pictures.is_empty());
         let is_as_long = wishes.duration.is_none() && source.duration.is_some();
         if is_as_large || is_as_long {
@@ -2304,14 +2306,8 @@ fn three_d_wish(params: &BTreeMap<String, ParamValue>, inputs: &[DagInput]) -> T
     let views = inputs
         .iter()
         .filter_map(|input| SideView::of_input(&input.port));
-    ThreeDWish {
-        kind: match params.get(KIND_PARAM) {
-            Some(ParamValue::ThreeDKind(kind)) => *kind,
-            _ => ThreeDKind::default(),
-        },
-        views: BTreeSet::from_iter(views).into_iter().collect(),
-        pbr_materials: params.get(PBR_MATERIALS_PARAM) == Some(&ParamValue::Bool(true)),
-    }
+    let views = BTreeSet::from_iter(views);
+    ThreeDWish::of(params, views.into_iter().collect())
 }
 
 /// The media extent, picture sizes and sound wish a Node asking for `capability`
@@ -2640,6 +2636,7 @@ mod tests {
     use crate::exec::{ExecCtx, ExecError, Executor, Values};
     use crate::fitting::{Durations, Limits};
     use crate::graph::Connection;
+    use crate::image_to_3d::{KIND_PARAM, PBR_MATERIALS_PARAM, ThreeDKind};
     use crate::media::{
         AudioSpec, BoundingBox, ImageSpec, MediaSpec, MeshSpec, SplatSpec, VideoSpec,
     };
@@ -4222,7 +4219,6 @@ mod tests {
         assert_eq!(ask.made, of_that_length);
     }
 
-    /// The graph's lengths are known only once its first Nodes have run.
     /// Every view has to be one that the Endpoint takes, in kind and in size. A pin
     /// gets past none of it.
     #[test]
@@ -4327,6 +4323,7 @@ mod tests {
         );
     }
 
+    /// The graph's lengths are known only once its first Nodes have run.
     #[test]
     fn what_was_made_before_tells_costs_and_errors_and_changes_no_key_and_no_choice() {
         let mut graph = Graph::default();
@@ -6343,6 +6340,44 @@ mod tests {
             })
         );
         assert_eq!(asks.0[&sound].feeds, None);
+    }
+
+    /// Another size of picture makes neither another price nor another shape.
+    #[test]
+    fn a_still_that_something_is_made_of_in_3d_may_be_of_another_size_on_fallback() {
+        let mut graph = Graph::default();
+        let prompt = graph.add("prompt");
+        let still = graph.add("text_to_image");
+        graph.connect(prompt, "text", still, "prompt");
+        let makes = graph.add("image_to_3d");
+        graph.connect(still, "image", makes, "front");
+        let of_meshes = Limits {
+            three_d: crate::ThreeDLimits {
+                kinds: vec![ThreeDKind::Mesh],
+                ..Default::default()
+            },
+            ..Limits::default()
+        };
+        let endpoints = [
+            endpoint("t2i", &[Capability::TextToImage]),
+            EndpointDescriptor {
+                limits: of_meshes,
+                ..endpoint("mesh", &[Capability::ImageTo3D])
+            },
+        ];
+
+        let (_, asks) = compile_asking(
+            &project(graph),
+            SHOT,
+            Revision(1),
+            &registry(),
+            &endpoints,
+            &circumstances(),
+            &|_, _| None,
+        )
+        .unwrap();
+
+        assert_eq!(asks.0[&still].feeds, None);
     }
 
     #[test]

@@ -1,12 +1,14 @@
 //! Image to 3D: which 3D media a Node asks for, from which views of a thing,
 //! and what of that an Endpoint makes and takes.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::fitting::LimitUnmet;
+use crate::fitting::{LimitUnmet, list};
+use crate::graph::ParamValue;
 use crate::media::MediaKind;
 
 /// The input with the picture that an Image to 3D Node always has.
@@ -103,7 +105,7 @@ impl ThreeDLimits {
     }
 
     /// Whether an Endpoint with these limits makes what is `wished` for.
-    pub(crate) fn take(&self, wished: &ThreeDWish) -> Result<(), LimitUnmet> {
+    pub fn take(&self, wished: &ThreeDWish) -> Result<(), LimitUnmet> {
         if !self.kinds.contains(&wished.kind) {
             return Err(LimitUnmet::ThreeDKind {
                 asked: wished.kind,
@@ -134,6 +136,21 @@ pub struct ThreeDWish {
     pub pbr_materials: bool,
 }
 
+impl ThreeDWish {
+    /// What a Node with these `params` asks for of its front and `views`. It is
+    /// the one place that reads them, so that the Job asks for what was routed.
+    pub fn of(params: &BTreeMap<String, ParamValue>, views: Vec<SideView>) -> ThreeDWish {
+        ThreeDWish {
+            kind: match params.get(KIND_PARAM) {
+                Some(ParamValue::ThreeDKind(kind)) => *kind,
+                _ => ThreeDKind::default(),
+            },
+            views,
+            pbr_materials: params.get(PBR_MATERIALS_PARAM) == Some(&ParamValue::Bool(true)),
+        }
+    }
+}
+
 /// Why an Endpoint that makes the kinds `offered` doesn't make `asked`.
 pub(crate) fn makes_no(asked: ThreeDKind, offered: &[ThreeDKind]) -> String {
     match offered {
@@ -144,16 +161,12 @@ pub(crate) fn makes_no(asked: ThreeDKind, offered: &[ThreeDKind]) -> String {
 
 /// Why an Endpoint that takes the views `taken` doesn't take `refused`.
 pub(crate) fn takes_no(refused: &[SideView], taken: &[SideView]) -> String {
-    let named = |views: &[SideView]| {
-        let views: Vec<String> = views.iter().map(ToString::to_string).collect();
-        views.join(" or ")
-    };
+    let refused = Vec::from_iter(refused.iter().map(ToString::to_string)).join(" or ");
     match taken {
-        [] => format!("it takes the front alone, and no {} view", named(refused)),
+        [] => format!("it takes the front alone, and no {refused} view"),
         taken => format!(
-            "it takes no {} view, only the front and {}",
-            named(refused),
-            named(taken).replace(" or ", ", ")
+            "it takes no {refused} view, only the front, {}",
+            list(taken)
         ),
     }
 }
@@ -223,10 +236,7 @@ mod tests {
         let refused = vec![Right];
         let taken = vec![Left, Back];
         assert_eq!(reason, LimitUnmet::Views { refused, taken });
-        assert_eq!(
-            said,
-            "it takes no right view, only the front and left, back"
-        );
+        assert_eq!(said, "it takes no right view, only the front, left, back");
         let (_, said) = unmet(&none, &asked);
         assert_eq!(said, "it takes the front alone, and no left or right view");
     }

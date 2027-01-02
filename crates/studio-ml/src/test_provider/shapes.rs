@@ -6,9 +6,10 @@ use std::io;
 use std::path::Path;
 
 use serde_json::json;
-use studio_core::{BlobHash, BoundingBox, MediaSpec, SideImage, SideView, ThreeDKind};
+use studio_core::{BlobHash, BoundingBox, JobRequest, MediaSpec, SideView, ThreeDKind};
 
 use super::frames::{FOLD_START, fold};
+use super::{CUT_SHORT_MARKER, WRONG_KIND_MARKER};
 
 /// How many of the steps that every length is counted in make a metre: 32 bits
 /// hold them exactly.
@@ -115,24 +116,39 @@ impl ShapeStamp {
 
 /// What a request for a thing to be made in 3D comes to.
 pub(super) struct Shape {
-    pub(super) stamp: ShapeStamp,
-    pub(super) kind: ThreeDKind,
+    stamp: ShapeStamp,
+    kind: ThreeDKind,
     /// Whether it only begins as a file of that kind does.
-    pub(super) cut_short: bool,
-}
-
-/// That of the image `front`, and of those of `sides`.
-pub(super) fn stamp(
-    front: &BlobHash,
-    sides: &[SideImage],
-    pbr_materials: bool,
-    seed: u64,
-) -> ShapeStamp {
-    let sides = sides.iter().map(|side| (side.view, side.image.blob));
-    ShapeStamp::of(front, &Vec::from_iter(sides), pbr_materials, seed)
+    cut_short: bool,
 }
 
 impl Shape {
+    /// That of `request`, if it is for one, unless the markers in `script` say
+    /// otherwise.
+    pub(super) fn of(request: &JobRequest, script: &str) -> Option<Shape> {
+        let JobRequest::ImageTo3D {
+            front,
+            sides,
+            kind,
+            pbr_materials,
+            seed,
+        } = request
+        else {
+            return None;
+        };
+        let sides = sides.iter().map(|side| (side.view, side.image.blob));
+        let sides = Vec::from_iter(sides);
+        Some(Shape {
+            stamp: ShapeStamp::of(&front.blob, &sides, *pbr_materials, *seed),
+            kind: match (kind, script.contains(WRONG_KIND_MARKER)) {
+                (kind, false) => *kind,
+                (ThreeDKind::Mesh, true) => ThreeDKind::Splat,
+                (ThreeDKind::Splat, true) => ThreeDKind::Mesh,
+            },
+            cut_short: script.contains(CUT_SHORT_MARKER),
+        })
+    }
+
     /// The extension of its files.
     pub(super) fn extension(&self) -> &'static str {
         match self.kind {

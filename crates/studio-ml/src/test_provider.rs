@@ -12,10 +12,9 @@
 //! speech, which says whose it is, as [`SpokenStamp::read`] reads it, and finds
 //! the words of a text in any sound. With [`TestProviderConfig::three_d`] it
 //! makes meshes and splats, whose [`ShapeStamp`] says of which images. It syncs
-//! lips in a video too, as far as
-//! stamping it goes. With [`TestProviderConfig::accounts`] it
-//! takes a Provider Key, which says whose account it is for, and clones Voices
-//! there. With
+//! lips in a video too, as far as stamping it goes. With
+//! [`TestProviderConfig::accounts`] it takes a Provider Key, which says whose
+//! account it is for, and clones Voices there. With
 //! [`TestProviderConfig::cloud`] they all pass for cloud ones.
 //!
 //! A Job writes the [`Frames`] of its request, and of its inputs if it has
@@ -36,8 +35,9 @@
 //! gets the last of its Word Timings wrong with a [`mistime_marker`] and
 //! reports what it cost with a [`charge_marker`]. Otherwise it says
 //! nothing of its cost. Image to 3D has no prompt, so its markers are behind the
-//! end of the file of its front image, as [`marked`] puts them. There it also
-//! makes the [`WRONG_KIND_MARKER`] and the [`CUT_SHORT_MARKER`]. Inside [`only_on`] they count on one Endpoint alone.
+//! end of the file of its front image, as [`marked`] puts them: the
+//! [`WRONG_KIND_MARKER`] and the [`CUT_SHORT_MARKER`] too. Inside [`only_on`] they
+//! all count on one Endpoint alone.
 
 mod clones;
 mod faces;
@@ -63,8 +63,8 @@ use studio_core::{
     PixelFormat, Price, PriceUnit, Provider, ProviderError, ProviderFuture, ProviderId,
     ProviderVoice, Rational, ReadyMadeVoice, RequestPart, Resolution, ResolutionPrice, SamePerson,
     ShapeRange, SideRange, SideView, Similarity, SoundFormat, SpeechLimits, StrengthRange,
-    ThreeDKind, ThreeDLimits, UsageTerms, Usd, Value, VideoCodec, VideoEncoding, VoiceCloner,
-    VoiceDirectory, VoiceSet, VoiceSource,
+    ThreeDKind, ThreeDLimits, ThreeDWish, UsageTerms, Usd, Value, VideoCodec, VideoEncoding,
+    VoiceCloner, VoiceDirectory, VoiceSet, VoiceSource,
 };
 
 pub use clones::{ACCOUNT_PERMISSION, BLIND_KEY, UNREACHABLE_KEY, UNVERIFIED_KEY, account_of_key};
@@ -829,12 +829,14 @@ fn can_make(endpoint: &EndpointDescriptor, request: &JobRequest) -> Result<(), P
     else {
         return Ok(());
     };
-    let limits = &endpoint.limits.three_d;
-    let can = limits.kinds.contains(kind)
-        && sides.iter().all(|side| limits.views.contains(&side.view))
-        && (limits.pbr_materials || !pbr_materials);
-    can.then_some(()).ok_or_else(|| ProviderError::Unsupported {
-        reason: format!("{} makes no such {kind} of that", endpoint.id),
+    let wish = ThreeDWish {
+        kind: *kind,
+        views: sides.iter().map(|side| side.view).collect(),
+        pbr_materials: *pbr_materials,
+    };
+    let taken = endpoint.limits.three_d.take(&wish);
+    taken.map_err(|unmet| ProviderError::Unsupported {
+        reason: format!("{}: {unmet}", endpoint.id),
     })
 }
 
@@ -958,35 +960,14 @@ fn write(job: &Job, workspace: &JobWorkspace, file: PathBuf) -> JobStatus {
             Err(error) => unwritten(&error),
         };
     }
-    if let JobRequest::ImageTo3D {
-        front,
-        sides,
-        kind,
-        pbr_materials,
-        seed,
-    } = request
-    {
-        let other = match kind {
-            ThreeDKind::Mesh => ThreeDKind::Splat,
-            ThreeDKind::Splat => ThreeDKind::Mesh,
-        };
-        let shape = Shape {
-            stamp: shapes::stamp(&front.blob, sides, *pbr_materials, *seed),
-            kind: match script.contains(WRONG_KIND_MARKER) {
-                true => other,
-                false => *kind,
-            },
-            cut_short: script.contains(CUT_SHORT_MARKER),
-        };
+    if let Some(shape) = Shape::of(request, script) {
         workspace.phases.enter(JobPhase::Saving);
         let file = file.with_extension(shape.extension());
         return match shape.write(&file) {
             Ok(()) => JobStatus::Succeeded {
                 outputs: vec![JobOutput::File(file)],
             },
-            Err(error) => JobStatus::Failed(JobFailure::other(format!(
-                "cannot write the output: {error}"
-            ))),
+            Err(error) => unwritten(&error),
         };
     }
     let mut generated = match Frames::new(request) {
@@ -1097,7 +1078,7 @@ fn sound_within<'a>(request: &JobRequest, workspace: &'a JobWorkspace) -> Option
     inputs.find(|input| input.media == *audio)
 }
 
-fn unwritten(error: &MediaError) -> JobStatus {
+fn unwritten(error: &dyn std::fmt::Display) -> JobStatus {
     JobStatus::Failed(JobFailure::other(format!(
         "cannot write the output: {error}"
     )))
