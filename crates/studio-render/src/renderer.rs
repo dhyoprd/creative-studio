@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use studio_core::{Device, Format, HostStager, MediaReader, StageError, TensorHandle};
 
 use crate::compositor::{Compositor, Pipelines};
+use crate::made_once::MadeOnce;
 use crate::meshes::{GpuMesh, MeshUploader};
+use crate::set_view::FilmTools;
 use crate::sky::{Sky, SkyMaker};
 use crate::splats::{self, GpuSplat};
 use crate::three_d::ThreeD;
@@ -70,6 +72,8 @@ pub(crate) struct Gpu {
     /// The pictures of environments, shared across the Set Viewport and offline
     /// renders, by their bytes (ADR-0025).
     skies: OnceLock<SkyCache>,
+    /// What every [`SetFilm`](crate::SetFilm) is drawn with.
+    pub(crate) film_tools: Arc<MadeOnce<FilmTools>>,
 }
 
 pub(crate) const UNIFORM: wgpu::BindingType = wgpu::BindingType::Buffer {
@@ -177,6 +181,7 @@ impl Gpu {
             meshes,
             splats,
             skies: OnceLock::new(),
+            film_tools: MadeOnce::new(),
         })
     }
 

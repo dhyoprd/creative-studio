@@ -48,7 +48,7 @@ use crate::keep::Made;
 use crate::ledger::{JobRecord, Unfinished};
 use crate::live_jobs::LiveJob;
 use crate::made_with::{Behind, MadeWith};
-use crate::map_frames::{FrameIo, make_still, make_video, map_frames};
+use crate::map_frames::{FrameIo, Unkept, keep_outputs, make_still, make_video, map_frames};
 use crate::media::{Frame, FrameRequest, MediaReader, MediaWriter};
 use crate::model::{Format, ProjectId, Revision};
 use crate::models::WeightNews;
@@ -883,7 +883,7 @@ impl NodeEnv {
         frames: u32,
         draw: impl FnMut(u32, Rational) -> Result<Frame, ExecError>,
         supervisor: &dyn Supervisor,
-    ) -> Result<MediaRef, ExecError> {
+    ) -> Result<Unkept, ExecError> {
         make_video(&self.frame_io(), supervisor, rate, frames, draw)
     }
 
@@ -893,8 +893,18 @@ impl NodeEnv {
         &self,
         frame: Frame,
         supervisor: &dyn Supervisor,
-    ) -> Result<MediaRef, ExecError> {
+    ) -> Result<Unkept, ExecError> {
         make_still(&self.frame_io(), supervisor, frame)
+    }
+
+    /// Keeps what was `made` for each output port, unless the `supervisor` is
+    /// cancelled.
+    pub(crate) fn keep_outputs(
+        &self,
+        made: Vec<(&str, Unkept)>,
+        supervisor: &dyn Supervisor,
+    ) -> Result<Values, ExecError> {
+        keep_outputs(&self.frame_io(), supervisor, made)
     }
 
     /// Where the Node's Frames come from and go, and are previewed.

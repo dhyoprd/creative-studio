@@ -13,11 +13,12 @@ use super::{DEPTH, Parts, SAMPLES, samples_pass};
 use crate::compositor::{CANVAS, check_size, extent};
 use crate::display::{Display, canvas_texture, display_texture};
 use crate::light::Lighting;
+use crate::made_once::NotMade;
 use crate::meshes::{FLAT_MAP, GpuMesh, MapRenderer, MeshRenderer, NEARNESS, set_piece_id_color};
 use crate::preview::read_pixels;
 use crate::renderer::{Gpu, RenderError};
 use crate::sky::Sky;
-use crate::splats::{Layer, PlacedSplats, SplatMaps, SplatRenderer};
+use crate::splats::{Layer, MapPipelines, PlacedSplats, SplatMaps, SplatRenderer};
 use crate::uploads::{Placed, UploadError, Uploads, made};
 use crate::view::View;
 
@@ -72,9 +73,46 @@ impl FilmPasses {
     }
 }
 
+/// What any Set is filmed with, whatever its size and passes. A software adapter takes
+/// more than a second over the pipelines, so they are made once.
+pub(crate) struct FilmTools {
+    splats: SplatRenderer,
+    splat_maps: Arc<MapPipelines>,
+    maps: MapRenderer,
+    lighting: Lighting,
+    meshes: MeshRenderer,
+    display: Display,
+}
+
+impl FilmTools {
+    fn new(gpu: &Gpu) -> FilmTools {
+        let splats = SplatRenderer::new(gpu, SAMPLES, DEPTH);
+        let lighting = Lighting::new(gpu, SAMPLES, DEPTH);
+        FilmTools {
+            splat_maps: Arc::new(MapPipelines::new(gpu, &splats)),
+            maps: MapRenderer::new(gpu, DEPTH),
+            meshes: MeshRenderer::new(gpu, &lighting, &splats, SAMPLES, DEPTH),
+            display: Display::new(&gpu.device),
+            splats,
+            lighting,
+        }
+    }
+
+    /// Those of `gpu`, which are made if this is the first film.
+    fn of(gpu: &Arc<Gpu>, goes_on: impl Fn() -> bool) -> Result<Arc<FilmTools>, FilmError> {
+        let maker = gpu.clone();
+        let tools = gpu.film_tools.wait(move || FilmTools::new(&maker), goes_on);
+        tools.map_err(|why| match why {
+            NotMade::Stopped => FilmError::Cancelled,
+            NotMade::Broken => FilmError::Render(RenderError::Unsupported {
+                reason: "the GPU's pipelines couldn't be made".to_owned(),
+            }),
+        })
+    }
+}
+
 /// Targets for the hard-edge map passes (1 sample per pixel).
 struct MapTargets {
-    maps: MapRenderer,
     /// Every map takes this one if there are splats, as it says what of them is before
     /// the meshes.
     nearness: Option<wgpu::Texture>,
@@ -102,12 +140,8 @@ impl Map {
     }
 }
 
-/// Targets and pipelines for the shaded SDR guide pass (4x MSAA, matching the
-/// Set Viewport).
+/// Targets for the shaded SDR guide pass (4x MSAA, matching the Set Viewport).
 struct GuideTargets {
-    display: Display,
-    lighting: Lighting,
-    meshes: MeshRenderer,
     /// What splats are drawn into, if there are any.
     layer: Option<Layer>,
     skies: Option<Arc<Uploads<Sky>>>,
@@ -199,8 +233,7 @@ fn load(
     Ok((meshes, FilmedSplats { placed, id_colors }))
 }
 
-/// Asked before each step that takes long on a software adapter, such as making
-/// pipelines.
+/// Asked before each step that may take long.
 fn still_wanted(goes_on: impl Fn() -> bool) -> Result<(), FilmError> {
     goes_on().then_some(()).ok_or(FilmError::Cancelled)
 }
@@ -216,6 +249,7 @@ fn refused(piece: &SetPiece, why: &UploadError) -> FilmError {
 /// stays on the GPU for that long.
 pub struct SetFilm {
     gpu: Arc<Gpu>,
+    tools: Arc<FilmTools>,
     set: ResolvedSet,
     size: Format,
     meshes: FilmedMeshes,
@@ -238,13 +272,12 @@ impl SetFilm {
         goes_on: impl Fn() -> bool,
     ) -> Result<SetFilm, FilmError> {
         let gpu = Gpu::shared(None)?;
-        still_wanted(&goes_on)?;
-        let splat_renderer = SplatRenderer::new(&gpu, SAMPLES, DEPTH);
-        SetFilm::open_with(splat_renderer, set, size, passes, media, file, goes_on)
+        let tools = FilmTools::of(&gpu, &goes_on)?;
+        SetFilm::open_with(tools, set, size, passes, media, file, goes_on)
     }
 
     fn open_with(
-        splat_renderer: SplatRenderer,
+        tools: Arc<FilmTools>,
         set: &ResolvedSet,
         size: Format,
         passes: FilmPasses,
@@ -256,6 +289,7 @@ impl SetFilm {
         let (width, height) = (size.width(), size.height());
         check_size(&gpu, width, height)?;
         still_wanted(&goes_on)?;
+        let splat_renderer = tools.splats.another();
         let (meshes, splats) = load(&gpu, &splat_renderer, set, &file, &goes_on)?;
         let has_splats = !splats.id_colors.is_empty();
         let no_memory = |_| RenderError::Unsupported {
@@ -291,10 +325,9 @@ impl SetFilm {
             let near = targets.0.as_ref().filter(|_| has_splats);
             let splats = near.map(|near| {
                 let near = near.create_view(&Default::default());
-                SplatMaps::new(&gpu, &splat_renderer, (width, height), &near)
+                SplatMaps::new(&gpu, &tools.splat_maps, (width, height), &near)
             });
             Some(MapTargets {
-                maps: MapRenderer::new(&gpu, DEPTH),
                 nearness: targets.0,
                 flat: targets.1,
                 depth: targets.2.create_view(&Default::default()),
@@ -342,14 +375,7 @@ impl SetFilm {
             })
             .map_err(no_memory)?;
             let (depth, layer) = targets.1;
-            still_wanted(&goes_on)?;
-            let lighting = Lighting::new(&gpu, SAMPLES, DEPTH);
-            still_wanted(&goes_on)?;
-            let meshes = MeshRenderer::new(&gpu, &lighting, &splat_renderer, SAMPLES, DEPTH);
             Some(GuideTargets {
-                display: Display::new(&gpu.device),
-                lighting,
-                meshes,
                 layer,
                 skies,
                 sky,
@@ -369,6 +395,7 @@ impl SetFilm {
             splats,
             map_targets,
             guide_targets,
+            tools,
             gpu,
         })
     }
@@ -393,13 +420,14 @@ impl SetFilm {
             })?;
         let view = View::through(&self.set.camera.at(time), self.size);
         let (width, height) = (self.size.width(), self.size.height());
-        let lit =
-            targets
-                .lighting
-                .prepare(&self.gpu, &self.set, targets.sky.as_deref(), &view, height);
-        let meshes = targets
-            .meshes
-            .prepare(&self.gpu, &view, &self.meshes.placed, &lit);
+        let FilmTools {
+            lighting,
+            meshes,
+            display,
+            ..
+        } = &*self.tools;
+        let lit = lighting.prepare(&self.gpu, &self.set, targets.sky.as_deref(), &view, height);
+        let meshes = meshes.prepare(&self.gpu, &view, &self.meshes.placed, &lit);
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         let splats =
             (self.splat_renderer).prepare(&self.gpu, &view, (width, height), &self.splats.placed);
@@ -411,7 +439,7 @@ impl SetFilm {
             };
             let mut pass = targets.pass(&mut encoder, parts);
             meshes.draw_solid(&mut pass);
-            targets.lighting.draw_behind(&mut pass, &lit);
+            lighting.draw_behind(&mut pass, &lit);
             if splats.is_none() {
                 meshes.draw_see_through(&mut pass, self.splat_renderer.nothing());
             }
@@ -422,9 +450,7 @@ impl SetFilm {
             meshes.draw_see_through(&mut pass, layer.among());
         }
         let target = targets.texture.create_view(&Default::default());
-        targets
-            .display
-            .tonemap(&self.gpu, &mut encoder, &targets.canvas, &target);
+        display.tonemap(&self.gpu, &mut encoder, &targets.canvas, &target);
         self.gpu.queue.submit([encoder.finish()]);
         let rgba =
             read_pixels(&self.gpu, &targets.texture).ok_or_else(|| RenderError::Unsupported {
@@ -521,7 +547,7 @@ impl SetFilm {
             }),
             ..Default::default()
         });
-        let (maps, gpu) = (&targets.maps, &*self.gpu);
+        let (maps, gpu) = (&self.tools.maps, &*self.gpu);
         let FilmedMeshes { placed, id_colors } = &self.meshes;
         match map {
             Map::Nearness => maps.draw_nearness(gpu, &mut pass, view, placed),
@@ -606,10 +632,18 @@ mod tests {
         };
         // The file has five.
         let filmed_with = |most| {
-            let mut renderer = SplatRenderer::new(&Gpu::shared(None).unwrap(), SAMPLES, DEPTH);
-            renderer.limit(most);
+            let mut tools = FilmTools::new(&Gpu::shared(None).unwrap());
+            tools.splats.limit(most);
             let (size, file) = (Format::new(64, 64).unwrap(), |_: &_| fixture.clone());
-            SetFilm::open_with(renderer, &set, size, FilmPasses::ALL, None, file, || true)
+            SetFilm::open_with(
+                Arc::new(tools),
+                &set,
+                size,
+                FilmPasses::ALL,
+                None,
+                file,
+                || true,
+            )
         };
         assert!(filmed_with(5).is_ok());
         let Some(FilmError::SetPiece { name, reason }) = filmed_with(4).err() else {

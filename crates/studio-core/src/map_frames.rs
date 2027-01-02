@@ -6,11 +6,13 @@
 //! until then every Frame is in host memory.
 
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use tempfile::TempDir;
 
 use crate::asset;
 use crate::blobs::BlobStore;
-use crate::exec::{ExecError, MediaRef, Supervisor};
+use crate::exec::{ExecError, MediaRef, Supervisor, Value, Values};
 use crate::media::{
     Frame, FrameRequest, MediaReader, MediaSink, MediaSpec, MediaWriter, VideoCodec, VideoEncoding,
 };
@@ -131,23 +133,47 @@ pub(crate) fn map_frames(
     io.keep(&file)
 }
 
+/// Media that is made, in a folder that goes with it. [`ExecCtx::keep_outputs`] has it
+/// stay.
+///
+/// [`ExecCtx::keep_outputs`]: crate::ExecCtx::keep_outputs
+pub struct Unkept {
+    _folder: TempDir,
+    file: PathBuf,
+}
+
+/// Ingests what was `made` for each output port into `io.blobs`: all of it, or nothing
+/// once the `supervisor` is cancelled.
+pub(crate) fn keep_outputs(
+    io: &FrameIo<'_>,
+    supervisor: &dyn Supervisor,
+    made: Vec<(&str, Unkept)>,
+) -> Result<Values, ExecError> {
+    if supervisor.is_cancelled() {
+        return Err(ExecError::Cancelled);
+    }
+    let kept = made.into_iter().map(|(port, made)| {
+        let media = io.keep(&made.file)?;
+        Ok((port.to_owned(), Value::Media(media)))
+    });
+    kept.collect()
+}
+
 /// Writes `frames` Frames, each as `draw` draws it by its number and time, as an
-/// FFV1 video at `rate`, ingested into `io.blobs`. The first goes to `io.previews`
-/// as that of [`map_frames`] does. Stops between Frames, or before it keeps the
-/// output, once the `supervisor` is cancelled.
+/// FFV1 video at `rate`. The first goes to `io.previews` as that of [`map_frames`]
+/// does. Stops between Frames once the `supervisor` is cancelled.
 pub(crate) fn make_video(
     io: &FrameIo<'_>,
     supervisor: &dyn Supervisor,
     rate: Rational,
     frames: u32,
     mut draw: impl FnMut(u32, Rational) -> Result<Frame, ExecError>,
-) -> Result<MediaRef, ExecError> {
+) -> Result<Unkept, ExecError> {
     let length = rate
         .recip()
         .ok_or_else(|| ExecError::failed("a video has no Frames at a rate of 0"))?;
-    // Dropped with everything in it, however this ends.
-    let workspace = io.blobs.workspace().map_err(failed("make a workspace"))?;
-    let file = workspace.path().join("made.mkv");
+    let folder = io.blobs.workspace().map_err(failed("make a workspace"))?;
+    let file = folder.path().join("made.mkv");
     let mut sink: Option<Box<dyn MediaSink>> = None;
     for number in 0..frames {
         if supervisor.is_cancelled() {
@@ -176,17 +202,19 @@ pub(crate) fn make_video(
     }
     let sink = sink.ok_or_else(|| ExecError::failed("the video it makes has no Frames"))?;
     sink.finish().map_err(failed("write the output"))?;
-    io.keep(&file)
+    Ok(Unkept {
+        _folder: folder,
+        file,
+    })
 }
 
-/// Writes `frame` as a lossless PNG still ingested into `io.blobs`, previewing
-/// it on `io.previews` as [`make_video`] does. Stops before writing or before
-/// keeping the output once the `supervisor` is cancelled.
+/// Writes `frame` as a lossless PNG still, previewing it on `io.previews` as
+/// [`make_video`] does, unless the `supervisor` is cancelled.
 pub(crate) fn make_still(
     io: &FrameIo<'_>,
     supervisor: &dyn Supervisor,
     frame: Frame,
-) -> Result<MediaRef, ExecError> {
+) -> Result<Unkept, ExecError> {
     if supervisor.is_cancelled() {
         return Err(ExecError::Cancelled);
     }
@@ -195,15 +223,15 @@ pub(crate) fn make_still(
         ..frame
     };
     io.preview(supervisor, &frame);
-    let workspace = io.blobs.workspace().map_err(failed("make a workspace"))?;
-    let file = workspace.path().join("made.png");
+    let folder = io.blobs.workspace().map_err(failed("make a workspace"))?;
+    let file = folder.path().join("made.png");
     io.writer
         .write_still(&file, &frame)
         .map_err(failed("write the output"))?;
-    if supervisor.is_cancelled() {
-        return Err(ExecError::Cancelled);
-    }
-    io.keep(&file)
+    Ok(Unkept {
+        _folder: folder,
+        file,
+    })
 }
 
 /// How a video of Frames like `frame` is written so that each is read as it was.

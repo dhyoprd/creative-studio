@@ -169,6 +169,7 @@ pub use lights::{
 };
 pub use machine::{ComputeDevice, DeviceNeed, DeviceTier, Machine, UnavailableTier};
 pub use made_with::MadeWith;
+pub use map_frames::Unkept;
 pub use media::{
     AudioSpec, BoundingBox, ColorMeta, ColorRange, Correction, Frame, FrameRequest, FrameStream,
     ImageSpec, MediaError, MediaKind, MediaReader, MediaSink, MediaSpec, MediaWriter, MeshSpec,
