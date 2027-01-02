@@ -808,7 +808,7 @@ impl NodeEnv {
         &self,
         rate: Rational,
         frames: u32,
-        draw: impl FnMut(u32) -> Result<Frame, ExecError>,
+        draw: impl FnMut(u32, Rational) -> Result<Frame, ExecError>,
         supervisor: &dyn Supervisor,
     ) -> Result<MediaRef, ExecError> {
         make_video(&self.frame_io(), supervisor, rate, frames, draw)

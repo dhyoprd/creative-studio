@@ -119,18 +119,18 @@ impl Shooting<'_> {
             if self.ctx.is_cancelled() {
                 return Err(ExecError::Cancelled);
             }
-            let range = DepthRange::of(&self.nearness(number)?);
+            let time = self.time_of(number)?;
+            let range = DepthRange::of(&self.nearness_at(time)?);
             let range = range.ok_or_else(|| ExecError::failed("the GPU gave no depth"))?;
             whole = Some(whole.map_or(range, |whole| whole.with(&range)));
-            self.is_done(MEASURING * self.share(number));
+            self.report_progress(MEASURING * self.share(number));
         }
         let whole = whole.ok_or_else(|| missing("Frames"))?;
-        self.ctx.make_video(self.rate, self.frames, |number| {
-            let data = whole.greys(&self.nearness(number)?);
-            self.is_done(MEASURING + (1.0 - MEASURING) * self.share(number));
+        self.ctx.make_video(self.rate, self.frames, |number, pts| {
+            let data = whole.greys(&self.nearness_at(pts)?);
+            self.report_progress(MEASURING + (1.0 - MEASURING) * self.share(number));
             Ok(Frame {
-                // It is given the time of its number.
-                pts: Rational::ZERO,
+                pts,
                 width: self.size.width(),
                 height: self.size.height(),
                 format: PixelFormat::Rgb8,
@@ -143,12 +143,17 @@ impl Shooting<'_> {
         })
     }
 
-    fn nearness(&self, number: u32) -> Result<Vec<f32>, ExecError> {
-        let time = self.rate.recip();
-        let time = time.and_then(|frame| frame.checked_mul(Rational::whole(number.into())));
-        let time = time.ok_or_else(|| ExecError::failed("the video is too long"))?;
-        let nearness = self.film.nearness(time);
-        nearness.map_err(|error| not_filmed(error.into()))
+    fn time_of(&self, number: u32) -> Result<Rational, ExecError> {
+        self.rate
+            .recip()
+            .and_then(|frame| frame.checked_mul(Rational::whole(number.into())))
+            .ok_or_else(|| ExecError::failed("the video is too long"))
+    }
+
+    fn nearness_at(&self, time: Rational) -> Result<Vec<f32>, ExecError> {
+        self.film
+            .nearness(time)
+            .map_err(|error| not_filmed(error.into()))
     }
 
     /// How much of the Frames are done once that with this `number` is.
@@ -157,7 +162,7 @@ impl Shooting<'_> {
     }
 
     /// Tells how much is done, from 0 to 1, whenever that is a hundredth more.
-    fn is_done(&self, share: f32) {
+    fn report_progress(&self, share: f32) {
         let hundredths = (share * 100.0) as u8;
         if hundredths > self.told.get() {
             self.told.set(hundredths);
@@ -180,5 +185,23 @@ fn not_filmed(error: FilmError) -> ExecError {
         FilmError::Render(_) | FilmError::SetPiece { .. } => {
             ExecError::failed(format!("cannot render the Set: {error}"))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_adapter_explains_need_for_gpu_or_software_adapter() {
+        let err = not_filmed(FilmError::Render(RenderError::NoDevice {
+            reason: "no adapter".to_owned(),
+        }));
+        let msg = err.to_string();
+        assert!(
+            msg.contains("GPU") && msg.contains("software adapter"),
+            "{msg}"
+        );
+        assert!(msg.contains("no adapter"), "{msg}");
     }
 }

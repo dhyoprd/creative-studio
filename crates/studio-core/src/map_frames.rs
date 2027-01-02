@@ -131,16 +131,16 @@ pub(crate) fn map_frames(
     io.keep(&file)
 }
 
-/// Writes `frames` Frames, each as `draw` draws it by its number, as an FFV1 video at
-/// `rate`, ingested into `io.blobs`. The first goes to `io.previews` as that of
-/// [`map_frames`] does. Stops between Frames, or before it keeps the output, once the
-/// `supervisor` is cancelled.
+/// Writes `frames` Frames, each as `draw` draws it by its number and time, as an
+/// FFV1 video at `rate`, ingested into `io.blobs`. The first goes to `io.previews`
+/// as that of [`map_frames`] does. Stops between Frames, or before it keeps the
+/// output, once the `supervisor` is cancelled.
 pub(crate) fn make_video(
     io: &FrameIo<'_>,
     supervisor: &dyn Supervisor,
     rate: Rational,
     frames: u32,
-    mut draw: impl FnMut(u32) -> Result<Frame, ExecError>,
+    mut draw: impl FnMut(u32, Rational) -> Result<Frame, ExecError>,
 ) -> Result<MediaRef, ExecError> {
     let length = rate
         .recip()
@@ -157,7 +157,7 @@ pub(crate) fn make_video(
         let pts = pts.ok_or_else(|| ExecError::failed("the video is too long"))?;
         let frame = Frame {
             pts,
-            ..draw(number)?
+            ..draw(number, pts)?
         };
         let sink = match &mut sink {
             Some(sink) => sink,

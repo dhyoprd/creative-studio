@@ -436,13 +436,13 @@ impl ExecCtx<'_> {
     }
 
     /// Makes a video of `frames` Frames at `rate` per second: `draw` draws each, by its
-    /// number from 0 on, one at a time. It is lossless, and is ingested into the
-    /// project's bundle. Stops between Frames once cancelled.
+    /// number from 0 on and its time, one at a time. It is lossless, and is ingested
+    /// into the project's bundle. Stops between Frames once cancelled.
     pub fn make_video(
         &self,
         rate: Rational,
         frames: u32,
-        draw: impl FnMut(u32) -> Result<Frame, ExecError>,
+        draw: impl FnMut(u32, Rational) -> Result<Frame, ExecError>,
     ) -> Result<MediaRef, ExecError> {
         self.env.make_video(rate, frames, draw, self.supervisor)
     }

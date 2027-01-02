@@ -326,43 +326,60 @@ fn text_to_video() -> Subject {
     )
 }
 
+/// A Shot with a simple-shape box 4 m ahead and a dollying camera, plus its
+/// `set_source` Node.
+fn staged_shot(
+    root: &TestRoot,
+    name: &str,
+) -> (ProjectId, studio_core::ShotId, studio_core::AssetId, NodeId) {
+    let (project, _, _) = root.create(name, "");
+    let shot = root.create_shot(project, None, "Lighthouse").unwrap();
+    let Reply::AssetKept { asset, .. } = root
+        .send(Command::AddSimpleShape {
+            project,
+            shape: studio_core::SimpleShape::Box,
+        })
+        .unwrap()
+    else {
+        panic!("expected AssetKept");
+    };
+    root.send(Command::PlaceSetPiece {
+        project,
+        holder: studio_core::SetHolder::Shot(shot),
+        asset,
+        name: Some("Box".to_owned()),
+        transform: studio_core::Transform {
+            position: [
+                Millionths::ZERO,
+                Millionths::ZERO,
+                Millionths::new(-4.0).unwrap(),
+            ],
+            ..studio_core::Transform::default()
+        },
+    })
+    .unwrap();
+    let dolly = CameraMove {
+        direction: MoveDirection::DollyIn,
+        amount: Millionths::new(1.0).unwrap(),
+        start: Rational::ZERO,
+        end: Rational::whole(1),
+    };
+    root.apply(Command::ApplyCameraMoves {
+        project,
+        shot,
+        moves: vec![dolly],
+    })
+    .unwrap();
+    let source = root.add_node(project, shot, "set_source", []);
+    (project, shot, asset, source)
+}
+
 /// The Set source of a Shot whose camera moves and whose Set has a box,
 /// compiled in two projects.
 fn set_source() -> Subject {
     let root = Arc::new(TestRoot::new());
     let compiled = |name: &str| {
-        let (project, _, _) = root.create(name, "");
-        let shot = root.create_shot(project, None, "Lighthouse").unwrap();
-        let Reply::AssetKept { asset, .. } = root
-            .send(Command::AddSimpleShape {
-                project,
-                shape: studio_core::SimpleShape::Box,
-            })
-            .unwrap()
-        else {
-            panic!("expected AssetKept");
-        };
-        root.send(Command::PlaceSetPiece {
-            project,
-            holder: studio_core::SetHolder::Shot(shot),
-            asset,
-            name: Some("Box".to_owned()),
-            transform: studio_core::Transform::default(),
-        })
-        .unwrap();
-        let dolly = CameraMove {
-            direction: MoveDirection::DollyIn,
-            amount: Millionths::new(2.0).unwrap(),
-            start: Rational::ZERO,
-            end: Rational::whole(3),
-        };
-        root.apply(Command::ApplyCameraMoves {
-            project,
-            shot,
-            moves: vec![dolly],
-        })
-        .unwrap();
-        root.add_node(project, shot, "set_source", []);
+        let (project, shot, _, _) = staged_shot(&root, name);
         let Reply::Compiled { dag, .. } = root
             .send(Command::Compile {
                 project,
@@ -389,45 +406,7 @@ fn set_source() -> Subject {
 fn render_set() -> Subject {
     let root = Arc::new(TestRoot::new());
     let compiled = |name: &str| {
-        let (project, _, _) = root.create(name, "");
-        let shot = root.create_shot(project, None, "Lighthouse").unwrap();
-        let Reply::AssetKept { asset, .. } = root
-            .send(Command::AddSimpleShape {
-                project,
-                shape: studio_core::SimpleShape::Box,
-            })
-            .unwrap()
-        else {
-            panic!("expected AssetKept");
-        };
-        root.send(Command::PlaceSetPiece {
-            project,
-            holder: studio_core::SetHolder::Shot(shot),
-            asset,
-            name: Some("Box".to_owned()),
-            transform: studio_core::Transform {
-                position: [
-                    Millionths::ZERO,
-                    Millionths::ZERO,
-                    Millionths::new(-4.0).unwrap(),
-                ],
-                ..studio_core::Transform::default()
-            },
-        })
-        .unwrap();
-        let dolly = CameraMove {
-            direction: MoveDirection::DollyIn,
-            amount: Millionths::new(1.0).unwrap(),
-            start: Rational::ZERO,
-            end: Rational::whole(1),
-        };
-        root.apply(Command::ApplyCameraMoves {
-            project,
-            shot,
-            moves: vec![dolly],
-        })
-        .unwrap();
-        let source = root.add_node(project, shot, "set_source", []);
+        let (project, shot, asset, source) = staged_shot(&root, name);
         let rendered = root.add_node(
             project,
             shot,

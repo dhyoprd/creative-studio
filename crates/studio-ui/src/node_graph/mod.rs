@@ -313,7 +313,10 @@ fn node_type_buttons(
     if types.is_empty() {
         ui.weak("No Node types are registered");
     }
-    let fits = |node_type: &&NodeTypeDescriptor| owned.set.is_some() || !node_type.reads_set;
+    let needs_set = |node_type: &NodeTypeDescriptor| {
+        node_type.reads_set || node_type.inputs.iter().any(|p| p.ty == PortType::Set)
+    };
+    let fits = |node_type: &&NodeTypeDescriptor| owned.set.is_some() || !needs_set(node_type);
     // There are more of them than a small window is high.
     let room = ui.ctx().content_rect().bottom() - ui.cursor().top() - MENU_MARGIN;
     let height = room.max(MENU_LEAST_HEIGHT);

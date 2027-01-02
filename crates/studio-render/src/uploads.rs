@@ -140,6 +140,17 @@ impl<T: Send + Sync + 'static> Uploads<T> {
     /// first, `wake` is called once that is done. It stays for as long as it is
     /// held.
     pub(crate) fn look(self: &Arc<Self>, blob: BlobHash, file: &Path, wake: &Wake) -> State<T> {
+        self.look_with_status(blob, file, wake).0
+    }
+
+    /// [`Uploads::look`], together with whether a read or retry is still in flight
+    /// under the same shelf lock.
+    fn look_with_status(
+        self: &Arc<Self>,
+        blob: BlobHash,
+        file: &Path,
+        wake: &Wake,
+    ) -> (State<T>, bool) {
         let mut guard = self.shelf();
         let shelf = &mut *guard;
         shelf.clock += 1;
@@ -171,6 +182,7 @@ impl<T: Send + Sync + 'static> Uploads<T> {
             upload.wakes.push(wake.clone());
         }
         let state = upload.state.clone();
+        let reading = upload.is_read;
         upload.is_seen |= matches!(state, State::Ready(_));
         if !shelf.queue.is_empty() && shelf.readers < READERS {
             let uploads = self.clone();
@@ -180,7 +192,7 @@ impl<T: Send + Sync + 'static> Uploads<T> {
                 shelf.readers += 1;
             }
         }
-        state
+        (state, reading)
     }
 
     /// What there is of `blob`, whose bytes are in `file`, once it is read. `None` as
@@ -196,20 +208,15 @@ impl<T: Send + Sync + 'static> Uploads<T> {
             let _ = wakes.send(());
         });
         while goes_on() {
-            match self.look(blob, file, &wake) {
-                State::Ready(upload) => return Some(Ok(upload)),
-                State::Refused(why) if !self.is_read(&blob) => return Some(Err(why)),
+            match self.look_with_status(blob, file, &wake) {
+                (State::Ready(upload), _) => return Some(Ok(upload)),
+                (State::Refused(why), false) => return Some(Err(why)),
                 // That was before, and it is tried again.
-                State::Refused(_) | State::Waiting => {}
+                (State::Refused(_), true) | (State::Waiting, _) => {}
             }
             let _ = woken.recv_timeout(ASK_AGAIN);
         }
         None
-    }
-
-    fn is_read(&self, blob: &BlobHash) -> bool {
-        let shelf = self.shelf();
-        (shelf.uploads.get(blob)).is_some_and(|upload| upload.is_read)
     }
 
     /// Reads whatever is asked for, until nothing is.

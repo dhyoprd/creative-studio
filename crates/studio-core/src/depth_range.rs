@@ -11,15 +11,22 @@ pub struct DepthRange {
 }
 
 impl DepthRange {
-    /// That of `depths`, or `None` if any isn't a number, or there are none.
+    /// That of `depths`, or `None` if any isn't a finite number, or there are none.
     pub fn of(depths: &[f32]) -> Option<DepthRange> {
-        let range = DepthRange {
-            farthest: depths.iter().copied().fold(f32::INFINITY, f32::min),
-            nearest: depths.iter().copied().fold(f32::NEG_INFINITY, f32::max),
-        };
-        (range.nearest - range.farthest)
+        if depths.is_empty() {
+            return None;
+        }
+        let (mut farthest, mut nearest) = (f32::INFINITY, f32::NEG_INFINITY);
+        for &depth in depths {
+            if !depth.is_finite() {
+                return None;
+            }
+            farthest = farthest.min(depth);
+            nearest = nearest.max(depth);
+        }
+        (nearest - farthest)
             .is_finite()
-            .then_some(range)
+            .then_some(DepthRange { farthest, nearest })
     }
 
     /// This one and `other`, with all between them.
@@ -63,6 +70,7 @@ mod tests {
     fn a_flat_wall_is_black_and_no_number_is_no_depth() {
         assert_eq!(greys(&[3.0, 3.0]).unwrap(), [0; 6]);
         assert_eq!(greys(&[1.0, f32::INFINITY]), None);
+        assert_eq!(greys(&[1.0, f32::NAN]), None);
         assert_eq!(greys(&[f32::NAN]), None);
         assert_eq!(greys(&[]), None);
     }
