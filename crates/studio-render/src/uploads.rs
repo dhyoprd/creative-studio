@@ -18,6 +18,8 @@ const READERS: usize = 2;
 /// How long after something was refused for a reason that may pass it is tried
 /// again, if anybody still asks.
 pub(crate) const RETRY: Duration = Duration::from_secs(5);
+/// How often whoever waits is asked whether they still do.
+const ASK_AGAIN: Duration = Duration::from_millis(50);
 /// How many bytes are on their way to the GPU at once.
 const STRIP: usize = 8 << 20;
 /// The longest that is waited for those.
@@ -179,6 +181,35 @@ impl<T: Send + Sync + 'static> Uploads<T> {
             }
         }
         state
+    }
+
+    /// What there is of `blob`, whose bytes are in `file`, once it is read. `None` as
+    /// soon as nobody waits for it any more, as `goes_on` says.
+    pub(crate) fn wait(
+        self: &Arc<Self>,
+        blob: BlobHash,
+        file: &Path,
+        goes_on: impl Fn() -> bool,
+    ) -> Option<Result<Arc<T>, UploadError>> {
+        let (wakes, woken) = mpsc::channel();
+        let wake: Wake = Arc::new(move || {
+            let _ = wakes.send(());
+        });
+        while goes_on() {
+            match self.look(blob, file, &wake) {
+                State::Ready(upload) => return Some(Ok(upload)),
+                State::Refused(why) if !self.is_read(&blob) => return Some(Err(why)),
+                // That was before, and it is tried again.
+                State::Refused(_) | State::Waiting => {}
+            }
+            let _ = woken.recv_timeout(ASK_AGAIN);
+        }
+        None
+    }
+
+    fn is_read(&self, blob: &BlobHash) -> bool {
+        let shelf = self.shelf();
+        (shelf.uploads.get(blob)).is_some_and(|upload| upload.is_read)
     }
 
     /// Reads whatever is asked for, until nothing is.

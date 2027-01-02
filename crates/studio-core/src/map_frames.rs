@@ -1,10 +1,12 @@
 //! Lifting a per-frame operation over media (ADR-0015): the input's Frames
 //! are read one at a time, mapped, and written losslessly as they came, so the
-//! media of a Node never has to fit in memory. The first mapped Frame is
+//! media of a Node never has to fit in memory. A video that is drawn from
+//! something else is written the same way. The first mapped Frame is
 //! previewed (ADR-0018); staging device Frames joins with `HostStager`, and
 //! until then every Frame is in host memory.
 
 use std::fmt;
+use std::path::Path;
 
 use crate::asset;
 use crate::blobs::BlobStore;
@@ -23,6 +25,27 @@ pub(crate) struct FrameIo<'a> {
     pub(crate) writer: &'a dyn MediaWriter,
     /// Where the first mapped Frame is previewed, if it is.
     pub(crate) previews: Option<&'a dyn PreviewSink>,
+}
+
+impl FrameIo<'_> {
+    /// Previews `frame`, the first that is made, on a stream of its own.
+    fn preview(&self, supervisor: &dyn Supervisor, frame: &Frame) {
+        if let Some(previews) = self.previews {
+            let stream = previews.open_stream();
+            previews.push(stream, frame);
+            supervisor.previewed(stream, frame.pts);
+        }
+    }
+
+    /// Ingests `file`, which is made.
+    fn keep(&self, file: &Path) -> Result<MediaRef, ExecError> {
+        let ingested = asset::ingest(self.blobs, self.reader, file);
+        let ingested = ingested.map_err(failed("ingest the output"))?;
+        Ok(MediaRef {
+            blob: ingested.blob,
+            spec: ingested.spec,
+        })
+    }
 }
 
 /// Reads `input` from `io.blobs` as `request` asks, and writes what `map`
@@ -74,24 +97,15 @@ pub(crate) fn map_frames(
         }
         let pts = frame.pts;
         let mapped = Frame { pts, ..map(frame)? };
-        if !has_any && let Some(previews) = io.previews {
-            let stream = previews.open_stream();
-            previews.push(stream, &mapped);
-            supervisor.previewed(stream, pts);
+        if !has_any {
+            io.preview(supervisor, &mapped);
         }
         has_any = true;
         let sink = match (&mut sink, video, end) {
             (Some(sink), ..) => sink,
             // The first mapped Frame says what the video holds.
             (None, Some(video), Some(end)) => {
-                let encoding = VideoEncoding {
-                    codec: VideoCodec::Ffv1,
-                    width: mapped.width,
-                    height: mapped.height,
-                    frame_rate: video.frame_rate,
-                    format: mapped.format,
-                    color: mapped.color,
-                };
+                let encoding = lossless(&mapped, video.frame_rate);
                 let created = io.writer.create_timed(&file, &encoding, end);
                 sink.insert(created.map_err(failed("write the output"))?)
             }
@@ -114,12 +128,67 @@ pub(crate) fn map_frames(
     if let Some(sink) = sink {
         sink.finish().map_err(failed("write the output"))?;
     }
-    let ingested =
-        asset::ingest(io.blobs, io.reader, &file).map_err(failed("ingest the output"))?;
-    Ok(MediaRef {
-        blob: ingested.blob,
-        spec: ingested.spec,
-    })
+    io.keep(&file)
+}
+
+/// Writes `frames` Frames, each as `draw` draws it by its number, as an FFV1 video at
+/// `rate`, ingested into `io.blobs`. The first goes to `io.previews` as that of
+/// [`map_frames`] does. Stops between Frames, or before it keeps the output, once the
+/// `supervisor` is cancelled.
+pub(crate) fn make_video(
+    io: &FrameIo<'_>,
+    supervisor: &dyn Supervisor,
+    rate: Rational,
+    frames: u32,
+    mut draw: impl FnMut(u32) -> Result<Frame, ExecError>,
+) -> Result<MediaRef, ExecError> {
+    let length = rate
+        .recip()
+        .ok_or_else(|| ExecError::failed("a video has no Frames at a rate of 0"))?;
+    // Dropped with everything in it, however this ends.
+    let workspace = io.blobs.workspace().map_err(failed("make a workspace"))?;
+    let file = workspace.path().join("made.mkv");
+    let mut sink: Option<Box<dyn MediaSink>> = None;
+    for number in 0..frames {
+        if supervisor.is_cancelled() {
+            return Err(ExecError::Cancelled);
+        }
+        let pts = length.checked_mul(Rational::whole(number.into()));
+        let pts = pts.ok_or_else(|| ExecError::failed("the video is too long"))?;
+        let frame = Frame {
+            pts,
+            ..draw(number)?
+        };
+        let sink = match &mut sink {
+            Some(sink) => sink,
+            None => {
+                io.preview(supervisor, &frame);
+                let encoding = lossless(&frame, rate);
+                let created = io.writer.create(&file, &encoding);
+                sink.insert(created.map_err(failed("write the output"))?)
+            }
+        };
+        sink.write_frame(&frame)
+            .map_err(failed("write the output"))?;
+    }
+    if supervisor.is_cancelled() {
+        return Err(ExecError::Cancelled);
+    }
+    let sink = sink.ok_or_else(|| ExecError::failed("the video it makes has no Frames"))?;
+    sink.finish().map_err(failed("write the output"))?;
+    io.keep(&file)
+}
+
+/// How a video of Frames like `frame` is written so that each is read as it was.
+fn lossless(frame: &Frame, frame_rate: Rational) -> VideoEncoding {
+    VideoEncoding {
+        codec: VideoCodec::Ffv1,
+        width: frame.width,
+        height: frame.height,
+        frame_rate,
+        format: frame.format,
+        color: frame.color,
+    }
 }
 
 /// What an error is as a Node's, having failed at `doing` something.
@@ -129,7 +198,6 @@ pub(crate) fn failed<E: fmt::Display>(doing: &str) -> impl FnOnce(E) -> ExecErro
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;

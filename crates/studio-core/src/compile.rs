@@ -20,7 +20,9 @@ use crate::date::Date;
 use crate::error::Error;
 use crate::exec::{MediaRef, SoundLengths};
 use crate::fallback::{self, Ask, Asks};
-use crate::fitting::{Aspect, Fitted, LimitUnmet, ResolutionChoice, SoundWish, Wishes, seconds};
+use crate::fitting::{
+    Aspect, Fitted, LimitUnmet, ResolutionChoice, SoundWish, Wishes, scaled_down, seconds,
+};
 use crate::graph::{Node, NodeGraph, NodeId, NodePin, ParamKind, ParamValue, PortRef};
 use crate::ledger::LastResult;
 use crate::made_with::{self, MadeWith};
@@ -47,15 +49,18 @@ use crate::time::{Rational, TimeRange};
 use crate::voice::{ProviderVoice, VoiceId};
 use crate::weights::size_in_words;
 
+/// The param that says how many Frames per second a Node makes that renders a Set.
+pub const FRAME_RATE_PARAM: &str = "frame_rate";
 /// The resolved param compile gives each generation Node: the frame size its
 /// Endpoint renders, in the aspect and at the resolution chosen. It is the
 /// primary Format's unless the Endpoint's limits, or a resolution the Node
-/// names, make it another.
+/// names, make it another. A Node that renders a Set has it too.
 pub const FRAME_SIZE_PARAM: &str = "frame_size";
 /// The param with which a generation Node asks for a
 /// [`ResolutionChoice`]. Compile resolves it to the one chosen of those the
 /// Endpoint offers, or takes it away if it offers none: the frame size then
-/// says it all.
+/// says it all. A Node that renders a Set makes the primary Format's size
+/// unless this is smaller.
 pub const RESOLUTION_PARAM: &str = "resolution";
 /// The param with which a generation Node asks for a length in seconds.
 /// Compile resolves it to the one the Endpoint makes.
@@ -674,6 +679,10 @@ pub enum CompileError {
     #[error("Node {node} reads a Shot's Set, and a Cue has none")]
     SetInCue { node: NodeId },
 
+    /// A Node makes pictures of a Set that has no visible Set Pieces.
+    #[error("Node {node} renders the Shot's Set, and there is nothing in that to be seen")]
+    NothingInSet { node: NodeId },
+
     /// A param is set that the Node's type doesn't take.
     #[error("Node {node} has no param {param:?}")]
     UnknownParam { node: NodeId, param: String },
@@ -897,6 +906,7 @@ impl CompileError {
             | CompileError::OutputNodeIsThreeD { node }
             | CompileError::PictureInCue { node }
             | CompileError::SetInCue { node }
+            | CompileError::NothingInSet { node }
             | CompileError::UnknownParam { node, .. }
             | CompileError::MistypedParam { node, .. }
             | CompileError::ParamsOutOfOrder { node, .. }
@@ -1433,6 +1443,12 @@ impl<'a> Compiler<'a> {
             let silent = KnownSound::Silent { note: None };
             self.sounds.insert(node.id, silent);
         }
+        // The Set that it renders, whose media it then works from.
+        let rendered = inputs.iter().any(|input| node_type.takes_set(&input.port));
+        let rendered = self.set.clone().filter(|_| rendered);
+        if let Some(set) = &rendered {
+            self.render(node.id, set, &mut params);
+        }
         let heard = self.heard(node.id, node_type, &inputs);
         let mut characters = self.characters(node.id, &params);
         let offered = self.voice(node.id, &params);
@@ -1521,7 +1537,7 @@ impl<'a> Compiler<'a> {
             }
         }
         self.measure(node.id);
-        let given = self.given(&params, &characters, voice.as_ref());
+        let given = self.given(&params, &characters, voice.as_ref(), rendered.as_ref());
         let made_from = made_with::each_once(given.iter().flat_map(|asset| &asset.made_with));
         if given.iter().any(|asset| asset.user_media) {
             (takes_user_media, makes_user_media) = (true, true);
@@ -1565,6 +1581,44 @@ impl<'a> Compiler<'a> {
             // Set once every upstream key is known.
             key: CacheKey(BlobHash::of(&[])),
         })
+    }
+
+    /// Settles how large and long what `node` makes of `set` is, by its `params`. They
+    /// then say the frame size, and not what was chosen for it.
+    fn render(
+        &mut self,
+        node: NodeId,
+        set: &ResolvedSet,
+        params: &mut BTreeMap<String, ParamValue>,
+    ) {
+        if set.set_pieces.is_empty() {
+            self.errors.push(CompileError::NothingInSet { node });
+        }
+        let choice = match params.remove(RESOLUTION_PARAM) {
+            Some(ParamValue::Resolution(choice)) => choice,
+            _ => ResolutionChoice::Auto,
+        };
+        let size = scaled_down(self.project.primary_format, choice);
+        params.insert(FRAME_SIZE_PARAM.to_owned(), ParamValue::FrameSize(size));
+        let number = |name| match params.get(name) {
+            Some(ParamValue::Rational(number)) => Some(*number),
+            _ => None,
+        };
+        let (asked, rate) = (number(DURATION_PARAM), number(FRAME_RATE_PARAM));
+        let frames = asked
+            .zip(rate)
+            .and_then(|(asked, rate)| asked.frames_at(rate));
+        let frame = rate.and_then(Rational::recip);
+        let length = |frames: u32| frame?.checked_mul(Rational::whole(frames.into()));
+        let made = Extent {
+            frame_size: Some(size),
+            duration: frames.and_then(length),
+            frames: frames.map(u64::from),
+            ..Extent::default()
+        };
+        self.made.insert(node, made);
+        let silent = KnownSound::Silent { note: None };
+        self.sounds.insert(node, silent);
     }
 
     /// How long the sound on each of `inputs` that take audio is, as far as
@@ -2003,13 +2057,15 @@ impl<'a> Compiler<'a> {
         self.camera.filter(|_| has_it)
     }
 
-    /// The Assets that a Node works from: those its Asset params name, and the
-    /// references that are sent of its `characters` and of its `voice`.
+    /// The Assets that a Node works from: those its Asset params name, the
+    /// references that are sent of its `characters` and of its `voice`, and all that
+    /// is to be seen in the Set that it `rendered`.
     fn given(
         &self,
         params: &BTreeMap<String, ParamValue>,
         characters: &[DagCharacter],
         voice: Option<&DagVoice>,
+        rendered: Option<&ResolvedSet>,
     ) -> Vec<&'a Asset> {
         let assets = params.values().filter_map(|value| match value {
             ParamValue::Asset(asset) => Some(*asset),
@@ -2021,7 +2077,9 @@ impl<'a> Compiler<'a> {
             .into_iter()
             .flat_map(DagVoice::sent)
             .map(|sent| sent.asset);
-        let named: BTreeSet<AssetId> = assets.chain(shown).chain(heard).collect();
+        let seen = rendered.into_iter().flat_map(ResolvedSet::assets);
+        let named = assets.chain(shown).chain(heard).chain(seen);
+        let named: BTreeSet<AssetId> = named.collect();
         let given = self.project.assets.iter();
         given.filter(|asset| named.contains(&asset.id)).collect()
     }
@@ -2332,6 +2390,7 @@ fn kind(port: PortType) -> Option<MediaKind> {
         | PortType::Frames
         | PortType::PoseTrack
         | PortType::Camera
+        | PortType::Set
         | PortType::Faces
         | PortType::FaceEmbedding
         | PortType::Words => None,
@@ -6273,6 +6332,168 @@ mod tests {
                 sound: Rational::whole(6),
                 video: Rational::whole(5),
             }]
+        );
+    }
+
+    #[test]
+    fn render_set_requires_visible_pieces_scales_down_and_tracks_provenance() {
+        let mut reg = registry();
+        let set_source = NodeTypeDescriptor {
+            reads_set: true,
+            ..node_type(
+                "set_source",
+                &[],
+                &[("camera", PortType::Camera), ("set", PortType::Set)],
+                &[],
+                None,
+            )
+        };
+        let render_set = node_type(
+            "render_set",
+            &[("set", PortType::Set)],
+            &[("depth", PortType::Video)],
+            &[
+                (DURATION_PARAM, ParamValue::Rational(Rational::whole(4))),
+                (FRAME_RATE_PARAM, ParamValue::Rational(Rational::whole(24))),
+                (
+                    RESOLUTION_PARAM,
+                    ParamValue::Resolution(ResolutionChoice::Auto),
+                ),
+            ],
+            None,
+        );
+        for desc in [set_source, render_set] {
+            reg.register(desc, std::sync::Arc::new(crate::run::tests::NoOp))
+                .unwrap();
+        }
+        let mut graph = Graph::default();
+        let src = graph.add("set_source");
+        let ren = graph.add("render_set");
+        graph.connect(src, "set", ren, "set");
+        let mut proj = project(graph);
+        proj.primary_format = Format::new(1280, 720).unwrap();
+        let scene_id = crate::SceneId(1);
+        proj.storyboard
+            .insert_scene(crate::Scene::new(scene_id, "Room".to_owned()), None)
+            .unwrap();
+        proj.storyboard
+            .move_shot(
+                SHOT_ID,
+                Slot {
+                    scene: Some(scene_id),
+                    index: None,
+                },
+            )
+            .unwrap();
+
+        // Empty Set -> NothingInSet.
+        assert_eq!(
+            errors(compile(
+                &proj,
+                SHOT,
+                Revision(1),
+                &reg,
+                &[],
+                &circumstances()
+            )),
+            [CompileError::NothingInSet { node: ren }]
+        );
+
+        // Place a mesh in the Location made by a cloud Endpoint and owned by the user.
+        let asset_id = AssetId(1);
+        let made = MadeWith::Endpoint {
+            endpoint: EndpointId("fal/mesh".to_owned()),
+            output_rights: None,
+            usage_terms: None,
+        };
+        proj.assets.push(Asset {
+            id: asset_id,
+            name: "Chair".to_owned(),
+            blob: BlobHash::of(b"chair"),
+            spec: MediaSpec::Mesh(crate::MeshSpec {
+                triangles: 12,
+                materials: 1,
+                bounds: crate::BoundingBox {
+                    from: [Millionths::ZERO; 3],
+                    to: [Millionths::ONE; 3],
+                },
+                animated: false,
+            }),
+            correction: crate::Correction::NONE,
+            user_media: true,
+            made_with: vec![made.clone()],
+        });
+        let piece_id = crate::SetItemId(1);
+        proj.storyboard
+            .scenes
+            .iter_mut()
+            .find(|s| s.id == scene_id)
+            .unwrap()
+            .location
+            .items
+            .set_pieces
+            .push(crate::SetPiece {
+                id: piece_id,
+                name: "Chair".to_owned(),
+                asset: asset_id,
+                transform: crate::Transform::default(),
+            });
+
+        let dag = compile(&proj, SHOT, Revision(1), &reg, &[], &circumstances()).unwrap();
+        let node = dag.nodes.iter().find(|n| n.id == ren).unwrap();
+        assert_eq!(
+            node.params.get(FRAME_SIZE_PARAM),
+            Some(&ParamValue::FrameSize(Format::new(1280, 720).unwrap()))
+        );
+        assert!(node.takes_user_media && node.makes_user_media);
+        assert_eq!(node.made_from, vec![made]);
+
+        // Asking for a smaller resolution scales down; asking for a larger stays at primary Format.
+        let set_res = |proj: &mut Project, res: u32| {
+            let r = ResolutionChoice::Named(Resolution::new(res).unwrap());
+            proj.storyboard
+                .shot_mut(SHOT_ID)
+                .unwrap()
+                .graph
+                .nodes
+                .iter_mut()
+                .find(|n| n.id == ren)
+                .unwrap()
+                .params
+                .insert(RESOLUTION_PARAM.to_owned(), ParamValue::Resolution(r));
+        };
+        set_res(&mut proj, 360);
+        let dag = compile(&proj, SHOT, Revision(1), &reg, &[], &circumstances()).unwrap();
+        let small = dag.nodes.iter().find(|n| n.id == ren).unwrap();
+        assert_eq!(
+            small.params.get(FRAME_SIZE_PARAM),
+            Some(&ParamValue::FrameSize(Format::new(640, 360).unwrap()))
+        );
+        set_res(&mut proj, 1080);
+        let dag = compile(&proj, SHOT, Revision(1), &reg, &[], &circumstances()).unwrap();
+        let capped = dag.nodes.iter().find(|n| n.id == ren).unwrap();
+        assert_eq!(
+            capped.params.get(FRAME_SIZE_PARAM),
+            Some(&ParamValue::FrameSize(Format::new(1280, 720).unwrap()))
+        );
+
+        // Hiding the only Location Set Piece in this Shot makes the Set empty again.
+        proj.storyboard
+            .shot_mut(SHOT_ID)
+            .unwrap()
+            .set
+            .hidden
+            .insert(piece_id);
+        assert_eq!(
+            errors(compile(
+                &proj,
+                SHOT,
+                Revision(1),
+                &reg,
+                &[],
+                &circumstances()
+            )),
+            [CompileError::NothingInSet { node: ren }]
         );
     }
 }

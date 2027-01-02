@@ -1,5 +1,7 @@
 //! Meshes on the GPU, and how they are drawn, for everything that draws a Set.
 
+mod maps;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -13,10 +15,16 @@ use crate::three_d::{
 };
 use crate::uploads::{Placed, Strips, Taking, UploadError, made};
 use crate::view::{Matrix, View, after, apply, cross, dot};
+pub(crate) use maps::{MapRenderer, NEARNESS};
 
 /// How many bytes a [`Vertex`] takes, and the place of a mesh.
 const VERTEX: u64 = 72;
 const PLACE: u64 = 48;
+const CORNER_PARTS: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+    0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4
+];
+const PLACE_PARTS: [wgpu::VertexAttribute; 3] =
+    wgpu::vertex_attr_array![5 => Float32x4, 6 => Float32x4, 7 => Float32x4];
 /// The most see-through surfaces of a mesh that are put in order, each by itself.
 /// Of more, those of one material are drawn together, as all others are.
 const MAX_SORTED: usize = 1000;
@@ -405,6 +413,137 @@ enum Unseen {
     Front,
 }
 
+impl Unseen {
+    const ALL: [Unseen; 3] = [Unseen::Neither, Unseen::Back, Unseen::Front];
+}
+
+/// How meshes get onto something, whichever sides of them.
+struct Painting<'a> {
+    shader: &'a wgpu::ShaderModule,
+    layout: &'a wgpu::PipelineLayout,
+    fragment: &'a str,
+    target: wgpu::ColorTargetState,
+    depth: wgpu::DepthStencilState,
+    samples: u32,
+}
+
+impl Painting<'_> {
+    fn pipeline(&self, device: &wgpu::Device, unseen: Unseen) -> wgpu::RenderPipeline {
+        let buffer = |array_stride, step_mode, attributes| {
+            Some(wgpu::VertexBufferLayout {
+                array_stride,
+                step_mode,
+                attributes,
+            })
+        };
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("meshes"),
+            layout: Some(self.layout),
+            vertex: wgpu::VertexState {
+                module: self.shader,
+                entry_point: Some("corner"),
+                compilation_options: Default::default(),
+                buffers: &[
+                    buffer(VERTEX, wgpu::VertexStepMode::Vertex, &CORNER_PARTS),
+                    buffer(PLACE, wgpu::VertexStepMode::Instance, &PLACE_PARTS),
+                ],
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: match unseen {
+                    Unseen::Neither => None,
+                    Unseen::Back => Some(wgpu::Face::Back),
+                    Unseen::Front => Some(wgpu::Face::Front),
+                },
+                ..Default::default()
+            },
+            depth_stencil: Some(self.depth.clone()),
+            multisample: wgpu::MultisampleState {
+                count: self.samples,
+                ..Default::default()
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: self.shader,
+                entry_point: Some(self.fragment),
+                compilation_options: Default::default(),
+                targets: &[Some(self.target.clone())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+}
+
+/// What [`Painting`]s are made of.
+fn shader(device: &wgpu::Device) -> wgpu::ShaderModule {
+    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("meshes"),
+        source: wgpu::ShaderSource::Wgsl(
+            format!("{SHADER}{AMONG_SPLATS}{}", include_str!("mesh.wgsl")).into(),
+        ),
+    })
+}
+
+fn pipeline_layout(
+    device: &wgpu::Device,
+    groups: &[Option<&wgpu::BindGroupLayout>],
+) -> wgpu::PipelineLayout {
+    device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("meshes"),
+        bind_group_layouts: groups,
+        immediate_size: 0,
+    })
+}
+
+fn eye_layout(gpu: &Gpu) -> wgpu::BindGroupLayout {
+    gpu.uniform_layout("the eye on meshes")
+}
+
+/// Where the meshes of a picture stand, for the eye that sees them.
+struct Standing {
+    eye: wgpu::BindGroup,
+    places: wgpu::Buffer,
+}
+
+impl Standing {
+    /// `placed` as `view` sees them. `layout` is an [`eye_layout`].
+    fn new(
+        gpu: &Gpu,
+        layout: &wgpu::BindGroupLayout,
+        view: &View,
+        placed: &[Placed<GpuMesh>],
+    ) -> Standing {
+        // With the eye in the middle of the world, as far away from where the
+        // world begins numbers are too coarse.
+        let mut turned = view.to_eye();
+        turned[3] = [0.0, 0.0, 0.0, 1.0];
+        let eye = after(&view.to_clip(), &turned);
+        let eye = eye.as_flattened().iter().map(|&x| x as f32);
+        let places = placed.iter().flat_map(|placed| {
+            let mut place = placed.place;
+            for (moved, from) in place[3].iter_mut().zip(view.at) {
+                *moved -= from;
+            }
+            let row = move |row: usize| place.map(|column| column[row] as f32);
+            (0..3).flat_map(row)
+        });
+        Standing {
+            eye: gpu.uniform("the eye on meshes", layout, eye),
+            places: gpu.buffer("where meshes stand", places, wgpu::BufferUsages::VERTEX),
+        }
+    }
+
+    /// Draws `part` of the mesh that is number `at`, by the pipeline of `pass`.
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, at: usize, part: &Part) {
+        let at = at as u32;
+        pass.set_bind_group(1, &self.eye, &[]);
+        pass.set_bind_group(2, &part.look.bindings, &[]);
+        pass.set_vertex_buffer(0, part.vertices.slice(..));
+        pass.set_vertex_buffer(1, self.places.slice(..));
+        pass.set_index_buffer(part.indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..part.corners, 0, at..at + 1);
+    }
+}
+
 /// Draws meshes into a pass with [`CANVAS`] and a depth buffer.
 pub(crate) struct MeshRenderer {
     eye: wgpu::BindGroupLayout,
@@ -417,8 +556,7 @@ pub(crate) struct Meshes<'a> {
     renderer: &'a MeshRenderer,
     placed: &'a [Placed<GpuMesh>],
     lit: &'a Lit,
-    eye: wgpu::BindGroup,
-    places: wgpu::Buffer,
+    standing: Standing,
     /// Those of which [`Placed`] and which [`Part`] of it, from the farthest to
     /// the nearest.
     see_through: Vec<(usize, usize)>,
@@ -435,96 +573,43 @@ impl MeshRenderer {
         depth: wgpu::TextureFormat,
     ) -> MeshRenderer {
         let device = &gpu.device;
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("meshes"),
-            source: wgpu::ShaderSource::Wgsl(
-                format!("{SHADER}{AMONG_SPLATS}{}", include_str!("mesh.wgsl")).into(),
-            ),
-        });
-        let eye = gpu.uniform_layout("the eye on meshes");
+        let shader = shader(device);
+        let eye = eye_layout(gpu);
         let groups = [
             Some(lighting.layout()),
             Some(&eye),
             Some(gpu.mesh_uploader.layout()),
             Some(splats.layout()),
         ];
-        let layout = |groups| {
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("meshes"),
-                bind_group_layouts: groups,
-                immediate_size: 0,
-            })
-        };
         // What nothing is seen through is there before the splats.
-        let [solid, see_through] = [layout(&groups[..3]), layout(&groups)];
-        let corners = wgpu::vertex_attr_array![
-            0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4
-        ];
-        let places = wgpu::vertex_attr_array![5 => Float32x4, 6 => Float32x4, 7 => Float32x4];
-        let buffer = |array_stride, step_mode, attributes| {
-            Some(wgpu::VertexBufferLayout {
-                array_stride,
-                step_mode,
-                attributes,
-            })
-        };
-        let pipeline = |blends: bool, unseen| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("meshes"),
-                layout: Some(if blends { &see_through } else { &solid }),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("corner"),
-                    compilation_options: Default::default(),
-                    buffers: &[
-                        buffer(VERTEX, wgpu::VertexStepMode::Vertex, &corners),
-                        buffer(PLACE, wgpu::VertexStepMode::Instance, &places),
-                    ],
+        let [solid, see_through] = [&groups[..3], &groups].map(|it| pipeline_layout(device, it));
+        let pipelines = [false, true].into_iter().flat_map(|blends| {
+            let painting = Painting {
+                shader: &shader,
+                layout: if blends { &see_through } else { &solid },
+                fragment: if blends {
+                    "paint_among_splats"
+                } else {
+                    "paint"
                 },
-                primitive: wgpu::PrimitiveState {
-                    cull_mode: match unseen {
-                        Unseen::Neither => None,
-                        Unseen::Back => Some(wgpu::Face::Back),
-                        Unseen::Front => Some(wgpu::Face::Front),
-                    },
-                    ..Default::default()
+                target: wgpu::ColorTargetState {
+                    format: CANVAS,
+                    blend: blends.then_some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
                 },
-                depth_stencil: Some(wgpu::DepthStencilState {
+                depth: wgpu::DepthStencilState {
                     format: depth,
                     depth_write_enabled: Some(!blends),
                     depth_compare: Some(wgpu::CompareFunction::LessEqual),
                     stencil: Default::default(),
                     bias: BEHIND_LINES,
-                }),
-                multisample: wgpu::MultisampleState {
-                    count: samples,
-                    ..Default::default()
                 },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(if blends {
-                        "paint_among_splats"
-                    } else {
-                        "paint"
-                    }),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: CANVAS,
-                        blend: blends.then_some(wgpu::BlendState::ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let sides = [Unseen::Neither, Unseen::Back, Unseen::Front];
-        let kinds = [false, true].into_iter();
-        let kinds = kinds.flat_map(|blends| sides.map(|unseen| (blends, unseen)));
+                samples,
+            };
+            Unseen::ALL.map(|unseen| ((blends, unseen), painting.pipeline(device, unseen)))
+        });
         MeshRenderer {
-            pipelines: kinds
-                .map(|(blends, unseen)| ((blends, unseen), pipeline(blends, unseen)))
-                .collect(),
+            pipelines: pipelines.collect(),
             eye,
         }
     }
@@ -537,21 +622,6 @@ impl MeshRenderer {
         placed: &'a [Placed<GpuMesh>],
         lit: &'a Lit,
     ) -> Meshes<'a> {
-        // With the eye in the middle of the world, as far away from where the
-        // world begins numbers are too coarse.
-        let mut turned = view.to_eye();
-        turned[3] = [0.0, 0.0, 0.0, 1.0];
-        let eye = after(&view.to_clip(), &turned);
-        let eye = eye.as_flattened().iter().map(|&x| x as f32);
-        let places = placed.iter().flat_map(|placed| {
-            let mut place = placed.place;
-            for (moved, from) in place[3].iter_mut().zip(view.at) {
-                *moved -= from;
-            }
-            let row = move |row: usize| place.map(|column| column[row] as f32);
-            (0..3).flat_map(row)
-        });
-        let places = gpu.buffer("where meshes stand", places, wgpu::BufferUsages::VERTEX);
         let mut see_through: Vec<_> = (placed.iter().enumerate())
             .flat_map(|(at, placed)| {
                 let parts = placed.upload.parts.iter().enumerate();
@@ -569,8 +639,7 @@ impl MeshRenderer {
             renderer: self,
             placed,
             lit,
-            eye: gpu.uniform("the eye on meshes", &self.eye, eye),
-            places,
+            standing: Standing::new(gpu, &self.eye, view, placed),
             see_through: see_through.into_iter().map(|(_, which)| which).collect(),
         }
     }
@@ -582,11 +651,7 @@ impl Meshes<'_> {
         for (at, placed) in self.placed.iter().enumerate() {
             let parts = placed.upload.parts.iter();
             for part in parts.filter(|part| !part.look.is_see_through) {
-                let unseen = match part.look.is_two_sided {
-                    true => Unseen::Neither,
-                    false => away(&placed.place),
-                };
-                self.draw(pass, at, part, unseen);
+                self.draw(pass, at, part, unseen(part, &placed.place));
             }
         }
     }
@@ -616,15 +681,17 @@ impl Meshes<'_> {
     }
 
     fn draw(&self, pass: &mut wgpu::RenderPass<'_>, at: usize, part: &Part, unseen: Unseen) {
-        let at = at as u32;
         pass.set_pipeline(&self.renderer.pipelines[&(part.look.is_see_through, unseen)]);
         self.lit.bind(pass);
-        pass.set_bind_group(1, &self.eye, &[]);
-        pass.set_bind_group(2, &part.look.bindings, &[]);
-        pass.set_vertex_buffer(0, part.vertices.slice(..));
-        pass.set_vertex_buffer(1, self.places.slice(..));
-        pass.set_index_buffer(part.indices.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..part.corners, 0, at..at + 1);
+        self.standing.draw(pass, at, part);
+    }
+}
+
+/// What isn't seen of `part` at `place`, if it is drawn all at once.
+fn unseen(part: &Part, place: &Matrix) -> Unseen {
+    match part.look.is_two_sided {
+        true => Unseen::Neither,
+        false => away(place),
     }
 }
 

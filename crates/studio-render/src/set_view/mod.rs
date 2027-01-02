@@ -5,6 +5,7 @@
 
 mod asset_picture;
 mod drawing;
+mod film;
 mod pick;
 mod place;
 
@@ -28,6 +29,7 @@ use crate::uploads::{Placed, State, Uploads, Wake};
 use crate::view::{Orbit, View, after};
 pub use asset_picture::{AssetPicture, Pictured};
 use drawing::Drawing;
+pub use film::{FilmError, SetFilm};
 pub use pick::{Target, light_position};
 use place::{bounds, placed, spec_bounds};
 

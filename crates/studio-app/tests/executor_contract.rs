@@ -326,12 +326,30 @@ fn text_to_video() -> Subject {
     )
 }
 
-/// The Set source of a Shot whose camera moves, compiled in two projects.
+/// The Set source of a Shot whose camera moves and whose Set has a box,
+/// compiled in two projects.
 fn set_source() -> Subject {
     let root = Arc::new(TestRoot::new());
     let compiled = |name: &str| {
         let (project, _, _) = root.create(name, "");
         let shot = root.create_shot(project, None, "Lighthouse").unwrap();
+        let Reply::AssetKept { asset, .. } = root
+            .send(Command::AddSimpleShape {
+                project,
+                shape: studio_core::SimpleShape::Box,
+            })
+            .unwrap()
+        else {
+            panic!("expected AssetKept");
+        };
+        root.send(Command::PlaceSetPiece {
+            project,
+            holder: studio_core::SetHolder::Shot(shot),
+            asset,
+            name: Some("Box".to_owned()),
+            transform: studio_core::Transform::default(),
+        })
+        .unwrap();
         let dolly = CameraMove {
             direction: MoveDirection::DollyIn,
             amount: Millionths::new(2.0).unwrap(),
@@ -366,9 +384,101 @@ fn set_source() -> Subject {
     }
 }
 
+/// The Render Set Node filming a simple-shape box along a moving camera,
+/// compiled in two projects.
+fn render_set() -> Subject {
+    let root = Arc::new(TestRoot::new());
+    let compiled = |name: &str| {
+        let (project, _, _) = root.create(name, "");
+        let shot = root.create_shot(project, None, "Lighthouse").unwrap();
+        let Reply::AssetKept { asset, .. } = root
+            .send(Command::AddSimpleShape {
+                project,
+                shape: studio_core::SimpleShape::Box,
+            })
+            .unwrap()
+        else {
+            panic!("expected AssetKept");
+        };
+        root.send(Command::PlaceSetPiece {
+            project,
+            holder: studio_core::SetHolder::Shot(shot),
+            asset,
+            name: Some("Box".to_owned()),
+            transform: studio_core::Transform {
+                position: [
+                    Millionths::ZERO,
+                    Millionths::ZERO,
+                    Millionths::new(-4.0).unwrap(),
+                ],
+                ..studio_core::Transform::default()
+            },
+        })
+        .unwrap();
+        let dolly = CameraMove {
+            direction: MoveDirection::DollyIn,
+            amount: Millionths::new(1.0).unwrap(),
+            start: Rational::ZERO,
+            end: Rational::whole(1),
+        };
+        root.apply(Command::ApplyCameraMoves {
+            project,
+            shot,
+            moves: vec![dolly],
+        })
+        .unwrap();
+        let source = root.add_node(project, shot, "set_source", []);
+        let rendered = root.add_node(
+            project,
+            shot,
+            "render_set",
+            [
+                (
+                    "duration",
+                    ParamValue::Rational(Rational::new(1, 2).unwrap()),
+                ),
+                ("frame_rate", ParamValue::Rational(Rational::whole(4))),
+            ],
+        );
+        root.connect(project, shot, (source, "set"), (rendered, "set"));
+        let Reply::Compiled { dag, .. } = root
+            .send(Command::Compile {
+                project,
+                owner: shot.into(),
+            })
+            .unwrap()
+        else {
+            panic!("expected Compiled");
+        };
+        let Reply::ResolvedSet { set } = root.send(Command::ResolveSet { project, shot }).unwrap()
+        else {
+            panic!("expected ResolvedSet");
+        };
+        let blob = set.set_pieces[0].media.blob;
+        let Reply::AssetLocated { file, .. } =
+            root.send(Command::LocateAsset { project, asset }).unwrap()
+        else {
+            panic!("expected AssetLocated");
+        };
+        let node = dag.nodes.into_iter().find(|n| n.id == rendered).unwrap();
+        (node, set, (blob, file))
+    };
+    let (node, set, blob) = compiled("Pilot");
+    let (twin, _, _) = compiled("Sequel");
+    warm_up_previews(&root);
+    Subject {
+        root: root.clone(),
+        node,
+        inputs: Values::from([("set".to_owned(), Value::Set(set))]),
+        blobs: vec![blob],
+        twin,
+    }
+}
+
 contract_suite! {
     prompt_node => prompt();
     set_source_node => set_source();
+    render_set_node => render_set();
     asset_source_node => asset_source();
     test_tint_node => per_frame("test_tint", "frames");
     edges_node => per_frame("edges", "media");

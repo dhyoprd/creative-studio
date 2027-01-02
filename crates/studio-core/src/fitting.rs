@@ -965,6 +965,17 @@ fn pixels(size: Format) -> String {
     format!("{}x{}", size.width(), size.height())
 }
 
+/// How large something is made that nothing but `format` and the `choice` of a Node
+/// says the size of: as large as `format`, or in its shape and smaller.
+pub(crate) fn scaled_down(format: Format, choice: ResolutionChoice) -> Format {
+    match choice {
+        ResolutionChoice::Named(chosen) if chosen.short_side() < short_side(format) => {
+            Aspect::of(format).at(chosen)
+        }
+        ResolutionChoice::Named(_) | ResolutionChoice::Auto => format,
+    }
+}
+
 pub(crate) fn short_side(size: Format) -> u32 {
     size.width().min(size.height())
 }

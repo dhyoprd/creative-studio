@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 use std::panic::AssertUnwindSafe;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::acceptance::{Clearance, Refusal};
 use crate::analysis::{Analyses, Analysis, AnalysisId, Experts, Inquiry, JobAnalysis};
 use crate::api::{Event, NodeOutcome, RunOutcome};
-use crate::blobs::BlobStore;
+use crate::blobs::{BlobHash, BlobStore};
 use crate::cache::{NodeCache, Tier};
 use crate::character::Crop;
 use crate::character_lock::{self, TakeCharacter};
@@ -48,7 +48,7 @@ use crate::keep::Made;
 use crate::ledger::{JobRecord, Unfinished};
 use crate::live_jobs::LiveJob;
 use crate::made_with::{Behind, MadeWith};
-use crate::map_frames::{FrameIo, map_frames};
+use crate::map_frames::{FrameIo, make_video, map_frames};
 use crate::media::{Frame, FrameRequest, MediaReader, MediaWriter};
 use crate::model::{Format, ProjectId, Revision};
 use crate::models::WeightNews;
@@ -799,13 +799,34 @@ impl NodeEnv {
         map: impl FnMut(Frame) -> Result<Frame, ExecError>,
         supervisor: &dyn Supervisor,
     ) -> Result<MediaRef, ExecError> {
-        let io = FrameIo {
+        map_frames(&self.frame_io(), supervisor, input, request, None, map)
+    }
+
+    /// Makes a video of `frames` Frames at `rate`, which `draw` draws, stopping once
+    /// the `supervisor` is cancelled.
+    pub(crate) fn make_video(
+        &self,
+        rate: Rational,
+        frames: u32,
+        draw: impl FnMut(u32) -> Result<Frame, ExecError>,
+        supervisor: &dyn Supervisor,
+    ) -> Result<MediaRef, ExecError> {
+        make_video(&self.frame_io(), supervisor, rate, frames, draw)
+    }
+
+    /// Where the Node's Frames come from and go, and are previewed.
+    fn frame_io(&self) -> FrameIo<'_> {
+        FrameIo {
             blobs: &self.home.blobs,
             reader: &*self.reader,
             writer: &*self.writer,
             previews: Some(&*self.previews),
-        };
-        map_frames(&io, supervisor, input, request, None, map)
+        }
+    }
+
+    /// Where the bytes of `blob` are.
+    pub(crate) fn file(&self, blob: &BlobHash) -> PathBuf {
+        self.home.blobs.path(blob)
     }
 }
 
@@ -867,6 +888,7 @@ fn unfilled_port<'a>(
             Some(Value::Text(_)) => port.ty == PortType::Text,
             Some(Value::PoseTrack(_)) => port.ty == PortType::PoseTrack,
             Some(Value::Camera(_)) => port.ty == PortType::Camera,
+            Some(Value::Set(_)) => port.ty == PortType::Set,
             Some(Value::Words(_)) => port.ty == PortType::Words,
             Some(Value::Media(media)) => {
                 let is_three_d = media.spec.kind().is_three_d();

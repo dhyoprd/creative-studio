@@ -354,6 +354,7 @@ pub(crate) fn port_color(ty: PortType) -> Color32 {
         PortType::Faces | PortType::FaceEmbedding => Color32::GRAY,
         PortType::PoseTrack => Color32::from_rgb(0xE8, 0x6A, 0x8D),
         PortType::Camera => Color32::from_rgb(0xC6, 0xD1, 0x4E),
+        PortType::Set => Color32::from_rgb(0x7E, 0x8C, 0xF2),
         PortType::Words => Color32::from_rgb(0xE8, 0x8B, 0x5A),
         PortType::ThreeD => Color32::from_rgb(0x9A, 0xA7, 0xB8),
     }
@@ -378,6 +379,7 @@ mod tests {
             PortType::Frames,
             PortType::PoseTrack,
             PortType::Camera,
+            PortType::Set,
             PortType::Words,
             PortType::ThreeD,
         ];

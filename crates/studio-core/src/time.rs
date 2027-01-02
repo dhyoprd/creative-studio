@@ -79,6 +79,18 @@ impl Rational {
         Self::reduced(i128::from(self.den), i128::from(self.num))
     }
 
+    /// How many Frames at `rate` per second it takes to show something for this many
+    /// seconds, the last of which may go on for longer. `None` if either isn't more
+    /// than 0, or they are too many to count.
+    pub fn frames_at(self, rate: Rational) -> Option<u32> {
+        if self.num <= 0 || rate.num <= 0 {
+            return None;
+        }
+        let exactly = self.checked_mul(rate)?;
+        let frames = exactly.num.cast_unsigned().div_ceil(exactly.den.into());
+        u32::try_from(frames).ok()
+    }
+
     /// Reduces `num / den` (with `den != 0`) to lowest terms, moving the sign
     /// to the numerator.
     fn reduced(num: i128, den: i128) -> Option<Rational> {
@@ -185,6 +197,22 @@ mod tests {
         assert_eq!(r(1, 3).checked_sub(r(1, 2)), Some(r(-1, 6)));
         assert_eq!(Rational::ZERO.recip(), None);
         assert_eq!(r(-2, 3).recip(), Some(r(-3, 2)));
+    }
+
+    #[test]
+    fn as_many_frames_as_it_takes_go_into_a_length() {
+        let ntsc = r(24000, 1001);
+        for (seconds, rate, frames) in [
+            (r(4, 1), r(24, 1), Some(96)),
+            // 95.9, the last of which goes on for a little longer.
+            (r(4, 1), ntsc, Some(96)),
+            (r(1, 10), r(1, 1), Some(1)),
+            (Rational::ZERO, ntsc, None),
+            (r(4, 1), Rational::ZERO, None),
+            (r(i64::MAX, 1), r(1, 1), None),
+        ] {
+            assert_eq!(seconds.frames_at(rate), frames, "{seconds:?} at {rate:?}");
+        }
     }
 
     #[test]

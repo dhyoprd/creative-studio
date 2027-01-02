@@ -66,6 +66,9 @@ pub enum PortType {
     PoseTrack,
     /// A Camera Path. It too flows by value and is not media.
     Camera,
+    /// All that there is in a Shot, its camera included, as of compile. It too
+    /// flows by value and is not media.
+    Set,
     /// Where faces are. No Node type has a port of it: it is what a Job of an
     /// analysis gives.
     Faces,
@@ -86,6 +89,7 @@ impl PortType {
             PortType::Text
                 | PortType::PoseTrack
                 | PortType::Camera
+                | PortType::Set
                 | PortType::Faces
                 | PortType::FaceEmbedding
                 | PortType::Words
@@ -122,6 +126,7 @@ impl fmt::Display for PortType {
             PortType::Frames => "frames",
             PortType::PoseTrack => "pose track",
             PortType::Camera => "camera",
+            PortType::Set => "Set",
             PortType::Faces => "faces",
             PortType::FaceEmbedding => "face embedding",
             PortType::Words => "word timings",
@@ -194,6 +199,7 @@ pub enum ParamUnit {
     /// Loudness by EBU R128.
     Lufs,
     Seconds,
+    FramesPerSecond,
 }
 
 impl fmt::Display for ParamUnit {
@@ -202,6 +208,7 @@ impl fmt::Display for ParamUnit {
             ParamUnit::Decibels => "dB",
             ParamUnit::Lufs => "LUFS",
             ParamUnit::Seconds => "s",
+            ParamUnit::FramesPerSecond => "fps",
         })
     }
 }
@@ -308,6 +315,12 @@ impl NodeTypeDescriptor {
 
     pub(crate) fn output(&self, port: &str) -> Option<PortType> {
         self.outputs.iter().find(|p| p.name == port).map(|p| p.ty)
+    }
+
+    /// Whether the input `port` takes a Set, of which a Node of this type then makes
+    /// pictures.
+    pub(crate) fn takes_set(&self, port: &str) -> bool {
+        self.input(port) == Some(PortType::Set)
     }
 
     /// The param naming the Asset whose media a Node of this type outputs, if
