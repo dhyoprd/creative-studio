@@ -901,7 +901,7 @@ impl NodeEnv {
     /// cancelled.
     pub(crate) fn keep_outputs(
         &self,
-        made: Vec<(&str, Unkept)>,
+        made: &[(&str, Unkept)],
         supervisor: &dyn Supervisor,
     ) -> Result<Values, ExecError> {
         keep_outputs(&self.frame_io(), supervisor, made)

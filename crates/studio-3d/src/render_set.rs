@@ -240,7 +240,7 @@ impl Executor for RenderSet {
             let video = shooting.rgb_pass(index, |film, pts| film.ids(pts))?;
             made.push((PASS_IDS, video));
         }
-        ctx.keep_outputs(made)
+        ctx.keep_outputs(&made)
     }
 }
 
@@ -291,7 +291,7 @@ impl Executor for RenderSetStill {
         if passes.ids {
             render_pass(PASS_IDS, &|f| f.ids(time).map_err(|e| not_filmed(e.into())))?;
         }
-        ctx.keep_outputs(made)
+        ctx.keep_outputs(&made)
     }
 }
 
@@ -387,9 +387,10 @@ fn not_filmed(error: FilmError) -> ExecError {
             "rendering a Set needs a GPU, or a software adapter in its place, and this machine \
              has neither: {reason}"
         )),
-        FilmError::Render(_) | FilmError::SetPiece { .. } | FilmError::Environment { .. } => {
-            ExecError::failed(format!("cannot render the Set: {error}"))
-        }
+        FilmError::Render(_)
+        | FilmError::SetPiece { .. }
+        | FilmError::Environment { .. }
+        | FilmError::NotReady => ExecError::failed(format!("cannot render the Set: {error}")),
     }
 }
 

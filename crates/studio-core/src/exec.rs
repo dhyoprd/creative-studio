@@ -459,8 +459,9 @@ impl ExecCtx<'_> {
     }
 
     /// Ingests what was `made` for each output port into the project's bundle, as the
-    /// Node's outputs: all of it, or nothing once cancelled.
-    pub fn keep_outputs(&self, made: Vec<(&str, Unkept)>) -> Result<Values, ExecError> {
+    /// Node's outputs. None of it stays if the Node is cancelled before all of it is
+    /// ready to, or if any of it is refused.
+    pub fn keep_outputs(&self, made: &[(&str, Unkept)]) -> Result<Values, ExecError> {
         self.env.keep_outputs(made, self.supervisor)
     }
 

@@ -133,28 +133,42 @@ pub(crate) fn map_frames(
     io.keep(&file)
 }
 
-/// Media that is made, in a folder that goes with it. [`ExecCtx::keep_outputs`] has it
-/// stay.
+/// Media that a Node made and that isn't in the project's bundle yet. It is deleted when
+/// dropped, and [`ExecCtx::keep_outputs`] ingests it.
 ///
 /// [`ExecCtx::keep_outputs`]: crate::ExecCtx::keep_outputs
+#[must_use = "it is deleted unless it is kept"]
 pub struct Unkept {
     _folder: TempDir,
     file: PathBuf,
 }
 
-/// Ingests what was `made` for each output port into `io.blobs`: all of it, or nothing
-/// once the `supervisor` is cancelled.
+/// Ingests what was `made` for each output port into `io.blobs`, or nothing of it once
+/// the `supervisor` is cancelled or if any of it is refused. What is there of it if the
+/// disk fails at the very end is swept when the project is next opened.
 pub(crate) fn keep_outputs(
     io: &FrameIo<'_>,
     supervisor: &dyn Supervisor,
-    made: Vec<(&str, Unkept)>,
+    made: &[(&str, Unkept)],
 ) -> Result<Values, ExecError> {
-    if supervisor.is_cancelled() {
-        return Err(ExecError::Cancelled);
-    }
-    let kept = made.into_iter().map(|(port, made)| {
-        let media = io.keep(&made.file)?;
-        Ok((port.to_owned(), Value::Media(media)))
+    let goes_on = || match supervisor.is_cancelled() {
+        true => Err(ExecError::Cancelled),
+        false => Ok(()),
+    };
+    let prepared = made.iter().map(|(port, made)| {
+        goes_on()?;
+        let prepared = asset::prepare(io.blobs, io.reader, &made.file);
+        Ok((port, prepared.map_err(failed("ingest the output"))?))
+    });
+    let prepared = prepared.collect::<Result<Vec<_>, _>>()?;
+    goes_on()?;
+    let kept = prepared.into_iter().map(|(port, prepared)| {
+        let kept = prepared.place().map_err(failed("ingest the output"))?;
+        let media = MediaRef {
+            blob: kept.blob,
+            spec: kept.spec,
+        };
+        Ok(((*port).to_owned(), Value::Media(media)))
     });
     kept.collect()
 }
@@ -432,5 +446,89 @@ mod tests {
         assert_eq!(mapped, 1);
         let staging = dir.path().join(".staging");
         assert_eq!(std::fs::read_dir(staging).unwrap().count(), 0);
+    }
+
+    /// Takes anything for the same video, and does something else the second time.
+    struct AtTheSecond<F>(AtomicBool, F);
+
+    impl<F: Fn() -> Result<(), MediaError> + Send + Sync> MediaReader for AtTheSecond<F> {
+        fn probe(&self, _: &Path) -> Result<MediaSpec, MediaError> {
+            if self.0.swap(true, Ordering::Relaxed) {
+                (self.1)()?;
+            }
+            Ok(spec())
+        }
+
+        fn open(&self, _: &Path, _: FrameRequest) -> Result<Box<dyn FrameStream>, MediaError> {
+            unimplemented!("what is kept is only probed")
+        }
+    }
+
+    /// Keeps two outputs with `reader`. Returns what came of it, and how many folders of
+    /// blobs there are then.
+    fn keep_two(
+        reader: &dyn MediaReader,
+        cancel: &AtomicBool,
+    ) -> (Result<Values, ExecError>, usize) {
+        let dir = tempfile::tempdir().unwrap();
+        let blobs = BlobStore::new(dir.path().to_owned());
+        let io = FrameIo {
+            blobs: &blobs,
+            reader,
+            writer: &TwoFrames,
+            previews: None,
+        };
+        let made = ["guide", "depth"].map(|port| {
+            let folder = blobs.workspace().unwrap();
+            let file = folder.path().join("made.png");
+            std::fs::write(&file, port).unwrap();
+            let _folder = folder;
+            (port, Unkept { _folder, file })
+        });
+        let kept = keep_outputs(&io, cancel, &made);
+        drop(made);
+        let folders = std::fs::read_dir(dir.path()).unwrap();
+        let folders = folders.filter(|entry| entry.as_ref().unwrap().file_name() != ".staging");
+        (kept, folders.count())
+    }
+
+    #[test]
+    fn outputs_are_kept_together() {
+        let cancel = AtomicBool::new(false);
+
+        let (kept, folders) = keep_two(&TwoFrames, &cancel);
+
+        let ports = kept.unwrap().into_keys();
+        assert_eq!(ports.collect::<Vec<_>>(), ["depth", "guide"]);
+        assert_eq!(folders, 2);
+    }
+
+    #[test]
+    fn a_cancel_while_outputs_are_got_ready_keeps_none() {
+        let cancel = AtomicBool::new(false);
+        let cancelling = AtTheSecond(AtomicBool::new(false), || {
+            cancel.store(true, Ordering::Relaxed);
+            Ok(())
+        });
+
+        assert_eq!(
+            keep_two(&cancelling, &cancel),
+            (Err(ExecError::Cancelled), 0)
+        );
+    }
+
+    #[test]
+    fn an_output_that_is_refused_has_none_kept() {
+        let cancel = AtomicBool::new(false);
+        let refusing = AtTheSecond(AtomicBool::new(false), || {
+            Err(MediaError::Unreadable {
+                reason: "the disk is gone".to_owned(),
+            })
+        });
+
+        let (kept, folders) = keep_two(&refusing, &cancel);
+
+        assert!(matches!(kept, Err(ExecError::Failed { .. })), "{kept:?}");
+        assert_eq!(folders, 0);
     }
 }

@@ -33,6 +33,9 @@ pub enum FilmError {
     /// The Location's environment picture can't be read.
     #[error("the environment picture can't be read: {reason}")]
     Environment { reason: String },
+    /// What it is drawn with couldn't be made. The next film has it tried again.
+    #[error("the GPU couldn't be made ready to film; try again")]
+    NotReady,
     /// Nobody waits for it any more.
     #[error("cancelled")]
     Cancelled,
@@ -104,9 +107,7 @@ impl FilmTools {
         let tools = gpu.film_tools.wait(move || FilmTools::new(&maker), goes_on);
         tools.map_err(|why| match why {
             NotMade::Stopped => FilmError::Cancelled,
-            NotMade::Broken => FilmError::Render(RenderError::Unsupported {
-                reason: "the GPU's pipelines couldn't be made".to_owned(),
-            }),
+            NotMade::Broken => FilmError::NotReady,
         })
     }
 }
@@ -246,7 +247,8 @@ fn refused(piece: &SetPiece, why: &UploadError) -> FilmError {
 }
 
 /// A Set that is filmed by its virtual camera, one picture after the other. All of it
-/// stays on the GPU for that long.
+/// stays on the GPU for that long. A picture that is begun is finished, which may take a
+/// busy software adapter a second in full size.
 pub struct SetFilm {
     gpu: Arc<Gpu>,
     tools: Arc<FilmTools>,

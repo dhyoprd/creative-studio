@@ -181,7 +181,7 @@ impl Gpu {
             meshes,
             splats,
             skies: OnceLock::new(),
-            film_tools: MadeOnce::new(),
+            film_tools: MadeOnce::new("GPU pipelines"),
         })
     }
 
@@ -191,12 +191,14 @@ impl Gpu {
         let cache = self.skies.get_or_init(|| {
             let reader = Arc::new(RwLock::new(media.clone()));
             let reader_slot = reader.clone();
-            let maker = SkyMaker::new(self.clone());
+            // Made by the thread that reads the first one, as nobody can stop waiting here.
+            let (gpu, maker) = (self.clone(), OnceLock::new());
             let uploads = Uploads::new(MAX_SKIES, move |file| {
                 let reader = reader_slot
                     .read()
                     .unwrap_or_else(|e| e.into_inner())
                     .clone();
+                let maker = maker.get_or_init(|| SkyMaker::new(gpu.clone()));
                 maker.read(&*reader, file)
             });
             SkyCache { uploads, reader }

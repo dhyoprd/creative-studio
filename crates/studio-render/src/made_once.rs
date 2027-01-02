@@ -17,6 +17,8 @@ pub(crate) enum NotMade {
 }
 
 pub(crate) struct MadeOnce<T> {
+    /// What its thread is called.
+    name: &'static str,
     state: Mutex<State<T>>,
     changed: Condvar,
 }
@@ -29,8 +31,9 @@ enum State<T> {
 }
 
 impl<T: Send + Sync + 'static> MadeOnce<T> {
-    pub(crate) fn new() -> Arc<MadeOnce<T>> {
+    pub(crate) fn new(name: &'static str) -> Arc<MadeOnce<T>> {
         Arc::new(MadeOnce {
+            name,
             state: Mutex::new(State::Unasked),
             changed: Condvar::new(),
         })
@@ -46,7 +49,7 @@ impl<T: Send + Sync + 'static> MadeOnce<T> {
         let mut state = self.state();
         if let State::Unasked | State::Broken = *state {
             let to = self.clone();
-            let thread = std::thread::Builder::new().name("GPU pipelines".to_owned());
+            let thread = std::thread::Builder::new().name(self.name.to_owned());
             let started = thread.spawn(move || to.put(make));
             started.map_err(|_| NotMade::Broken)?;
             *state = State::Making;
@@ -90,7 +93,7 @@ mod tests {
 
     #[test]
     fn whoever_stops_waiting_is_let_go_while_it_is_still_made() {
-        let once = MadeOnce::new();
+        let once = MadeOnce::new("a test");
         let (finish, finished) = mpsc::channel::<()>();
         let make = move || {
             finished.recv().unwrap();
@@ -106,7 +109,7 @@ mod tests {
 
     #[test]
     fn a_cancel_while_waiting_is_noticed() {
-        let once = MadeOnce::<()>::new();
+        let once = MadeOnce::<()>::new("a test");
         let (_held, never) = mpsc::channel::<()>();
         let asked = AtomicBool::new(false);
         let goes_on = || !asked.swap(true, Ordering::SeqCst);
@@ -118,7 +121,7 @@ mod tests {
 
     #[test]
     fn what_went_wrong_is_tried_again() {
-        let once = MadeOnce::<u8>::new();
+        let once = MadeOnce::<u8>::new("a test");
 
         let broken = once.wait(|| panic!("as the test wants"), || true);
 
