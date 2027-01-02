@@ -1673,8 +1673,8 @@ fn still_depth_steers_first_image_and_render_set_depth_steers_video_from_it() {
     );
 }
 
-/// Ticket #343: a Set that holds only splats is not empty and renders all four
-/// passes cleanly in both Render Set and Render Set still.
+/// Ticket #343: a Set that holds only splats isn't empty, and every pass of Render Set
+/// and Render Set still shows them.
 #[test]
 fn splat_only_set_is_not_empty_and_renders_all_four_passes() {
     let splat_ply =
@@ -1735,7 +1735,7 @@ fn splat_only_set_is_not_empty_and_renders_all_four_passes() {
     assert_eq!(run_accepting(film).0, RunOutcome::Succeeded);
     let outputs = film.newest_take();
     assert_eq!(outputs.len(), 8, "4 video passes + 4 still passes");
-    // Every pass must contain non-black splat pixels.
+    // Where there is nothing, every pass is of one colour.
     for out in &outputs {
         let Reply::AssetLocated { file, .. } = film.send(Command::LocateAsset {
             project: film.project,
@@ -1745,8 +1745,11 @@ fn splat_only_set_is_not_empty_and_renders_all_four_passes() {
         };
         let (_, frames) = decode(&file, PixelFormat::Rgb8);
         assert!(
-            frames[0].data.iter().any(|&v| v > 0),
-            "splat-only pass from Node {} should have non-black pixels",
+            frames[0]
+                .data
+                .chunks(3)
+                .any(|pixel| pixel != &frames[0].data[..3]),
+            "a pass of Node {} shows no splat",
             out.node
         );
     }

@@ -204,7 +204,7 @@ fn a_set_is_filmed_whole_or_not_at_all() {
     });
     let (name, reason) = refused(&studio);
     assert_eq!(name.as_str(), "Chair");
-    assert!(!reason.is_empty());
+    assert_eq!(reason, "it isn't what it was imported as");
 }
 
 #[test]
@@ -777,26 +777,55 @@ fn splats_cover_together_where_the_one_is_that_makes_it_enough() {
         studio.place_splat(&bytes, [x, y, z + ahead]).piece.id = SetItemId(nth);
     }
     studio.film_with(before(HIGH, FRONT, 4.0));
-    maps(&mut studio).assert_faces(HIGH, SetItemId(3), 4.0);
+    let maps = maps(&mut studio);
+    assert_away(maps.near.at(HIGH), 4.0);
+    assert_eq!(maps.ids.at(HIGH), set_piece_id_color(SetItemId(3)));
 }
 
-/// Many small Gaussians on a plane, half turned away to the left.
+/// Half turned from facing the camera to facing its right.
+const HALF_RIGHT: [f32; 4] = [0.0, 0.382_683_43, 0.0, 0.923_879_5];
+
+/// Checks that `balls` cover the plane through [`HIGH`] that faces half right, wherever
+/// the camera of `studio` sees it up to `reach` metres to each side.
+fn assert_half_right(studio: &mut Studio, balls: &[Ball], reach: f64, (off, turned): (f64, u8)) {
+    place_balls(studio, balls);
+    studio.film_with(before(HIGH, FRONT, 3.5));
+    for (width, height) in [SIZE, (1920, 1080)] {
+        studio.format = Format::new(width, height).unwrap();
+        let near = mapped(studio, Rational::ZERO);
+        let normals = rgb_map(studio, |film, time| film.normals(time).unwrap());
+        let [x, y, z] = HIGH;
+        for right in (-10..=10).map(|step| f64::from(step) / 10.0 * reach) {
+            for up in [-0.61, 0.0, 0.37].map(|share| share * reach) {
+                let at = [x + right, y + up, z - right];
+                let away = 1.0 / f64::from(near.at(at));
+                assert!((away - 3.5 - right).abs() < off, "{away} at {right}");
+                // As far to the right as towards the camera.
+                assert_rgb_near(normals.at(at), [218, 128, 218], turned, "normal");
+            }
+        }
+    }
+}
+
+/// One large one, as the floors and walls of captures are made of.
 #[test]
-fn a_splat_faces_where_its_depth_says() {
-    let mut studio = Studio::new();
+fn a_flat_gaussian_lies_in_its_plane() {
+    let flat = Ball {
+        scale: [0.5, 0.5, 0.001],
+        turn: HALF_RIGHT,
+        opacity: 0.99,
+        ..Ball::default()
+    };
+    assert_half_right(&mut Studio::new(), &[flat], 0.3, (0.006, 3));
+}
+
+/// None of them says by itself which way they face.
+#[test]
+fn round_gaussians_in_a_plane_face_where_their_depth_says() {
     let steps = || (-20..=20).map(|step| step as f32 * 0.03);
     let balls = steps().flat_map(|x| steps().map(move |y| ball([x, y, -x], 0.025, 0.9)));
-    place_balls(&mut studio, &balls.collect::<Vec<_>>());
-    studio.film_with(before(HIGH, FRONT, 3.5));
-    let maps = maps(&mut studio);
-    let [x, y, z] = HIGH;
-    for (right, up) in [(0.0, 0.0), (-0.3, 0.2), (0.3, -0.2)] {
-        let at = [x + right, y + up, z - right];
-        let away = 1.0 / f64::from(maps.near.at(at));
-        assert!((away - 3.5 - right).abs() < 0.05, "{away}");
-        // As long to the right as towards the camera.
-        assert_rgb_near(maps.normals.at(at), [218, 128, 218], 16, "a slope");
-    }
+    let balls: Vec<_> = balls.collect();
+    assert_half_right(&mut Studio::new(), &balls, 0.3, (0.05, 24));
 }
 
 #[test]
@@ -826,8 +855,8 @@ fn a_mesh_is_behind_a_splat_in_every_pass() {
     maps.assert_faces([x + 0.9, y, z + 0.5], MESH, 3.5);
 }
 
-/// What is behind the mesh doesn't count: on the left, what is before it isn't half
-/// opaque.
+/// What is behind the mesh doesn't count: beside the middle, what is before it isn't
+/// half opaque.
 #[test]
 fn a_mesh_is_inside_a_splat_in_every_pass() {
     let mut studio = Studio::new();
@@ -835,16 +864,16 @@ fn a_mesh_is_inside_a_splat_in_every_pass() {
     mesh.id = MESH;
     mesh.transform.scale = millionths([2.0, 2.0, 1.0]);
     let balls = [
-        ball([-0.35, 0.0, 1.5], 0.15, 0.35),
-        ball([0.35, 0.0, 1.5], 0.15, 0.9),
+        ball([-0.6, 0.0, 1.5], 0.15, 0.35),
+        ball([0.0, 0.0, 1.5], 0.15, 0.9),
         ball([0.0, 0.0, -1.0], 0.8, 0.9),
     ];
     place_balls(&mut studio, &balls);
     studio.film_with(before(HIGH, FRONT, 4.0));
     let maps = maps(&mut studio);
     let [x, y, z] = HIGH;
-    maps.assert_faces([x - 0.35, y, z + 1.5], MESH, 3.5);
-    maps.assert_faces([x + 0.35, y, z + 1.5], SPLAT, 2.5);
+    maps.assert_faces([x - 0.6, y, z + 1.5], MESH, 3.5);
+    maps.assert_faces(HIGH, SPLAT, 2.5);
 }
 
 #[test]

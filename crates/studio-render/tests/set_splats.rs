@@ -551,15 +551,14 @@ fn a_million_gaussians_are_measured() {
     let size = Format::new(SIZE.0, SIZE.1).unwrap();
     let file = |blob: &_| files[blob].clone();
     let film = SetFilm::open(&studio.set, size, FilmPasses::ALL, None, file, || true).unwrap();
-    for (name, map) in [("depth", true), ("normals", false)] {
+    let timed = |name: &str, draw: &dyn Fn() -> bool| {
         let began = Instant::now();
-        match map {
-            true => drop(film.nearness(Rational::ZERO).unwrap()),
-            false => drop(film.normals(Rational::ZERO).unwrap()),
-        }
+        assert!(draw());
         let took = began.elapsed().as_secs_f64() * 1e3;
-        println!("{name} of a whole splat, read back: {took:.1} ms");
-    }
+        println!("{name} of the whole splat, read back: {took:.1} ms");
+    };
+    timed("depth", &|| film.nearness(Rational::ZERO).is_ok());
+    timed("normals", &|| film.normals(Rational::ZERO).is_ok());
     if let Ok(file) = std::env::var("SPLAT_PICTURE") {
         let frame = studio.renderer.read_back().unwrap();
         let (width, height) = (frame.width, frame.height);

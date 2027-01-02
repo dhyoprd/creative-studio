@@ -36,6 +36,8 @@ const SMALLEST: f32 = 1e-12;
 /// How far ahead the splats of a layer are.
 const AHEAD: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
 
+/// What the shaders have that draw Gaussians.
+const SEEN: &str = include_str!("seen.wgsl");
 /// What every shader that draws something among splats has too.
 pub(crate) const AMONG_SPLATS: &str = include_str!("among.wgsl");
 
@@ -290,6 +292,7 @@ pub(crate) struct Layer {
 /// The same as they are seen in the picture.
 pub(crate) struct SeenSplats<'a> {
     renderer: &'a SplatRenderer,
+    placed: &'a PlacedSplats,
     scratch: &'a Scratch,
     /// What is worked out of each part, and in how many groups.
     parts: Vec<(wgpu::BindGroup, u32)>,
@@ -343,13 +346,17 @@ fn picture(sample_type: wgpu::TextureSampleType, multisampled: bool) -> wgpu::Bi
     }
 }
 
+fn storage() -> wgpu::BindingType {
+    wgpu::BindingType::Buffer {
+        ty: wgpu::BufferBindingType::Storage { read_only: true },
+        has_dynamic_offset: false,
+        min_binding_size: None,
+    }
+}
+
 impl Layouts {
     fn new(device: &wgpu::Device) -> Layouts {
-        let storage = wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Storage { read_only: true },
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        };
+        let storage = storage();
         let layout = |visibility, types: &[_]| layout(device, visibility, types);
         let layer = picture(wgpu::TextureSampleType::Float { filterable: false }, false);
         let depths = picture(wgpu::TextureSampleType::Depth, true);
@@ -364,26 +371,12 @@ impl Layouts {
 }
 
 /// One that knows what is shown of a Gaussian.
-fn shader(device: &wgpu::Device, own: &str) -> wgpu::ShaderModule {
+fn shader(device: &wgpu::Device, own: &[&str]) -> wgpu::ShaderModule {
+    let source = [&[include_str!("shown.wgsl")], own].concat().concat();
     device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("splats"),
-        source: wgpu::ShaderSource::Wgsl(format!("{}{own}", include_str!("shown.wgsl")).into()),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
     })
-}
-
-/// How a pipeline tests the `format` of a depth.
-fn tested(
-    format: wgpu::TextureFormat,
-    is_written: bool,
-    compare: wgpu::CompareFunction,
-) -> wgpu::DepthStencilState {
-    wgpu::DepthStencilState {
-        format,
-        depth_write_enabled: Some(is_written),
-        depth_compare: Some(compare),
-        stencil: Default::default(),
-        bias: Default::default(),
-    }
 }
 
 /// What is special about a pipeline of `draw.wgsl` or `map.wgsl`.
@@ -465,8 +458,8 @@ impl SplatRenderer {
     /// their own.
     pub(crate) fn new(gpu: &Gpu, samples: u32, depth: wgpu::TextureFormat) -> SplatRenderer {
         let device = &gpu.device;
-        let project = shader(device, include_str!("project.wgsl"));
-        let shader = shader(device, include_str!("draw.wgsl"));
+        let project = shader(device, &[include_str!("project.wgsl")]);
+        let shader = shader(device, &[SEEN, include_str!("draw.wgsl")]);
         let layouts = Layouts::new(device);
         let target = |format, write_mask| {
             Some(wgpu::ColorTargetState {
@@ -475,7 +468,15 @@ impl SplatRenderer {
                 write_mask,
             })
         };
-        let tested = |is_written, compare| Some(tested(depth, is_written, compare));
+        let tested = |is_written, compare| {
+            Some(wgpu::DepthStencilState {
+                format: depth,
+                depth_write_enabled: Some(is_written),
+                depth_compare: Some(compare),
+                stencil: Default::default(),
+                bias: Default::default(),
+            })
+        };
         let pipeline = |kind| pipeline(device, &shader, kind);
         let of_layer = |write_mask| [CANVAS, AHEAD].map(|format| target(format, write_mask));
         let (all, none) = (wgpu::ColorWrites::ALL, wgpu::ColorWrites::empty());
@@ -644,9 +645,9 @@ impl SplatRenderer {
         let mut first = 0;
         let mut parts = Vec::new();
         let layout = self.project.get_bind_group_layout(0);
-        for placed in &placed.splats {
-            for part in &placed.upload.parts {
-                let uniform = uniform(view, half, placed, part, first);
+        for splat in &placed.splats {
+            for part in &splat.upload.parts {
+                let uniform = uniform(view, half, splat, part, first);
                 let uniform = gpu.buffer("a splat", uniform, BufferUsages::UNIFORM);
                 let bindings = [
                     &uniform,
@@ -661,14 +662,13 @@ impl SplatRenderer {
                 first += part.length;
             }
         }
-        let to_clip = view.to_clip();
-        let edge = [0, 1].map(|axis| 1.0 / to_clip[axis][axis]);
-        let eye = [half, depth_of(view), edge];
+        let eye = [half, depth_of(view), view.half_at(1.0), view.reach()];
         let eye = eye.as_flattened().iter().map(|&x| x as f32);
         let eye = gpu.buffer("splats", eye, BufferUsages::UNIFORM);
         let drawn = [&eye, &scratch.shown, &scratch.order].map(wgpu::Buffer::as_entire_binding);
         Some(SeenSplats {
             renderer: self,
+            placed,
             scratch,
             parts,
             drawn: bound(&gpu.device, &self.layouts.drawn, &drawn),

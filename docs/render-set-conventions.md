@@ -32,4 +32,4 @@ All passes are written losslessly (FFV1 `Rgb8` in Matroska for **Render Set**; P
 - `OPAQUE` mesh materials always cover the pixel.
 - `MASK` mesh materials cover the pixel where `alpha >= alphaCutoff`.
 - `BLEND` mesh materials cover the pixel where `alpha > 0.5`.
-- Gaussian splats cover the pixel where their accumulated opacity in front of any mesh exceeds `0.5`, with `depth` at that crossing, `normals` derived from that depth, and `ids` carrying the Set Piece that crossed `0.5`.
+- Gaussian splats cover the pixel where all their Gaussians in front of the meshes, those of every splat in the Set together, are more than half opaque. The Gaussian at which that happens gives `depth` and the Set Piece of `ids`. `normals` come from that depth and not from the Gaussians' own axes.

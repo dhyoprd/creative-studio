@@ -2,16 +2,6 @@
 // layer over what there is of a picture. A pixel of the layer is one sample, where
 // the picture has several.
 
-struct Eye {
-    /// Half of the picture's size, in pixels.
-    half: vec2<f32>,
-    /// What the depth of something is, and how much that falls by one over how far
-    /// ahead it is.
-    depth: vec2<f32>,
-}
-
-@group(0) @binding(0) var<uniform> eye: Eye;
-@group(0) @binding(1) var<storage, read> shown: array<Shown>;
 @group(0) @binding(2) var<storage, read> order: array<vec2<u32>>;
 
 /// The farthest that a half still holds, in metres.
@@ -33,13 +23,12 @@ struct Corner {
 @vertex
 fn corner(@builtin(vertex_index) vertex: u32, @builtin(instance_index) nth: u32) -> Corner {
     let gaussian = shown[order[nth].y];
-    let side = vec2(f32(vertex & 1u), f32(vertex >> 1u)) * 2.0 - 1.0;
-    let across = unpack2x16float(gaussian.longer) * side.x + unpack2x16float(gaussian.shorter) * side.y;
+    let side = corner_of(vertex);
     var corner: Corner;
-    corner.at = vec4(gaussian.at.xy + across / eye.half, gaussian.at.z, 1.0);
+    corner.at = place_of(gaussian, side);
     corner.from_middle = side * REACH;
     corner.colour = vec4(unpack2x16float(gaussian.colour.x), unpack2x16float(gaussian.colour.y));
-    corner.ahead = min(ahead(gaussian.at.z), FARTHEST);
+    corner.ahead = min(gaussian.at.z, FARTHEST);
     return corner;
 }
 
@@ -65,12 +54,6 @@ fn paint(corner: Corner) -> Painted {
 @group(1) @binding(0) var depths: texture_depth_multisampled_2d;
 @group(1) @binding(1) var layer: texture_2d<f32>;
 @group(1) @binding(2) var layer_ahead: texture_2d<f32>;
-
-@vertex
-fn all_of_it(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
-    let at = vec2(f32((index << 1u) & 2u), f32(index & 2u)) * 2.0 - 1.0;
-    return vec4(at, 0.0, 1.0);
-}
 
 /// Splats are there as far as any sample of the pixel lets them be seen.
 @fragment

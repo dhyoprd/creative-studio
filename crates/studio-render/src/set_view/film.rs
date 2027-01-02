@@ -4,10 +4,12 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use studio_core::{BlobHash, Format, MediaReader, MediaSpec, Rational, ResolvedSet, SetItemId};
+use studio_core::{
+    BlobHash, Format, MediaReader, MediaSpec, Rational, ResolvedSet, SetItemId, SetPiece,
+};
 
 use super::place::placed;
-use super::{BACKGROUND, DEPTH, SAMPLES};
+use super::{DEPTH, Parts, SAMPLES, samples_pass};
 use crate::compositor::{CANVAS, check_size, extent};
 use crate::display::{Display, canvas_texture, display_texture};
 use crate::light::Lighting;
@@ -16,7 +18,7 @@ use crate::preview::read_pixels;
 use crate::renderer::{Gpu, RenderError};
 use crate::sky::Sky;
 use crate::splats::{Layer, PlacedSplats, SplatMaps, SplatRenderer};
-use crate::uploads::{Placed, Uploads, made};
+use crate::uploads::{Placed, UploadError, Uploads, made};
 use crate::view::View;
 
 /// Why a Set can't be filmed.
@@ -73,8 +75,8 @@ impl FilmPasses {
 /// Targets for the hard-edge map passes (1 sample per pixel).
 struct MapTargets {
     maps: MapRenderer,
-    /// Every map takes this one if there are splats, as it says which of them are
-    /// before the meshes.
+    /// Every map takes this one if there are splats, as it says what of them is before
+    /// the meshes.
     nearness: Option<wgpu::Texture>,
     flat: Option<wgpu::Texture>,
     depth: wgpu::TextureView,
@@ -87,6 +89,17 @@ enum Map {
     Nearness,
     Normals,
     Ids,
+}
+
+impl Map {
+    /// What its output is called.
+    fn name(self) -> &'static str {
+        match self {
+            Map::Nearness => "depth",
+            Map::Normals => "normals",
+            Map::Ids => "ids",
+        }
+    }
 }
 
 /// Targets and pipelines for the shaded SDR guide pass (4x MSAA, matching the
@@ -106,37 +119,13 @@ struct GuideTargets {
 }
 
 impl GuideTargets {
-    /// One of the passes that draw the samples of a guide. The last makes its pixels of
-    /// them.
     fn pass<'a>(
         &self,
         encoder: &'a mut wgpu::CommandEncoder,
-        is_first: bool,
-        is_last: bool,
+        parts: Parts,
     ) -> wgpu::RenderPass<'a> {
-        let store = match is_last {
-            true => wgpu::StoreOp::Discard,
-            false => wgpu::StoreOp::Store,
-        };
-        let (color, depth) = match is_first {
-            true => (wgpu::LoadOp::Clear(BACKGROUND), wgpu::LoadOp::Clear(1.0)),
-            false => (wgpu::LoadOp::Load, wgpu::LoadOp::Load),
-        };
-        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("film a Set: guide"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &self.samples,
-                depth_slice: None,
-                resolve_target: is_last.then_some(&self.canvas),
-                ops: wgpu::Operations { load: color, store },
-            })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &self.depth,
-                depth_ops: Some(wgpu::Operations { load: depth, store }),
-                stencil_ops: None,
-            }),
-            ..Default::default()
-        })
+        let views = [&self.samples, &self.depth, &self.canvas];
+        samples_pass(encoder, "film a Set: guide", views, parts)
     }
 }
 
@@ -150,7 +139,8 @@ struct FilmedMeshes {
 impl FilmedMeshes {
     fn push(&mut self, placed: Placed<GpuMesh>, id: SetItemId) {
         self.placed.push(placed);
-        self.id_colors.push(id_color(id));
+        let [r, g, b] = id_color(id);
+        self.id_colors.push([r, g, b, 1.0]);
     }
 
     fn clear(&mut self) {
@@ -159,10 +149,61 @@ impl FilmedMeshes {
     }
 }
 
+/// The same with splats.
+#[derive(Default)]
+struct FilmedSplats {
+    placed: PlacedSplats,
+    id_colors: Vec<[f32; 3]>,
+}
+
 /// [`set_piece_id_color`] as shaders have it.
-fn id_color(id: SetItemId) -> [f32; 4] {
-    let [r, g, b] = set_piece_id_color(id).map(|part| f32::from(part) / 255.0);
-    [r, g, b, 1.0]
+fn id_color(id: SetItemId) -> [f32; 3] {
+    set_piece_id_color(id).map(|part| f32::from(part) / 255.0)
+}
+
+/// What stands in `set`, read from where `file` says its bytes are, or why not all of
+/// it can be drawn.
+fn load(
+    gpu: &Gpu,
+    splat_renderer: &SplatRenderer,
+    set: &ResolvedSet,
+    file: impl Fn(&BlobHash) -> PathBuf,
+    goes_on: impl Fn() -> bool,
+) -> Result<(FilmedMeshes, FilmedSplats), FilmError> {
+    let mut meshes = FilmedMeshes::default();
+    let (mut splats, mut splat_pieces) = (Vec::new(), Vec::new());
+    for resolved in &set.set_pieces {
+        let (piece, blob) = (&resolved.piece, resolved.media.blob);
+        let place = placed(resolved);
+        if let MediaSpec::Splat(_) = resolved.media.spec {
+            let upload = gpu.splats.wait(blob, &file(&blob), &goes_on);
+            let upload = upload.ok_or(FilmError::Cancelled)?;
+            let upload = upload.map_err(|why| refused(piece, &why))?;
+            splats.push(Placed { upload, place });
+            splat_pieces.push(piece);
+        } else {
+            let upload = gpu.meshes.wait(blob, &file(&blob), &goes_on);
+            let upload = upload.ok_or(FilmError::Cancelled)?;
+            let upload = upload.map_err(|why| refused(piece, &why))?;
+            meshes.push(Placed { upload, place }, piece.id);
+        }
+    }
+    let (placed, refusals) = splat_renderer.together(gpu, splats);
+    for (piece, refusal) in splat_pieces.iter().zip(refusals) {
+        if let Some(why) = refusal {
+            return Err(refused(piece, &why));
+        }
+    }
+    let id_colors = splat_pieces.iter().map(|piece| id_color(piece.id));
+    let id_colors = id_colors.collect();
+    Ok((meshes, FilmedSplats { placed, id_colors }))
+}
+
+fn refused(piece: &SetPiece, why: &UploadError) -> FilmError {
+    FilmError::SetPiece {
+        name: piece.name.clone(),
+        reason: why.to_string(),
+    }
 }
 
 /// A Set that is filmed by its virtual camera, one picture after the other. All of it
@@ -173,9 +214,7 @@ pub struct SetFilm {
     size: Format,
     meshes: FilmedMeshes,
     splat_renderer: SplatRenderer,
-    splats: PlacedSplats,
-    /// The colour of each of them in the map of IDs.
-    splat_colors: Vec<[f32; 4]>,
+    splats: FilmedSplats,
     map_targets: Option<MapTargets>,
     guide_targets: Option<GuideTargets>,
 }
@@ -209,44 +248,8 @@ impl SetFilm {
         let gpu = Gpu::shared(None)?;
         let (width, height) = (size.width(), size.height());
         check_size(&gpu, width, height)?;
-        let mut meshes = FilmedMeshes::default();
-        let (mut splats, mut splat_pieces) = (Vec::new(), Vec::new());
-        for piece in &set.set_pieces {
-            let refused = |reason: String| FilmError::SetPiece {
-                name: piece.piece.name.clone(),
-                reason,
-            };
-            let blob = piece.media.blob;
-            if let MediaSpec::Splat(_) = piece.media.spec {
-                let upload = gpu.splats.wait(blob, &file(&blob), &goes_on);
-                let upload = upload.ok_or(FilmError::Cancelled)?;
-                splats.push(Placed {
-                    upload: upload.map_err(|why| refused(why.to_string()))?,
-                    place: placed(piece),
-                });
-                splat_pieces.push(&piece.piece);
-                continue;
-            }
-            let upload = gpu.meshes.wait(blob, &file(&blob), &goes_on);
-            let upload = upload.ok_or(FilmError::Cancelled)?;
-            meshes.push(
-                Placed {
-                    upload: upload.map_err(|why| refused(why.to_string()))?,
-                    place: placed(piece),
-                },
-                piece.piece.id,
-            );
-        }
-        let (splats, refusals) = splat_renderer.together(&gpu, splats);
-        for (piece, refusal) in splat_pieces.iter().zip(refusals) {
-            if let Some(why) = refusal {
-                return Err(FilmError::SetPiece {
-                    name: piece.name.clone(),
-                    reason: why.to_string(),
-                });
-            }
-        }
-        let has_splats = !splat_pieces.is_empty();
+        let (meshes, splats) = load(&gpu, &splat_renderer, set, &file, &goes_on)?;
+        let has_splats = !splats.id_colors.is_empty();
         let no_memory = |_| RenderError::Unsupported {
             reason: format!("the GPU has no memory left for a {width}x{height} picture"),
         };
@@ -355,10 +358,6 @@ impl SetFilm {
             meshes,
             splat_renderer,
             splats,
-            splat_colors: splat_pieces
-                .iter()
-                .map(|piece| id_color(piece.id))
-                .collect(),
             map_targets,
             guide_targets,
             gpu,
@@ -393,10 +392,15 @@ impl SetFilm {
             .meshes
             .prepare(&self.gpu, &view, &self.meshes.placed, &lit);
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
-        let splats = (self.splat_renderer).prepare(&self.gpu, &view, (width, height), &self.splats);
+        let splats =
+            (self.splat_renderer).prepare(&self.gpu, &view, (width, height), &self.splats.placed);
         let splats = splats.zip(targets.layer.as_ref());
         {
-            let mut pass = targets.pass(&mut encoder, true, splats.is_none());
+            let parts = match splats {
+                Some(_) => Parts::First,
+                None => Parts::All,
+            };
+            let mut pass = targets.pass(&mut encoder, parts);
             meshes.draw_solid(&mut pass);
             targets.lighting.draw_behind(&mut pass, &lit);
             if splats.is_none() {
@@ -405,7 +409,7 @@ impl SetFilm {
         }
         if let Some((splats, layer)) = splats {
             splats.draw(&mut encoder, layer, &targets.samples);
-            let mut pass = targets.pass(&mut encoder, false, true);
+            let mut pass = targets.pass(&mut encoder, Parts::Last);
             meshes.draw_see_through(&mut pass, layer.among());
         }
         let target = targets.texture.create_view(&Default::default());
@@ -436,7 +440,7 @@ impl SetFilm {
     /// The pixels of `map` at `time`, row by row.
     fn map(&self, time: Rational, map: Map) -> Result<Vec<u8>, RenderError> {
         let unprepared = || RenderError::Unsupported {
-            reason: format!("the pass for {map:?} was not prepared"),
+            reason: format!("the {} pass was not prepared", map.name()),
         };
         let targets = self.map_targets.as_ref().ok_or_else(unprepared)?;
         let target = match map {
@@ -448,24 +452,27 @@ impl SetFilm {
         let gpu = &*self.gpu;
         let view = View::through(&self.set.camera.at(time), self.size);
         let size = (self.size.width(), self.size.height());
-        let seen = (self.splat_renderer).prepare(gpu, &view, size, &self.splats);
+        let seen = (self.splat_renderer).prepare(gpu, &view, size, &self.splats.placed);
         let splats = targets.splats.as_ref().zip(seen);
         if let (Some((splats, seen)), Some(near)) = (&splats, &targets.nearness) {
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
             let near = near.create_view(&Default::default());
             self.draw_meshes(&mut encoder, targets, &near, &view, Map::Nearness);
             gpu.queue.submit([encoder.finish()]);
-            splats.find(gpu, seen, &targets.depth);
+            splats.find(gpu, seen);
         }
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        self.draw_meshes(&mut encoder, targets, &target_view, &view, map);
+        // That one has them already, then.
+        if splats.is_none() || map != Map::Nearness {
+            self.draw_meshes(&mut encoder, targets, &target_view, &view, map);
+        }
         if let Some((splats, seen)) = &splats {
             match map {
                 Map::Nearness => splats.lay_nearness(&mut encoder, seen, &target_view),
                 Map::Normals => splats.lay_normals(&mut encoder, seen, &target_view),
                 Map::Ids => {
-                    let placed = (seen, &self.splats);
-                    splats.lay_ids(gpu, &mut encoder, placed, &self.splat_colors, &target_view);
+                    let colors = &self.splats.id_colors;
+                    splats.lay_ids(gpu, &mut encoder, seen, colors, &target_view);
                 }
             }
         }
@@ -475,7 +482,7 @@ impl SetFilm {
         })
     }
 
-    /// Draws the meshes alone for `map`, and leaves their depth.
+    /// Draws the meshes alone for `map`.
     fn draw_meshes(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -485,7 +492,7 @@ impl SetFilm {
         map: Map,
     ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("map a Set"),
+            label: Some(map.name()),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target,
                 depth_slice: None,
@@ -499,7 +506,7 @@ impl SetFilm {
                 view: &targets.depth,
                 depth_ops: Some(wgpu::Operations {
                     load: wgpu::LoadOp::Clear(1.0),
-                    store: wgpu::StoreOp::Store,
+                    store: wgpu::StoreOp::Discard,
                 }),
                 stencil_ops: None,
             }),
@@ -527,7 +534,7 @@ impl Drop for SetFilm {
     /// Lets go of what it held on to, if that is too much now.
     fn drop(&mut self) {
         self.meshes.clear();
-        self.splats = PlacedSplats::default();
+        self.splats = FilmedSplats::default();
         self.gpu.meshes.make_room();
         self.gpu.splats.make_room();
         if let Some(guide) = &mut self.guide_targets {
@@ -550,7 +557,6 @@ mod tests {
     };
 
     use super::*;
-    use crate::uploads::UploadError;
 
     #[test]
     fn a_set_with_more_splats_than_the_gpu_takes_is_not_filmed_without_them() {
