@@ -15,10 +15,11 @@ use std::time::{Duration, Instant};
 use common::{TestRoot, files_under};
 use studio_core::api::{Command, Reply};
 use studio_core::{
-    BlobHash, CameraMove, ColorMeta, ColorRange, DagNode, ExecError, ExecutionDag, Frame,
-    FrameStreamId, MediaReader, MediaRef, Millionths, MoveDirection, NodeHarness, NodeId,
-    NodeTypeId, ParamValue, PixelFormat, PortRef, PreviewSink, ProjectId, Rational, Resolution,
-    ResolutionChoice, Services, Value, Values, YuvMatrix,
+    BlobHash, CameraMove, ColorMeta, ColorRange, Confidence, DagNode, ExecError, ExecutionDag,
+    Frame, FrameRequest, FrameStreamId, Keypoint, MediaReader, MediaRef, Millionths, MoveDirection,
+    NodeHarness, NodeId, NodeTypeId, ParamValue, PixelFormat, Point, PortRef, Pose, PoseTrack,
+    PosesInFrame, PreviewSink, ProjectId, Rational, Resolution, ResolutionChoice, Services, Value,
+    Values, YuvMatrix,
 };
 use studio_media::{Decoding, Reader};
 use tempfile::TempDir;
@@ -300,6 +301,69 @@ fn per_frame(node_type: &str, port: &str) -> Subject {
     subject
 }
 
+/// Draw Skeleton over the [`counter`] video, with one person in every Frame.
+fn draw_skeleton() -> Subject {
+    let file = counter();
+    let root = Arc::new(TestRoot::new());
+    let compiled = |name: &str| {
+        let (project, _, _) = root.create(name, "");
+        let shot = root.create_shot(project, None, "Lighthouse").unwrap();
+        let asset = ParamValue::Asset(root.import(project, file.clone()));
+        let source = root.add_node(project, shot, "asset_source", [("asset", asset)]);
+        let pose = root.add_node(project, shot, "pose", []);
+        let skeleton = root.add_node(project, shot, "draw_skeleton", []);
+        root.connect(project, shot, (source, "media"), (pose, "media"));
+        root.connect(project, shot, (pose, "poses"), (skeleton, "poses"));
+        root.connect(project, shot, (source, "media"), (skeleton, "media"));
+        let Reply::Compiled { dag, .. } = root
+            .send(Command::Compile {
+                project,
+                owner: shot.into(),
+            })
+            .unwrap()
+        else {
+            panic!("expected Compiled");
+        };
+        dag.nodes.into_iter().find(|n| n.id == skeleton).unwrap()
+    };
+    let (node, twin) = (compiled("Pilot"), compiled("Sequel"));
+    let reader = Reader::new(Decoding::Software);
+    let bytes = std::fs::read(&file).unwrap();
+    let spec = reader.probe(&file).unwrap();
+    let media = MediaRef {
+        blob: BlobHash::of(&bytes),
+        spec,
+    };
+    let mut stream = reader
+        .open(&file, FrameRequest::new(PixelFormat::Rgb8))
+        .unwrap();
+    let mut pose_frames = Vec::new();
+    let person = Pose::new(
+        [Keypoint {
+            at: Point::new(0.5, 0.5).unwrap(),
+            confidence: Confidence::new(0.9).unwrap(),
+        }; Pose::KEYPOINTS],
+    );
+    while let Some(frame) = stream.next_frame().unwrap() {
+        pose_frames.push(PosesInFrame {
+            pts: frame.pts,
+            people: vec![person.clone()],
+        });
+    }
+    let track = PoseTrack::new(pose_frames).unwrap();
+    warm_up_previews(&root);
+    Subject {
+        root,
+        node,
+        inputs: Values::from([
+            ("poses".to_owned(), Value::PoseTrack(track)),
+            ("media".to_owned(), Value::Media(media.clone())),
+        ]),
+        blobs: vec![(media.blob, file)],
+        twin,
+    }
+}
+
 /// A `node_type` for sound, given the [`clicks`].
 fn sound(node_type: &str) -> Subject {
     given(clicks(), node_type, &["audio"])
@@ -532,6 +596,7 @@ contract_suite! {
     asset_source_node => asset_source();
     test_tint_node => per_frame("test_tint", "frames");
     edges_node => per_frame("edges", "media");
+    draw_skeleton_node => draw_skeleton();
     gain_node => sound("gain");
     fade_node => sound("fade");
     trim_pad_offset_node => sound("trim_pad_offset");
