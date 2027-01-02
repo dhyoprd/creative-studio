@@ -16,7 +16,7 @@ use studio_core::{
     DURATION_PARAM, DriftSource, EditRate, EndpointDescriptor, EndpointId, FRAME_SIZE_PARAM,
     Format, Millionths, ModelId, Node, NodeGraph, NodeId, NodeTypeDescriptor, Owned, Owner,
     ParamKind, ParamRange, ParamValue, Place, Project, ProjectId, RESOLUTION_PARAM, Rational,
-    Resolution, ResolutionChoice, SetHolder, Share, Strength, TakeId, VoiceChoice,
+    Resolution, ResolutionChoice, SetHolder, Share, Strength, TakeId, ThreeDKind, VoiceChoice,
 };
 
 use crate::characters::Target;
@@ -428,8 +428,14 @@ impl InspectorPanel {
                 change = picked.map(Some).or(change);
             }
             ParamValue::CameraFit(current) => {
-                let picked = camera_fit_menu(ui, node.id, name, &label, *current);
-                change = picked.map(Some).or(change);
+                let named = |fit| format!("Camera fit {fit}");
+                let picked = menu_of(ui, node.id, name, &label, *current, &CameraFit::ALL, named);
+                change = picked.map(ParamValue::CameraFit).map(Some).or(change);
+            }
+            ParamValue::ThreeDKind(current) => {
+                let named = |kind| format!("Make a {kind}");
+                let picked = menu_of(ui, node.id, name, &label, *current, &ThreeDKind::ALL, named);
+                change = picked.map(ParamValue::ThreeDKind).map(Some).or(change);
             }
             ParamValue::Characters(cast) => {
                 let routed = shown.compiled.and_then(|c| c.node(node.id));
@@ -516,25 +522,27 @@ fn steers_at(ui: &mut Ui, node: NodeId, name: &str, compiled: Option<&Compiled>)
     aside(ui, said);
 }
 
-/// The menu of how much of the camera a Node insists on, returning the one
-/// picked.
-fn camera_fit_menu(
+/// The menu of `all` that the param `param` can be, returning the one picked. A
+/// screen reader says what each does as `named` has it.
+fn menu_of<T: Copy + PartialEq + ToString>(
     ui: &mut Ui,
     node: NodeId,
     param: &str,
     label: &str,
-    current: CameraFit,
-) -> Option<ParamValue> {
+    current: T,
+    all: &[T],
+    named: impl Fn(String) -> String,
+) -> Option<T> {
     let mut picked = None;
-    let menu = egui::ComboBox::from_id_salt(("camera fit", node, param))
+    let menu = egui::ComboBox::from_id_salt(("menu", node, param))
         .selected_text(current.to_string())
         .show_ui(ui, |ui| {
-            for fit in CameraFit::ALL {
-                let item = ui.selectable_label(fit == current, fit.to_string());
-                let name = format!("Camera fit {fit}");
+            for &each in all {
+                let item = ui.selectable_label(each == current, each.to_string());
+                let name = named(each.to_string());
                 item.widget_info(|| WidgetInfo::labeled(Role::Button, true, name.clone()));
-                if item.clicked() && fit != current {
-                    picked = Some(ParamValue::CameraFit(fit));
+                if item.clicked() && each != current {
+                    picked = Some(each);
                 }
             }
         });
@@ -592,6 +600,7 @@ pub(crate) fn format_param(value: &ParamValue) -> String {
         ParamValue::EditRate(rate) => format!("{}/{}", rate.num(), rate.den()),
         ParamValue::Asset(asset) => asset.to_string(),
         ParamValue::CameraFit(fit) => fit.to_string(),
+        ParamValue::ThreeDKind(kind) => kind.to_string(),
         ParamValue::Characters(characters) => {
             let ids: Vec<String> = characters.iter().map(ToString::to_string).collect();
             ids.join(", ")
@@ -666,6 +675,11 @@ pub(crate) fn parse_param(kind: ParamKind, written: &str) -> Result<ParamValue, 
             .find(|fit| text.eq_ignore_ascii_case(&fit.to_string()))
             .map(ParamValue::CameraFit)
             .ok_or_else(|| format!("“{text}” is not a camera fit: write any or exact.")),
+        ParamKind::ThreeDKind => ThreeDKind::ALL
+            .into_iter()
+            .find(|kind| text.eq_ignore_ascii_case(&kind.to_string()))
+            .map(ParamValue::ThreeDKind)
+            .ok_or_else(|| format!("“{text}” is no kind of 3D media: write mesh or splat.")),
         ParamKind::Characters => {
             let ids = text.split(',').map(str::trim).filter(|id| !id.is_empty());
             let ids: Result<_, _> = ids.map(|id| id.parse().map(CharacterId)).collect();

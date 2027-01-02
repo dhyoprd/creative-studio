@@ -23,16 +23,17 @@ use studio_core::{
     ControlKind, ControlMap, EditRate, EndpointDescriptor, EndpointId, FaceLandmarks, FailureKind,
     Format, JobHandle, JobId, JobOutput, JobPhase, JobRequest, JobStatus, KeyReader, MediaReader,
     MediaRef, MediaSpec, Millionths, MoveDirection, PixelFormat, Provider, ProviderError,
-    ProviderId, ProviderKey, ProviderVoice, Rational, Resolution, SecretError, SoundLayout, Value,
-    VoiceSource, Word, WordTimings,
+    ProviderId, ProviderKey, ProviderVoice, Rational, Resolution, SecretError, SideImage, SideView,
+    SoundLayout, ThreeDKind, ThreeDReader, Value, VoiceSource, Word, WordTimings,
 };
 use studio_media::{Decoding, Reader};
 use studio_ml::loopback::{Fault, Loopback, Recording};
 use studio_ml::test_provider::{
     ALIGNMENT_ENDPOINT, CAMERA_MOVES_ENDPOINT, CAMERA_PATH_ENDPOINT, CHARACTER_VIEWS_ENDPOINT,
-    CHARACTERS_ENDPOINT, CONTROL_MAPS_ENDPOINT, CameraStamp, DRIVING_AUDIO_ENDPOINT, InputStamp,
-    LAYOUT_ENDPOINT, LIP_SYNC_ENDPOINT, SPEECH_ENDPOINT, VOICE_CLONE_ENDPOINT, VOICES_ENDPOINT,
-    read_camera_stamp, read_input_stamp,
+    CHARACTERS_ENDPOINT, CONTROL_MAPS_ENDPOINT, CameraStamp, DRIVING_AUDIO_ENDPOINT, FAIL_MARKER,
+    InputStamp, LAYOUT_ENDPOINT, LIP_SYNC_ENDPOINT, MESH_OF_VIEWS_ENDPOINT, SPEECH_ENDPOINT,
+    SPLAT_ENDPOINT, ShapeStamp, VOICE_CLONE_ENDPOINT, VOICES_ENDPOINT, fail_marker, marked,
+    read_camera_stamp, read_input_stamp, refuse_marker,
 };
 use studio_ml::weights::fixtures;
 
@@ -155,12 +156,17 @@ async fn outputs_what_was_asked_for(subject: Subject) {
             }
         };
         assert!(output.starts_with(workspace.dir()), "{}", output.display());
+        let is_three_d = subject.request.three_d_kind().is_some();
         assert!(
-            subject.hosts.is_some() || workspace.writer.created().contains(&output),
+            // The writer writes pictures and sound.
+            is_three_d || subject.hosts.is_some() || workspace.writer.created().contains(&output),
             "{} was not written through the MediaWriter",
             output.display()
         );
-        let spec = Reader::new(Decoding::Software).probe(&output).unwrap();
+        let spec = match is_three_d {
+            true => studio_3d::Reader.inspect(&output).unwrap().unwrap(),
+            false => Reader::new(Decoding::Software).probe(&output).unwrap(),
+        };
         heard = length(&spec).or(heard);
         match subject.hosts {
             Some(_) => is_of_the_shape_asked(&spec, &subject.request),
@@ -219,6 +225,7 @@ fn is_of_the_shape_asked(made: &MediaSpec, request: &JobRequest) {
             assert_same_shape(made.size().unwrap(), given);
             return lasts_about(made, sound.duration, Rational::new(1, 5).unwrap());
         }
+        JobRequest::ImageTo3D { kind, .. } => return assert_eq!(made.kind(), kind.media()),
         JobRequest::FaceDetection { .. }
         | JobRequest::FaceEmbedding { .. }
         | JobRequest::PoseEstimation { .. } => panic!("no vendor does this yet: {request:?}"),
@@ -301,6 +308,20 @@ fn is_as_asked(made: &MediaSpec, request: &JobRequest) {
             return;
         }
         JobRequest::TextToSpeech { .. } => return is_speech(made),
+        JobRequest::ImageTo3D {
+            front,
+            sides,
+            kind,
+            pbr_materials,
+            seed,
+        } => {
+            assert_eq!(made.kind(), kind.media());
+            let sides = sides.iter().map(|side| (side.view, side.image.blob));
+            let sides = Vec::from_iter(sides);
+            let stamp = ShapeStamp::of(&front.blob, &sides, *pbr_materials, *seed);
+            assert_eq!(ShapeStamp::read(made), Some(stamp));
+            return;
+        }
     };
     assert_eq!(made.size(), Some((frame_size.width(), frame_size.height())));
     match (made, time) {
@@ -562,9 +583,13 @@ async fn a_cancelled_workspace_stops_the_submission(subject: Subject) {
     );
 }
 
-/// The content of each frame of `file`, or of the whole of it if it holds
-/// only sound. A vendor's video is too large to keep several of decoded.
+/// The content of each frame of `file`, or of the whole of it if it holds only
+/// sound or is 3D media. A cloud Provider's video is too large to keep several of
+/// decoded.
 fn frames(file: &Path) -> Vec<BlobHash> {
+    if let Ok(Some(_)) = studio_3d::Reader.inspect(file) {
+        return vec![BlobHash::of(&std::fs::read(file).unwrap())];
+    }
     if let MediaSpec::Audio(_) = media(file).spec {
         return vec![media(file).blob];
     }
@@ -954,7 +979,7 @@ fn image_to_video(first_image: &str, prompt: &str, seed: u64) -> JobRequest {
 /// asks for of a prompt and a seed.
 fn test_provider(forgetful: bool, request: fn(&str, u64) -> JobRequest) -> Subject {
     use studio_ml::TestProviderConfig;
-    use studio_ml::test_provider::{FAIL_MARKER, TestProvider, fail_marker, refuse_marker};
+    use studio_ml::test_provider::TestProvider;
 
     let instance = || {
         let config = TestProviderConfig {
@@ -968,6 +993,7 @@ fn test_provider(forgetful: bool, request: fn(&str, u64) -> JobRequest) -> Subje
             sounds: true,
             cloud: false,
             accounts: true,
+            three_d: true,
         };
         Arc::new(TestProvider::with_keys(config, Arc::new(TestKey)))
     };
@@ -1954,6 +1980,65 @@ fn talking() -> Subject {
     subject
 }
 
+/// The test Provider making a `kind` of what is seen in images, from the `views`
+/// too that its `endpoint` takes.
+fn making_three_d(endpoint: &str, kind: ThreeDKind, views: &[SideView]) -> Subject {
+    let dir = tempfile::tempdir().unwrap();
+    let [front, other, left, back, right] = [64, 72, 80, 88, 96].map(|size| {
+        let name = size.to_string();
+        common::faces::still_of(dir.path(), &name, (size, size), &[])
+    });
+    let of = |front: &Path, sides: &[(SideView, &Path)], seed| {
+        let sides = sides.iter().map(|(view, image)| SideImage {
+            view: *view,
+            image: media(image),
+        });
+        JobRequest::ImageTo3D {
+            front: media(front),
+            sides: sides.collect(),
+            kind,
+            pbr_materials: false,
+            seed,
+        }
+    };
+    let mut files = Vec::from([&front, &other, &left, &back, &right].map(PathBuf::clone));
+    // It has no prompt to script it with.
+    let mut scripted = |markers: String| {
+        let file = dir.path().join(format!("scripted-{}.png", files.len()));
+        let bytes = marked(&std::fs::read(&front).unwrap(), &markers);
+        std::fs::write(&file, bytes).unwrap();
+        files.push(file.clone());
+        of(&file, &[], 7)
+    };
+    let typed = FailureKind::ALL.into_iter().flat_map(|kind| {
+        [fail_marker(kind), refuse_marker(kind)].map(|marker| (marker, Some(kind)))
+    });
+    let typed = typed.chain([(FAIL_MARKER.to_owned(), None)]);
+    let failing = Vec::from_iter(typed.map(|(marker, kind)| (scripted(marker), kind)));
+    let sides = views.iter().map(|view| match view {
+        SideView::Left => (*view, left.as_path()),
+        SideView::Back => (*view, back.as_path()),
+        SideView::Right => (*view, right.as_path()),
+    });
+    let seen = Vec::from_iter(sides);
+    let fewer = (!seen.is_empty()).then(|| of(&front, &seen[1..], 7));
+    let asked = of(&front, &seen, 7);
+    let by_id = test_provider(false, text_to_video);
+    Subject {
+        endpoint: common::local::endpoint(&*by_id.provider, endpoint),
+        request: asked.clone(),
+        cancelled: asked,
+        others: [of(&front, &seen, 8), of(&other, &seen, 7)]
+            .into_iter()
+            .chain(fewer)
+            .collect(),
+        files,
+        failing,
+        kept: Some(dir),
+        ..by_id
+    }
+}
+
 /// The user's only Provider Key.
 struct TestKey;
 
@@ -2308,6 +2393,18 @@ contract_suite!(the_test_provider_syncing_lips, syncing_lips());
 input_suite!(the_test_provider_given_a_video_and_a_line, syncing_lips());
 contract_suite!(the_test_provider_having_a_still_talk, talking());
 input_suite!(the_test_provider_given_a_still_and_a_line, talking());
+contract_suite!(
+    the_test_provider_making_a_mesh_of_every_view,
+    making_three_d(MESH_OF_VIEWS_ENDPOINT, ThreeDKind::Mesh, &SideView::ALL)
+);
+input_suite!(
+    the_test_provider_given_every_view,
+    making_three_d(MESH_OF_VIEWS_ENDPOINT, ThreeDKind::Mesh, &SideView::ALL)
+);
+contract_suite!(
+    the_test_provider_making_a_splat,
+    making_three_d(SPLAT_ENDPOINT, ThreeDKind::Splat, &[])
+);
 contract_suite!(the_test_provider_speaking_by_id, speaking_by_id());
 contract_suite!(the_test_provider_speaking_by_sounds, speaking_by_sounds());
 input_suite!(

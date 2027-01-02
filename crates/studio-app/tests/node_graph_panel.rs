@@ -214,7 +214,7 @@ fn the_add_node_menu_lists_the_registered_node_types_and_adds_the_one_picked() {
 
     for node_type in &node_types {
         let name = node_type.id.0.replace('_', " ");
-        let name = name[..1].to_uppercase() + &name[1..];
+        let name = name[..1].to_uppercase() + &name[1..].replace("3d", "3D");
         assert!(ui.has(&name), "the menu lacks {name:?}");
     }
     ui.click("Text to video");

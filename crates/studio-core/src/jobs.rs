@@ -17,6 +17,7 @@ use crate::cloning::MadeClone;
 use crate::control::ControlMap;
 use crate::exec::{MediaRef, Value};
 use crate::faces::FaceLandmarks;
+use crate::image_to_3d::{SideView, ThreeDKind};
 use crate::media::{MediaReader, MediaWriter};
 use crate::model::{EditRate, Format, Resolution};
 use crate::preview::PreviewSink;
@@ -153,6 +154,20 @@ pub enum JobRequest {
         prompt: Option<String>,
         seed: u64,
     },
+    /// The thing that images show, as 3D media with its textures. The one
+    /// output is of the `kind` asked for.
+    #[serde(rename = "image_to_3d")]
+    ImageTo3D {
+        /// By reference, as every input is.
+        front: MediaRef,
+        /// The same thing from other sides, each at most once.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sides: Vec<SideImage>,
+        kind: ThreeDKind,
+        /// Whether its materials have to be physically based.
+        pbr_materials: bool,
+        seed: u64,
+    },
     /// `text` said aloud, word for word, in one Voice. After the sound comes
     /// a [`JobOutput::Words`], if the Endpoint gives any.
     TextToSpeech {
@@ -225,6 +240,14 @@ pub struct CharacterImages {
     pub images: Vec<MediaRef>,
 }
 
+/// What a thing looks like from one side.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct SideImage {
+    pub view: SideView,
+    /// By reference.
+    pub image: MediaRef,
+}
+
 /// What a request says of the Voice to speak in.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -247,6 +270,7 @@ impl JobRequest {
             JobRequest::VideoToAudio { .. } => Capability::VideoToAudio,
             JobRequest::LipSync { .. } => Capability::LipSync,
             JobRequest::TalkingVideo { .. } => Capability::TalkingVideo,
+            JobRequest::ImageTo3D { .. } => Capability::ImageTo3D,
             JobRequest::TextToSpeech { .. } => Capability::TextToSpeech,
             JobRequest::VoiceClone { .. } => Capability::VoiceClone,
             JobRequest::Alignment { .. } => Capability::Alignment,
@@ -268,6 +292,7 @@ impl JobRequest {
             | JobRequest::VideoToAudio { .. }
             | JobRequest::LipSync { .. }
             | JobRequest::TalkingVideo { .. }
+            | JobRequest::ImageTo3D { .. }
             | JobRequest::TextToSpeech { .. }
             | JobRequest::VoiceClone { .. }
             | JobRequest::Alignment { .. }
@@ -289,6 +314,7 @@ impl JobRequest {
             | JobRequest::VideoToAudio { .. }
             | JobRequest::LipSync { .. }
             | JobRequest::TalkingVideo { .. }
+            | JobRequest::ImageTo3D { .. }
             | JobRequest::TextToSpeech { .. }
             | JobRequest::VoiceClone { .. }
             | JobRequest::Alignment { .. }
@@ -312,8 +338,9 @@ impl JobRequest {
     /// The media this request works from, by reference. The Job layer puts
     /// each in the Job's [`JobWorkspace`] as a [`JobInput`], in this order: a
     /// first image, then the images of each Character, then the Control Maps,
-    /// and then any driving sound. A picture comes before its sound. Speech and
-    /// cloning work from the sounds of their Voice.
+    /// and then any driving sound. A picture comes before its sound, and the front
+    /// of a thing before its sides. Speech and cloning work from the sounds of
+    /// their Voice.
     pub fn inputs(&self) -> Vec<&MediaRef> {
         let first = match self {
             JobRequest::ImageToVideo { first_image, .. } => Some(first_image),
@@ -325,6 +352,10 @@ impl JobRequest {
             JobRequest::VideoToAudio { video, .. } => vec![video],
             JobRequest::LipSync { video, audio, .. } => vec![video, audio],
             JobRequest::TalkingVideo { image, audio, .. } => vec![image, audio],
+            JobRequest::ImageTo3D { front, sides, .. } => {
+                let sides = sides.iter().map(|side| &side.image);
+                [front].into_iter().chain(sides).collect()
+            }
             JobRequest::TextToSpeech { voice, .. } => match voice {
                 VoiceSource::Id(_) => Vec::new(),
                 VoiceSource::References(sounds) => sounds.iter().collect(),
@@ -355,6 +386,14 @@ impl JobRequest {
     pub fn passed_on(&self) -> Option<&MediaRef> {
         match self {
             JobRequest::Alignment { audio, .. } => Some(audio),
+            _ => None,
+        }
+    }
+
+    /// The kind of 3D media the Job is to make, if it makes any.
+    pub fn three_d_kind(&self) -> Option<ThreeDKind> {
+        match self {
+            JobRequest::ImageTo3D { kind, .. } => Some(*kind),
             _ => None,
         }
     }

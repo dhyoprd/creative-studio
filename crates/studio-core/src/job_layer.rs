@@ -18,7 +18,7 @@ use crate::exec::{ExecError, MediaRef, Supervisor};
 use crate::fallback::{Asks, Cause, Fallbacks, JobError, NodeOutputs, WhyMissed};
 use crate::job_cancel::CLOSING_PATIENCE;
 use crate::job_slots::{JobSlots, Slot};
-use crate::job_watch::{Desk, JobHome, JobProject, LedgerEntry, Watch, Workspace, blocking};
+use crate::job_watch::{Asked, Desk, JobHome, JobProject, LedgerEntry, Watch, Workspace, blocking};
 use crate::jobs::{FailureKind, JobFailure, JobHandle, JobInput, JobPhase, JobRequest};
 use crate::ledger::{AfterRestart, JobChange, JobEnd, JobRecord, NewJob, Unfinished};
 use crate::live_jobs::{ListenerId, LiveJob, LiveJobs, Placed, Update};
@@ -478,7 +478,7 @@ impl JobLayer {
                 local: job.local,
                 handle,
                 ports: job.ports,
-                passed_on: job.passed_on,
+                asked: job.asked,
                 makes_clone: job.record.cloning.is_some(),
                 live,
                 home: JobHome {
@@ -576,7 +576,7 @@ impl Submission {
             provider: self.provider,
             local: self.endpoint.local,
             handle,
-            passed_on: self.request.passed_on().cloned(),
+            asked: Asked::of(&self.request),
             makes_clone: self.request.makes_clone(),
             ports: self.ports,
             live: self.live,

@@ -113,6 +113,8 @@ pub struct TestProviderConfig {
     pub faces: bool,
     /// Whether it also makes sounds.
     pub sounds: bool,
+    /// Whether it also makes meshes and splats of images.
+    pub three_d: bool,
     /// Whether it takes a Provider Key, for one of its accounts, and clones
     /// Voices there if it makes sounds.
     pub accounts: bool,

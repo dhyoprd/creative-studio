@@ -17,11 +17,13 @@ use crate::cloning::JobCloning;
 use crate::error::Error;
 use crate::exec::{ExecError, MediaRef, Value, Values};
 use crate::fallback::JobError;
+use crate::fitting::kind_name;
+use crate::image_to_3d::ThreeDKind;
 use crate::job_cancel::{CLOSING_PATIENCE, Cancelling};
 use crate::job_slots::{LONGEST_PAUSE, Slot};
 use crate::jobs::{
-    FailureKind, JobFailure, JobHandle, JobInput, JobOutput, JobPhase, JobStatus, JobWorkspace,
-    PhaseSink,
+    FailureKind, JobFailure, JobHandle, JobInput, JobOutput, JobPhase, JobRequest, JobStatus,
+    JobWorkspace, PhaseSink,
 };
 use crate::ledger::{JobChange, JobEnd, JobRecordId};
 use crate::live_jobs::{LiveJob, LiveJobs};
@@ -230,8 +232,7 @@ pub(crate) struct Watch {
     pub(crate) handle: JobHandle,
     /// Where its Node puts its outputs, in order.
     pub(crate) ports: Vec<PortDecl>,
-    /// What its Node puts out before them ([`JobRequest::passed_on`]).
-    pub(crate) passed_on: Option<MediaRef>,
+    pub(crate) asked: Asked,
     /// Whether it makes a clone ([`JobRequest::makes_clone`]).
     pub(crate) makes_clone: bool,
     pub(crate) live: Arc<LiveJob>,
@@ -450,11 +451,11 @@ impl Watch {
         let (home, ports, key) = (self.home.clone(), self.ports.clone(), self.live.key);
         let order = self.live.order.clone();
         let readers = self.desk.readers.clone();
-        let passed_on = self.passed_on.clone();
+        let asked = self.asked.clone();
         let workspace = self.workspace.as_ref().expect("it was polled with one");
         let dir = workspace.given.dir.clone();
         let kept = blocking(move || {
-            let values = match collect(outputs, passed_on, &ports, &dir, &home.blobs, &readers) {
+            let values = match collect(outputs, asked, &ports, &dir, &home.blobs, &readers) {
                 Ok(values) => values,
                 Err(kept) => return kept,
             };
@@ -569,12 +570,30 @@ fn read(answer: Result<JobStatus, ProviderError>) -> Polled {
     }
 }
 
-/// The Node's outputs: what is `passed_on` to it, if anything, and then each of
+/// What a Job's request says of its Node's outputs.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Asked {
+    /// What is put out before the Job's ([`JobRequest::passed_on`]), if anything.
+    pub(crate) passed_on: Option<MediaRef>,
+    /// Which 3D media any of it has to be ([`JobRequest::three_d_kind`]).
+    three_d_kind: Option<ThreeDKind>,
+}
+
+impl Asked {
+    pub(crate) fn of(request: &JobRequest) -> Asked {
+        Asked {
+            passed_on: request.passed_on().cloned(),
+            three_d_kind: request.three_d_kind(),
+        }
+    }
+}
+
+/// The Node's outputs: what is passed on to it, if anything, and then each of
 /// the Job's `outputs`, on its port, with files, which must be in `dir`,
 /// ingested into `blobs`. Only an optional port may be left empty.
 fn collect(
     outputs: Vec<JobOutput>,
-    passed_on: Option<MediaRef>,
+    asked: Asked,
     ports: &[PortDecl],
     dir: &Path,
     blobs: &BlobStore,
@@ -584,7 +603,7 @@ fn collect(
     // How long the last sound is.
     let mut heard = None;
     let length = |media: &MediaRef| media.spec.sound().map(|sound| sound.duration);
-    let ports = match (passed_on, ports.split_first()) {
+    let ports = match (asked.passed_on, ports.split_first()) {
         (Some(media), Some((port, rest))) => {
             heard = length(&media);
             values.insert(port.name.clone(), Value::Media(media));
@@ -604,6 +623,15 @@ fn collect(
         let value = match output {
             JobOutput::File(file) => {
                 let media = ingest(&file, dir, blobs, readers)?;
+                if let Some(kind) = asked.three_d_kind
+                    && media.kind().is_three_d()
+                    && media.kind() != kind.media()
+                {
+                    return Err(Kept::Refused(format!(
+                        "the Job made a {}, and the Node asked for a {kind}",
+                        kind_name(media.kind())
+                    )));
+                }
                 heard = length(&media).or(heard);
                 Value::Media(media)
             }
